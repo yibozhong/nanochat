@@ -1,5 +1,5 @@
 # Sourced after source.tar extraction, from the scheduler scratch directory.
-tar -xf nanochat-2k-10b-data-7685535.tar
+tar -xf "${NANOCHAT_PACKED_ARCHIVE:-nanochat-2k-10b-data-7685535.tar}"
 tar -xzf mhc-official-runtime-7546767.tar.gz
 export PATH="/opt/project/.venv/bin:$PATH"
 export UV_CACHE_DIR="$PWD/uv-cache" UV_LINK_MODE=copy
@@ -24,7 +24,7 @@ if [ "$TASK_DRIVER" -lt 13010 ]; then
     export LD_LIBRARY_PATH="$PWD/cuda-compat/usr/local/cuda-13.1/compat:$LD_LIBRARY_PATH"
 fi
 export NANOCHAT_DTYPE=bfloat16 HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1
-export NETRC="$TASK_ROOT/.netrc" WANDB_DIR="$TASK_ROOT/results" WANDB_MODE=online
+export NETRC="$TASK_ROOT/.netrc" WANDB_DIR="$TASK_ROOT/results" WANDB_MODE="${NANOCHAT_WANDB_MODE:-online}"
 export WANDB_PROJECT=nanochat-1b WANDB_ENTITY=yibozhong657-none
 export NANOCHAT_BASE_DIR="$PWD/cache" OMP_NUM_THREADS=2 TORCHINDUCTOR_COMPILE_THREADS=2
 export CC=/usr/bin/gcc CXX=/usr/bin/g++ CUBLAS_WORKSPACE_CONFIG=:4096:8
