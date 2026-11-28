@@ -65,6 +65,8 @@ def train_args(s, *, smoke=False):
     flags = [] if not warm else [
         '--procedural-task', warm['task'], '--procedural-input-length', str(warm['length']),
         '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
+    if s.get('vanilla_value_embeddings'):
+        flags.append('--vanilla-value-embeddings')
     if 'model_shape' in s:
         for key, value in s['model_shape'].items():
             flags.extend(['--'+key, str(value)])
@@ -97,11 +99,15 @@ def preflight(s, directory):
     if s['recipe'] in TOKEN_COMPONENTS:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_token_components.py',
                         '-k', s['recipe'].removeprefix('chord_token_')], env=env, check=True, timeout=600)
-    if s['recipe'] == 'chord_scalar_bf16':
+    if s.get('vanilla_value_embeddings'):
+        subprocess.run([sys.executable, '-m', 'pytest', '-q',
+                        f"tests/test_vanilla_value_embeddings.py::test_value_embedding_path[{s['recipe']}]"],
+                       env=env, check=True, timeout=900)
+    elif s['recipe'] == 'chord_scalar_bf16':
         subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_chord_soft_scalar.py',
                         'tests/test_chord_six_controls.py'],
                        env=env, check=True, timeout=600)
-    if s['recipe'] == 'chord_next_bf16':
+    elif s['recipe'] == 'chord_next_bf16':
         subprocess.run([sys.executable, '-m', 'research.connections.ngpt.next_soft_preflight'],
                        env=env, check=True, timeout=2400)
     # Diagnostic checkpoints and optimizer state live only in scratch.
@@ -143,6 +149,11 @@ def preflight(s, directory):
         assert config['logging_backend'] == 'local' and config['actual_attention_backend'] == s['attention_backend']
         report = dict(source=s, first_gradients=read(out/'first-gradients.json'), gpu=config['gpu'],
                       step_losses=[r['loss'] for r in rows], resumed_at=2, final_dev_ce=summary['final_dev_ce'])
+        if s.get('vanilla_value_embeddings'):
+            m = config['model']
+            assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'
+            assert config['compute_estimate']['value_embedding_parameters'] == ((m['depth']+1)//2)*(m['width']*m['vocab_size'] + 12*m['heads'])
+            assert any(g.get('name') == 'attention_value_embeddings' for g in config['optimizer_groups'])
         if 'model_shape' in s:
             assert all(config['model'][key] == value for key, value in s['model_shape'].items())
             assert config['protocol']['microbatch'] == 8 and config['protocol']['grad_accum'] == 2

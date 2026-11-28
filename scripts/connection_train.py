@@ -94,6 +94,7 @@ def main():
     p.add_argument('--sequence-length', type=int, default=2048)
     p.add_argument('--attention-kernel', choices=('original','fla_triton'), default='original')
     p.add_argument('--architecture', choices=('vanilla', 'native'), default='vanilla')
+    p.add_argument('--vanilla-value-embeddings', action='store_true', default=None)
     p.add_argument('--latent-feedback', action='store_true')
     p.add_argument('--residual-dynamics', choices=('vanilla','heavy_ball','heavy_ball_rms','ngpt_heavy_ball','ngpt_hbformer','ngpt','ngpt_lookahead','lookahead_only'), default='vanilla')
     p.add_argument('--matrix-optimizer', choices=('muon', 'arc'), default='muon')
@@ -255,7 +256,9 @@ def main():
         shape[key] = saved if value is None else value
     if a.residual_grad_every < 0:
         p.error('--residual-grad-every must be nonnegative')
-    c=ConnectionConfig(**shape, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
+    if a.vanilla_value_embeddings is None:
+        a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
+    c=ConnectionConfig(**shape, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
                        attention_kernel=a.attention_kernel,
@@ -311,6 +314,8 @@ def main():
         source = state['source'].copy()
     else:
         source=dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip())
+    if 'vanilla_value_embeddings' in source and source['vanilla_value_embeddings'] != c.vanilla_value_embeddings:
+        p.error('Value embedding configuration differs from the submission manifest')
     if source.get('model_shape', shape) != shape:
         p.error('Model dimensions differ from the submission manifest')
     if a.residual_grad_every and (a.architecture != 'vanilla' or a.variant != 'baseline' or a.latent_feedback or warm_steps):
@@ -475,6 +480,9 @@ def main():
         first_block = backbone.transformer.h[0] if c.architecture == 'native' else backbone.blocks[0]
         config['training_dtype'] = str(token_embedding.weight.dtype)
         anchors = {'input':token_embedding.weight, 'output':backbone.lm_head.weight, 'matrix':first_block.attn.c_q.weight}
+        if c.vanilla_value_embeddings:
+            anchors['attention_value_table'] = next(model.value_embeds.parameters())
+            anchors['attention_value_gate'] = next(b.attn.ve_gate.weight for b in model.blocks if b.attn.ve_gate is not None)
         config['backbone_optimizer_groups'] = {
             name: initial_groups[next(i for i, group in enumerate(language_groups) if any(p is weight for p in group['params']))]
             for name, weight in anchors.items()}

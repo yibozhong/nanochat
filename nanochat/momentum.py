@@ -298,13 +298,16 @@ class MomentumModel(ConnectionModel):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         for i, b in enumerate(self.blocks):
+            ve_args = {}
+            if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
+                ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             fn = self.compiled_steps[i] if self.compiled_steps is not None and kv_cache is None else b.momentum_forward
             if self.config.activation_checkpoint and self.training and torch.is_grad_enabled():
                 if kv_cache is not None:
                     raise ValueError('Activation checkpointing cannot mutate a KV cache')
-                state = checkpoint(fn, *state, cos, sin, use_reentrant=False)
+                state = checkpoint(fn, *state, cos, sin, use_reentrant=False, **ve_args)
             else:
-                state = fn(*state, cos, sin, kv_cache)
+                state = fn(*state, cos, sin, kv_cache, **ve_args)
             if i in self.residual_grad_hooks:
                 state[0].register_hook(self.residual_grad_hooks[i])
             if return_layers:

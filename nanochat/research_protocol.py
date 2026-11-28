@@ -23,6 +23,7 @@ def comparison_protocol(config):
         schedule='warmup40-cooldown65pct-final5pct-v1', evaluation='full-dev-token-mean-ce-v1',
         depth=m['depth'], width=m['width'], heads=m['heads'], vocab=m['vocab_size'],
         architecture=m['architecture'], context=m['sequence_length'],
+        **({'vanilla_value_embeddings': 'native-alternating-gated'} if m.get('vanilla_value_embeddings') else {}),
         windows=m['window_pattern'] if m['architecture']=='native' else 'full',
         attention=config['actual_attention_backend'], precision=config['training_dtype'],
         output_init=m['residual_projection_init'], output_init_std=m['residual_projection_init_std'],

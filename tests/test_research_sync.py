@@ -240,6 +240,17 @@ class ReportsTest(unittest.TestCase):
                     launcher.submit(retired, Path(tmp), STEPS, 'velocity', retired, 'self')
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_vanilla_ve_propagates_to_smoke_and_formal_only_when_selected(self):
+        data = dict(data_uri='test', manifest=dict(dataset_revision='v', tokenizer={}))
+        for recipe in ('vanilla_baseline', *launcher.CHORD_ARGS):
+            for enabled in (True, False):
+                s = launcher.make_source(recipe, 'key', STEPS, 've', recipe, 'self', 'commit', data,
+                                         vanilla_value_embeddings=enabled)
+                run_queue.manifest_runs(s, s['run_id'], recipe)
+                self.assertEqual((s['architecture'], s['microbatch']), ('vanilla', 16))
+                for smoke in (True, False):
+                    self.assertEqual('--vanilla-value-embeddings' in run_queue.train_args(s, smoke=smoke), enabled)
+
     def test_depth_study_geometry_reaches_both_entry_points(self):
         data = dict(data_uri='test', manifest=dict(dataset_revision='v', tokenizer={}))
         for depth in (32, 64, 128):

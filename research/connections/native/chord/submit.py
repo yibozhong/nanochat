@@ -69,7 +69,7 @@ def chord_args(recipe, velocity_init=None, geometry=None, zero_mu=False):
     return flags
 
 
-def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None):
+def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False):
     run_id = uuid.uuid4().hex[:8]
     source = dict(commit=commit, run_id=run_id, plan=key, formal_training=bool(steps), seed=42,
         wandb_project=PROJECT, group=group, run_name=name, baseline_run=baseline, recipe=recipe,
@@ -86,6 +86,10 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         width = 256
         source.update(model_shape=dict(depth=depth_study_layers, width=width, heads=2),
                       microbatch=8, residual_grad_every=250)
+    if vanilla_value_embeddings:
+        if recipe not in ('vanilla_baseline', *CHORD_ARGS):
+            raise ValueError('Select the vanilla baseline, static Chord or token-dependent Chord for VE')
+        source['vanilla_value_embeddings'] = True
     native = recipe in ('native_baseline', 'mhc')
     variant = {'vanilla_attnres': 'attnres', 'vanilla_mhc': 'mhc', 'mhc': 'mhc'}.get(recipe, 'baseline')
     streams = 4 if variant == 'mhc' else 1
@@ -132,7 +136,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     return source
 
 
-def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None):
+def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
     if velocity_init is not None and (recipe not in CHORD_ARGS or velocity_init not in VELOCITY_INITS):
@@ -147,6 +151,8 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         raise ValueError('Select the single model recipe for the procedural comparison')
     if depth_study_layers and (recipe not in ('vanilla_baseline', *CHORD_ARGS) or procedural):
         raise ValueError('Depth study requires one vanilla-backbone FineWeb run')
+    if vanilla_value_embeddings and (recipe not in ('vanilla_baseline', *CHORD_ARGS) or procedural):
+        raise ValueError('Vanilla VE requires an individual vanilla-backbone NTP recipe')
     key = root.name
     ad_key = 'NativeMhcKey' if recipe == 'mhc' else 'VanillaChordKey'
     if (root/'state.json').exists():
@@ -156,6 +162,8 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
             raise ValueError('This job directory has different Chord controls or initial velocity; choose a distinct --name')
         if pinned.get('model_shape', {}).get('depth') != depth_study_layers:
             raise ValueError('This job directory belongs to another model depth')
+        if bool(pinned.get('vanilla_value_embeddings')) != vanilla_value_embeddings:
+            raise ValueError('This job directory has a different VE configuration')
         if pinned.get('procedural') != procedural:
             raise ValueError('This job directory has a different procedural configuration')
         if (pinned['recipe'], pinned['group'], pinned['run_name'], pinned['baseline_run']) != (recipe, group, name, baseline):
@@ -191,7 +199,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         source = dict(recipe=recipe, run_id=run_id, group=group, run_name=name, baseline_run=baseline, runs=sources)
     else:
         source = make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init,
-                             geometry, zero_mu, depth_study_layers)
+                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings)
         if procedural:
             source['procedural'] = procedural
         run_id = source['run_id']
@@ -200,8 +208,10 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep the large final archives in staging, while Condor handles the ordinary exit-85 restart.
     archive = None
-    if depth_study_layers:
-        relative = Path('nanochat-1b-depth-stability') / key
+    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings)
+    if large_checkpoints:
+        collection = 'nanochat-1b-vanilla-ve' if vanilla_value_embeddings else 'nanochat-1b-depth-stability'
+        relative = Path(collection) / key
         (Path('/staging/y') / HOME.name / relative).mkdir(parents=True, exist_ok=True)
         archive = f'osdf:///chtc/staging/y/{HOME.name}/{relative}/train-$(Cluster).$(Process)-checkpoints.tar'
     lines = []
@@ -213,15 +223,15 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         line = line.replace('nanochat-depth-diagnostic', key)
         if line.startswith('transfer_input_files'):
             line = line.replace('bundles/gate-data.tar,bundles/inputs.sha256', data['data_uri']+','+str(HOME/'.netrc'))
-        elif depth_study_layers and line.startswith('request_memory'):
+        elif large_checkpoints and line.startswith('request_memory'):
             line = 'request_memory = 32GB'
-        elif depth_study_layers and line.startswith('gpus_minimum_memory'):
+        elif large_checkpoints and line.startswith('gpus_minimum_memory'):
             line = 'gpus_minimum_memory = 78000M'
         elif line.startswith('request_disk'):
             line = 'request_disk = 100GB' if recipe in SUITES else 'request_disk = 80GB'
         elif line.startswith('require_gpus'):
             line = line.replace('(Capability == 9.0)', '(Capability == 9.0 && regexp("H100|H200",DeviceName))')
-            if depth_study_layers:
+            if large_checkpoints:
                 line = line.replace('GlobalMemoryMb >= 22000', 'GlobalMemoryMb >= 78000')
         elif line.startswith('transfer_output_files'):
             line = 'transfer_output_files = results.tar,checkpoints.tar'
@@ -246,7 +256,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     ad, = json.loads(run('condor_q',job,'-json'))
     assert ad['JobStatus']==5 and not ad.get('NumJobStarts',0) and ad['Args']==job_args
     assert ad[ad_key]==key and ad['RequestGPUs']==1 and ad['RequestDisk']==(100 if recipe in SUITES else 80)*1024**2
-    assert ad['RequestMemory']==(32768 if depth_study_layers else 16384) and ad['RequestCpus']==2 and ad['InteractiveJob']
+    assert ad['RequestMemory']==(32768 if large_checkpoints else 16384) and ad['RequestCpus']==2 and ad['InteractiveJob']
     assert 'H100|H200' in ad['RequireGPUs'] and ad['GPUsMinCapability']==9
     assert data['data_uri'] in ad['TransferInput'] and 'nanochat-uv-v4.sif' in ad['TransferInput']
     assert 'source.tar' in ad['TransferInput'] and '.netrc' in ad['EncryptInputFiles']
@@ -272,6 +282,8 @@ def main(argv=None):
     ablation.add_argument('--parallel-transport', dest='geometry', action='store_const', const='parallel_transport', help='Carry the old velocity along the short great-circle arc before splitting the chord')
     ablation.add_argument('--ambient-velocity', dest='geometry', action='store_const', const='ambient', help='Write velocity in ambient space')
     ablation.add_argument('--project-only', dest='geometry', action='store_const', const='project_only', help='Project the velocity into the new tangent plane (default for six-control Chord)')
+    parser.add_argument('--vanilla-value-embeddings', action='store_true',
+                        help='Inject native alternating per-layer value embeddings on the vanilla backbone')
     parser.add_argument('--depth-study-layers', choices=DEPTH_STUDY, type=int,
                         help='Full-attention depth study at width 256, two heads and microbatch eight')
     parser.add_argument('--group', required=True, help='Research question slug, shared by its configurations')
@@ -324,6 +336,8 @@ def main(argv=None):
         suffix += '-six-' + velocity.replace('_', '-') + '-' + geometry.replace('_', '-')
         if args.chord_zero_mu:
             suffix += '-mu0'
+    if args.vanilla_value_embeddings:
+        suffix += '-ve'
     if args.depth_study_layers:
         suffix += f'-d{args.depth_study_layers}-w256'
     name = args.name or args.recipe.replace('_', '-') + suffix + '-s42-1b'
@@ -337,7 +351,8 @@ def main(argv=None):
     with (root/'submit.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         submit(args.recipe, root, steps, group, name, baseline, procedural, args.velocity_init,
-               geometry=args.geometry, zero_mu=args.chord_zero_mu, depth_study_layers=args.depth_study_layers)
+               geometry=args.geometry, zero_mu=args.chord_zero_mu, depth_study_layers=args.depth_study_layers,
+               vanilla_value_embeddings=args.vanilla_value_embeddings)
 
 
 if __name__ == '__main__':

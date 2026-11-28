@@ -79,8 +79,14 @@ class ConnectionConfig:
     native_chord_control_lr: float | None = None
     chord_update_based: bool = False
     chord_soft_force_tau: float = 0.0
+    vanilla_value_embeddings: bool = False
 
     def __post_init__(self):
+        if self.vanilla_value_embeddings and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.latent_feedback or self.chord_attnres or self.attention_kernel != 'original'
+                or not (self.residual_dynamics == 'vanilla' or (self.residual_dynamics == 'ngpt_lookahead'
+                        and self.chord_six_controls in ('static', 'learned_dynamic')))):
+            raise ValueError('Vanilla VE uses full-attention vanilla or six-coefficient Chord')
         if self.native_chord_control_lr is not None and (
                 self.native_chord_write is None or not math.isfinite(self.native_chord_control_lr)
                 or self.native_chord_control_lr <= 0):
@@ -425,7 +431,8 @@ class ConnectionConfig:
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
-        self.attn.ve_gate = None
+        if not config.vanilla_value_embeddings:
+            self.attn.ve_gate = None
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -465,11 +472,11 @@ class ConnectionBlock(Block):
     def mlp_branch(self, h):
         return self.mlp(norm(h))
 
-    def momentum_forward(self, h, v, cos, sin, kv_cache=None, *, attn_update=None, mlp_update=None):
+    def momentum_forward(self, h, v, cos, sin, kv_cache=None, *, attn_update=None, mlp_update=None, ve=None):
         if self.token_controls:
             q, controls = self.attn_residual.read(h, v)
             attn = self.compiled_attention if kv_cache is None else None
-            force = (attn or self.attn)(q, None, (cos, sin), (-1, 0), kv_cache)
+            force = (attn or self.attn)(q, ve, (cos, sin), (-1, 0), kv_cache)
             h, v = self.attn_residual.write(h, v, force, controls)
             q, controls = self.mlp_residual.read(h, v)
             force = (self.compiled_mlp or self.mlp)(q)
@@ -479,7 +486,7 @@ class ConnectionBlock(Block):
             q = self.attn_residual.branch_input(h, v, cos.dtype, self.fuse_chord_read_norm)
             # Share the current state's pre-norm across K and V. Only Q anticipates motion.
             kv_input = norm(h.to(cos.dtype)) if self.chord_query_only_lookahead else None
-            features = self.attn.output_features(q, None, (cos, sin), (-1, 0), kv_cache, kv_input=kv_input)
+            features = self.attn.output_features(q, ve, (cos, sin), (-1, 0), kv_cache, kv_input=kv_input)
             h, v = self.attn_residual.projected_write(h, v, features, self.attn.c_proj, remat)
             q = self.mlp_residual.branch_input(h, v, cos.dtype, self.fuse_chord_read_norm)
             return self.mlp_residual.projected_write(h, v, self.mlp.output_features(q), self.mlp.c_proj, remat)
@@ -491,13 +498,13 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None):
         if self.residual_mode == 'ngpt':
             force = self.attention_branch(x.to(cos.dtype), cos, sin, kv_cache)
             x = self.attn_residual(x, force)
             return self.mlp_residual(x, self.mlp_branch(x.to(cos.dtype)))
         if self.variant == 'baseline':
-            return super().forward(x, None, (cos, sin), (-1, 0), kv_cache)
+            return super().forward(x, ve, (cos, sin), (-1, 0), kv_cache)
         if self.variant == 'skip_scale':
             from nanochat.skip_scale import scaled_skip
             x = scaled_skip(x, self.attention_branch(x, cos, sin, kv_cache), self.attn_skip_scale)
@@ -561,6 +568,18 @@ class ConnectionModel(nn.Module):
             else:
                 nn.init.zeros_(b.attn.c_proj.weight)
             _init_ffn_weights(b.mlp.c_fc.weight, b.mlp.c_proj.weight, config)
+        self.value_embeds = nn.ModuleDict()
+        if config.vanilla_value_embeddings:
+            # A separate RNG stream pairs the backbone and Chord v0 with their no-VE controls.
+            generator = torch.Generator(device=self.wte.weight.device)
+            generator.manual_seed((torch.initial_seed() + 1) % (1 << 64))
+            for i, block in enumerate(self.blocks):
+                gate = block.attn.ve_gate
+                if gate is not None:
+                    weight = torch.empty_like(self.wte.weight)
+                    nn.init.uniform_(weight, -s, s, generator=generator)
+                    self.value_embeds[str(i)] = nn.Embedding(config.vocab_size, config.width, _weight=weight)
+                    nn.init.uniform_(gate.weight, 0., .02, generator=generator)
         if config.match_velocity_table_with_ffn:
             _widen_chord_ffns(self.blocks, config)
         if config.variant not in ('baseline', 'skip_scale'):
@@ -604,6 +623,7 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
+        self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.variant in ('baseline', 'skip_scale'):
             self.compiled_steps = [torch.compile(b.forward, dynamic=False, fullgraph=True) for b in self.blocks]
@@ -616,9 +636,9 @@ class ConnectionModel(nn.Module):
         return self
 
     def hidden(self, idx, kv_cache=None):
-        return norm(self.backbone(norm(self.wte(idx)), kv_cache))
+        return norm(self.backbone(norm(self.wte(idx)), kv_cache, token_ids=idx))
 
-    def backbone(self, x, kv_cache=None, return_layers=False):
+    def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None):
         """Unnormalized top state, also used by detached latent feedback passes."""
         start = 0 if kv_cache is None else kv_cache.get_pos()
         if start + x.shape[1] > self.config.sequence_length:
@@ -628,15 +648,18 @@ class ConnectionModel(nn.Module):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         for i, b in enumerate(self.blocks):
+            ve_args = {}
+            if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
+                ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             # Cache positions mutate across calls and stay outside static
             # fullgraph training capture; attention keeps its GPU kernels.
             fn = self.compiled_steps[i] if self.compiled_steps is not None and kv_cache is None else b.forward
             if self.config.activation_checkpoint and self.training and torch.is_grad_enabled():
                 if kv_cache is not None:
                     raise ValueError('Activation checkpointing cannot mutate a KV cache')
-                x = checkpoint(fn, x, cos, sin, use_reentrant=False)
+                x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
-                x = fn(x, cos, sin, kv_cache)
+                x = fn(x, cos, sin, kv_cache, **ve_args)
             if i in self.residual_grad_hooks:
                 x.register_hook(self.residual_grad_hooks[i])
             if return_layers:
@@ -699,6 +722,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
              betas=(.8, .96), eps=1e-10, weight_decay=.01),
         dict(kind='adamw', params=[model.wte.weight], lr=.3*batch_scale*width_scale,
              betas=(.8, .995), eps=1e-10, weight_decay=.001)]
+    if c.vanilla_value_embeddings:
+        groups.append(dict(groups[1], params=list(model.value_embeds.parameters()),
+                           lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
     if velocity_table is not None:
         if velocity_embedding_lr is None:
             groups[1]['params'].append(velocity_table.weight)

@@ -9,7 +9,12 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     projections=2*batch*t*depth*(4*d*d + 2*d*c.ffn_width)
     head=2*batch*t*d*c.vocab_size
     attention=4*batch*d*depth*(t*(t+1)//2)
-    forward=projections+head+attention
+    # Native VE uses one 12-input gate per head, scales it by 3, then multiplies and adds the table to V.
+    ve_layers = (depth + 1)//2 if c.vanilla_value_embeddings else 0
+    ve_flops = batch*t*ve_layers*(2*12*c.heads + c.heads + 2*d)
+    ve_parameters = ve_layers*(c.vocab_size*d + 12*c.heads)
+    ve_component = {'value_embedding_gate_and_mix': ve_flops} if ve_layers else {}
+    forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
         # Normalized mode: target norm (3d-1), target-h (d), HB (5d), hidden norm (3d-1).
@@ -153,8 +158,9 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             force_recomputation_flops=remat_flops,
             initial_velocity_recomputation_flops=init_remat_flops,
             components_forward=dict(backbone_projections=projections,vocab_head=head,
-                attention=attention,residual_arithmetic=residual),
-            additional_parameters=scalars_per_site*sites+embedding_parameters+projection_parameters+gain_parameters+extra_ffn_params,
+                attention=attention,residual_arithmetic=residual, **ve_component),
+            additional_parameters=scalars_per_site*sites+embedding_parameters+projection_parameters+gain_parameters+extra_ffn_params+ve_parameters,
+            **(dict(value_embedding_parameters=ve_parameters) if ve_layers else {}),
             **(dict(depth_attention_forward_flops=depth_mix, endpoint_history_bytes=history*batch*t*d*activation_bytes)
                if c.chord_attnres else {}),
             ffn_intermediate_width=c.ffn_width, additional_ffn_parameters=extra_ffn_params,
@@ -226,6 +232,7 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             memory_note='History alone excludes saved intermediate banks, gradients and allocator peak; measure full training peak.')
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
-            attention=attention),
+            attention=attention, **ve_component),
+        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters) if ve_layers else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')
