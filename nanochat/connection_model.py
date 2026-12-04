@@ -636,7 +636,10 @@ class ConnectionModel(nn.Module):
         return self
 
     def hidden(self, idx, kv_cache=None):
-        return norm(self.backbone(norm(self.wte(idx)), kv_cache, token_ids=idx))
+        return self.hidden_from_embeddings(self.wte(idx), idx, kv_cache)
+
+    def hidden_from_embeddings(self, embeddings, idx, kv_cache=None):
+        return norm(self.backbone(norm(embeddings), kv_cache, token_ids=idx))
 
     def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None):
         """Unnormalized top state, also used by detached latent feedback passes."""
@@ -668,8 +671,9 @@ class ConnectionModel(nn.Module):
             x = self.stream_head(x)
         return (x, torch.stack(states, dim=2)) if return_layers else x
 
-    def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction="mean"):
-        h = self.hidden(idx, kv_cache)
+    def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction="mean", *, input_embeddings=None):
+        h = (self.hidden(idx, kv_cache) if input_embeddings is None else
+             self.hidden_from_embeddings(input_embeddings, idx, kv_cache))
         return self.readout(h, targets, dense, loss_reduction)
 
     def readout(self, h, targets=None, dense=False, loss_reduction="mean", *, class_ids=None):

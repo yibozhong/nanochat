@@ -105,13 +105,14 @@ def evaluate_procedural(model, batch, microbatch, *, with_accuracy=False, class_
 
 
 def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,masked_batch=None,
-               class_ids=None, gradient_stats=None, residual_grads=None):
+               class_ids=None, gradient_stats=None, residual_grads=None, historical=None):
     T=model.config.sequence_length
     rows=batch_tokens//T
     assert rows % microbatch == 0
     opt.zero_grad(set_to_none=True)
     total=torch.zeros((),device='cuda')
     options = dict(passes=model.training_passes(seed, step)) if model.config.latent_feedback else {}
+    probes = historical.probes(model) if historical is not None else None
     if masked_batch is not None:
         inputs, targets, mask = (torch.from_numpy(a).to('cuda') for a in masked_batch)
         valid = int(masked_batch[2].sum())
@@ -121,6 +122,10 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
         for start in range(0,rows,microbatch):
             if masked_batch is None:
                 x,y=data.batch('train',step*rows+start,microbatch)
+                if probes is not None:
+                    embeddings = model.wte(x)
+                    delta = historical.perturbation(model, x, y, embeddings, probes)
+                    options['input_embeddings'] = (embeddings + delta).to(embeddings.dtype)
                 if residual_grads is not None and start == 0:
                     depth = model.config.depth
                     def sample(block):
@@ -166,6 +171,8 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
         residual_grads.update(zip(residual_grads, values))
     if gradient_stats is not None:
         gradient_stats['gradient_norm'] = torch.stack([g.detach().float().norm() for g in grads]).norm().item()
+    if historical is not None:
+        historical.capture(model)
     opt.step()
     return total.item()
 

@@ -65,6 +65,8 @@ def train_args(s, *, smoke=False):
     flags = [] if not warm else [
         '--procedural-task', warm['task'], '--procedural-input-length', str(warm['length']),
         '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
+    if s.get('historical_strength'):
+        flags += ['--historical-strength', str(s['historical_strength'])]
     if s.get('vanilla_value_embeddings'):
         flags.append('--vanilla-value-embeddings')
     if 'model_shape' in s:
@@ -90,6 +92,10 @@ def preflight(s, directory):
     save(Path('source.json'), s)
     directory.mkdir(parents=True, exist_ok=True)
     env = dict(environment(s), WANDB_MODE='disabled')
+    historical = s.get('historical_strength', 0.)
+    if historical:
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_historical_data.py'],
+                       env=dict(env, HISTORICAL_GATE_JSON=str(directory/'historical-direction.json')), check=True, timeout=1200)
     if s.get('procedural'):
         subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_procedural.py'], env=env, check=True, timeout=900)
     if s['recipe'] in ABLATION_ARGS:
@@ -113,7 +119,8 @@ def preflight(s, directory):
     # Diagnostic checkpoints and optimizer state live only in scratch.
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='residual-smoke-') as tmp:
         out = Path(tmp)
-        args = [*train_args(s, smoke=True), '--output-dir', tmp, '--steps', '4', '--run-id', 'smoke-'+s['run_id']]
+        nsteps = 40 if historical else 4
+        args = [*train_args(s, smoke=True), '--output-dir', tmp, '--steps', str(nsteps), '--run-id', 'smoke-'+s['run_id']]
         first_stop = 1 if s.get('procedural') else 2
         first = subprocess.run([*args, '--check-zero-init-gradients', '--segment-steps', str(first_stop)],
                                env=env, timeout=2400)
@@ -130,7 +137,7 @@ def preflight(s, directory):
         subprocess.run([*args, '--resume', 'auto'], env=env, check=True, timeout=2400)
         summary, config = read(out/'summary.json'), read(out/'config.json')
         rows = [json.loads(line) for line in (out/'steps.jsonl').read_text().splitlines()]
-        assert [r['step'] for r in rows] == [1, 2, 3, 4] and all(math.isfinite(r['loss']) for r in rows)
+        assert [r['step'] for r in rows] == list(range(1, nsteps+1)) and all(math.isfinite(r['loss']) for r in rows)
         if s.get('procedural'):
             assert [r['phase'] for r in rows] == ['procedural', 'procedural', 'fineweb', 'fineweb']
             assert [r['phase_step'] for r in rows] == [1, 2, 1, 2]
@@ -149,6 +156,25 @@ def preflight(s, directory):
         assert config['logging_backend'] == 'local' and config['actual_attention_backend'] == s['attention_backend']
         report = dict(source=s, first_gradients=read(out/'first-gradients.json'), gpu=config['gpu'],
                       step_losses=[r['loss'] for r in rows], resumed_at=2, final_dev_ce=summary['final_dev_ce'])
+        if historical:
+            control = out/'vanilla'
+            subprocess.run([*train_args(dict(s, historical_strength=0.), smoke=True), '--steps', str(nsteps),
+                            '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
+                           env=env, check=True, timeout=2400)
+            control_rows = [json.loads(line) for line in (control/'steps.jsonl').read_text().splitlines()]
+            baseline = read(control/'summary.json')
+            assert baseline['initial_dev_ce'] == summary['initial_dev_ce']
+            assert abs(control_rows[0]['loss'] - rows[0]['loss']) < 1e-5
+            assert len(control_rows) == nsteps and all(math.isfinite(r['loss']) for r in control_rows)
+            assert config['protocol']['historical_data']['strength'] == historical
+            assert config['parameters'] == read(control/'config.json')['parameters']
+            paired = {}
+            for name, steps, stats in [('vanilla', control_rows, baseline), ('historical', rows, summary)]:
+                timed = steps[10:]
+                paired[name] = dict(tokens_per_second=len(timed)*BATCH_TOKENS / sum(r['seconds'] for r in timed),
+                                    peak_allocated_bytes=stats['peak_allocated_bytes'], clean_dev_ce=stats['final_dev_ce'])
+            report.update(paired=paired, timing_steps=[11, nsteps], clean_dev_tokens_trained=nsteps*BATCH_TOKENS)
+            print('HISTORICAL_PAIRED_PREFLIGHT', json.dumps(paired), flush=True)
         if s.get('vanilla_value_embeddings'):
             m = config['model']
             assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'
