@@ -15,3 +15,8 @@
 第 11–39 步稳态吞吐为 Lookahead 141,836、vanilla 508,065 tokens/s，等 token 用时为 3.58 倍。原诊断步骤中额外计时的 20 步平均耗时 230.9 ms，下一批梯度 59.6 ms、构造两组探测权重 3.0 ms、中心差分的两次输入梯度探测及扰动归一化 103.8 ms、其余当前批 NTP、优化器及开销 64.5 ms。Lookahead / vanilla 的峰值 allocated 显存为 5.66 / 5.37 GiB。
 
 [诊断原始数据](preflight-results.json)
+
+## 正式训练记录
+
+<!-- sync:begin -->
+<!-- sync:end -->

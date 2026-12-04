@@ -9,3 +9,8 @@
 在 H100 80GB 上，3 项 GPU 测试及第 2 步恢复到第 40 步的预检通过。40 步 clean dev CE 为 6.642315，vanilla 为 6.669326；预测模型的 dev MSE 为 1.851596。第 11–39 步吞吐分别为 446,459 和 487,481 tokens/s。总参数量分别为 59,768,832 和 58,720,256。
 
 正式训练第 250 步（8,192,000 tokens），clean dev CE 为 5.261672，同 token 数的 vanilla 为 5.232968。[正式训练](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/bb76d3c7)
+
+## 正式训练记录
+
+<!-- sync:begin -->
+<!-- sync:end -->
