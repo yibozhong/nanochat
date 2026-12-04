@@ -163,7 +163,11 @@ def preflight(s, directory):
                            env=env, check=True, timeout=2400)
             control_rows = [json.loads(line) for line in (control/'steps.jsonl').read_text().splitlines()]
             baseline = read(control/'summary.json')
-            assert baseline['initial_dev_ce'] == summary['initial_dev_ce']
+            # Fused CE reduces each batch in FP32. The final Python mean can
+            # preserve sub-ULP differences between two clean GPU evaluations.
+            initial_ce = baseline['initial_dev_ce']
+            ce_ulp = math.ldexp(1., math.frexp(initial_ce)[1] - 24)
+            assert abs(summary['initial_dev_ce'] - initial_ce) <= ce_ulp, (initial_ce, summary['initial_dev_ce'])
             assert abs(control_rows[0]['loss'] - rows[0]['loss']) < 1e-5
             assert len(control_rows) == nsteps and all(math.isfinite(r['loss']) for r in control_rows)
             assert config['protocol']['historical_data']['strength'] == historical
