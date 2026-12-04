@@ -1,4 +1,5 @@
 """Reference freshness, bounded prefetch, and the actual next-batch effect of a MuonAdamW step."""
+from collections import defaultdict
 import copy
 import json
 import os
@@ -80,11 +81,30 @@ def test_actual_optimizer_and_next_clean_batch():
     counted = CountingData(data.batch)
     # The diagnostic draws references through batch 49 to measure updates 41–48.
     lookahead = LookaheadDataOptimization(strength, 49)
+    # Sample existing warm steps on the CUDA stream; no extra model evaluations.
+    samples = defaultdict(list)
+    def timed(name, fn):
+        def run(*args, **kwargs):
+            start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            start.record()
+            value = fn(*args, **kwargs)
+            end.record()
+            samples[name].append((start, end))
+            return value
+        return run
     records = []
     for step in range(48):
         schedule(opt, step, source['schedule_steps'], decay)
         if 0 < step < 40:
-            train_step(model, opt, counted, step, lookahead=lookahead)
+            measured = 15 <= step < 35
+            if step == 15:
+                for name in ('reference_gradient', 'probes', 'perturbation'):
+                    setattr(lookahead, name, timed(name, getattr(lookahead, name)))
+            if step == 35:
+                for name in ('reference_gradient', 'probes', 'perturbation'):
+                    delattr(lookahead, name)
+            update = timed('total', train_step) if measured else train_step
+            update(model, opt, counted, step, lookahead=lookahead)
             continue
         x, y = data.batch('train', step*16, 16)
         nx, ny = data.batch('train', (step+1)*16, 16)
@@ -126,7 +146,11 @@ def test_actual_optimizer_and_next_clean_batch():
     assert counted.starts == list(range(0, 49*16, 16))
     assert records[0]['reference_dot_lookahead'] > records[0]['reference_dot_clean']
     assert all(torch.isfinite(torch.tensor(list(r.values()))).all() for r in records)
-    result = dict(direction=first_direction, updates=records, gpu=torch.cuda.get_device_name())
+    torch.cuda.synchronize()
+    assert all(len(pairs) == 20 for pairs in samples.values())
+    ms = {name: sum(start.elapsed_time(end) for start, end in pairs)/len(pairs) for name, pairs in samples.items()}
+    ms['current_ntp_optimizer_and_other'] = ms['total'] - sum(ms[name] for name in ('reference_gradient','probes','perturbation'))
+    result = dict(direction=first_direction, updates=records, gpu=torch.cuda.get_device_name(), mean_gpu_ms=ms)
     print('LOOKAHEAD_ACTUAL_UPDATES', json.dumps(result), flush=True)
     if path := os.getenv('LOOKAHEAD_GATE_JSON'):
         Path(path).write_text(json.dumps(result, indent=2)+'\n')
