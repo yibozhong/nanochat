@@ -70,7 +70,7 @@ def chord_args(recipe, velocity_init=None, geometry=None, zero_mu=False):
     return flags
 
 
-def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, historical_strength=0.):
+def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0.):
     run_id = uuid.uuid4().hex[:8]
     source = dict(commit=commit, run_id=run_id, plan=key, formal_training=bool(steps), seed=42,
         wandb_project=PROJECT, group=group, run_name=name, baseline_run=baseline, recipe=recipe,
@@ -80,8 +80,8 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         data_uri=data['data_uri'],
         dataset_revision=data['manifest']['dataset_revision'], tokenizer=data['manifest']['tokenizer'],
         runtime='mhc-official-runtime-7546767.tar.gz + frozen uv.lock', checkpoint_seconds=CHECKPOINT_INTERVAL_SECONDS)
-    if historical_strength:
-        source['historical_strength'] = historical_strength
+    if lookahead_strength:
+        source['lookahead_strength'] = lookahead_strength
     width = 512
     if depth_study_layers is not None:
         if depth_study_layers not in DEPTH_STUDY or recipe not in ('vanilla_baseline', *CHORD_ARGS):
@@ -139,12 +139,12 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     return source
 
 
-def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, historical_strength=0.):
+def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0.):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
-    if historical_strength and (not math.isfinite(historical_strength) or historical_strength <= 0
+    if lookahead_strength and (not math.isfinite(lookahead_strength) or lookahead_strength <= 0
                                 or recipe != 'vanilla_baseline' or procedural):
-        raise ValueError('Historical alignment requires a positive finite strength and individual vanilla packed NTP')
+        raise ValueError('Lookahead data optimization requires a positive finite strength and individual vanilla packed NTP')
     if velocity_init is not None and (recipe not in CHORD_ARGS or velocity_init not in VELOCITY_INITS):
         raise ValueError('--velocity-init applies only to individual six-coefficient Chord recipes')
     if geometry is not None or zero_mu:
@@ -170,8 +170,8 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
             raise ValueError('This job directory belongs to another model depth')
         if bool(pinned.get('vanilla_value_embeddings')) != vanilla_value_embeddings:
             raise ValueError('This job directory has a different VE configuration')
-        if pinned.get('historical_strength', 0.) != historical_strength:
-            raise ValueError('This job directory has a different historical perturbation strength')
+        if pinned.get('historical_strength') or pinned.get('lookahead_strength', 0.) != lookahead_strength:
+            raise ValueError('This job directory has a different lookahead perturbation strength')
         if pinned.get('procedural') != procedural:
             raise ValueError('This job directory has a different procedural configuration')
         if (pinned['recipe'], pinned['group'], pinned['run_name'], pinned['baseline_run']) != (recipe, group, name, baseline):
@@ -207,7 +207,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         source = dict(recipe=recipe, run_id=run_id, group=group, run_name=name, baseline_run=baseline, runs=sources)
     else:
         source = make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init,
-                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, historical_strength)
+                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, lookahead_strength)
         if procedural:
             source['procedural'] = procedural
         run_id = source['run_id']
@@ -216,11 +216,11 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep the large final archives in staging, while Condor handles the ordinary exit-85 restart.
     archive = None
-    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or historical_strength)
+    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength)
     if large_checkpoints:
         collection = 'nanochat-1b-vanilla-ve' if vanilla_value_embeddings else 'nanochat-1b-depth-stability'
-        if historical_strength:
-            collection = 'nanochat-1b-historical-data'
+        if lookahead_strength:
+            collection = 'nanochat-1b-lookahead-data'
         relative = Path(collection) / key
         (Path('/staging/y') / HOME.name / relative).mkdir(parents=True, exist_ok=True)
         archive = f'osdf:///chtc/staging/y/{HOME.name}/{relative}/train-$(Cluster).$(Process)-checkpoints.tar'
@@ -292,8 +292,8 @@ def main(argv=None):
     ablation.add_argument('--parallel-transport', dest='geometry', action='store_const', const='parallel_transport', help='Carry the old velocity along the short great-circle arc before splitting the chord')
     ablation.add_argument('--ambient-velocity', dest='geometry', action='store_const', const='ambient', help='Write velocity in ambient space')
     ablation.add_argument('--project-only', dest='geometry', action='store_const', const='project_only', help='Project the velocity into the new tangent plane (default for six-control Chord)')
-    parser.add_argument('--historical-strength', type=float, default=0.,
-                        help='Historical data optimization relative input norm for vanilla packed NTP')
+    parser.add_argument('--lookahead-strength', type=float, default=0.,
+                        help='Next-batch gradient alignment relative input norm for vanilla packed NTP')
     parser.add_argument('--vanilla-value-embeddings', action='store_true',
                         help='Inject native alternating per-layer value embeddings on the vanilla backbone')
     parser.add_argument('--depth-study-layers', choices=DEPTH_STUDY, type=int,
@@ -348,8 +348,8 @@ def main(argv=None):
         suffix += '-six-' + velocity.replace('_', '-') + '-' + geometry.replace('_', '-')
         if args.chord_zero_mu:
             suffix += '-mu0'
-    if args.historical_strength:
-        suffix += f'-historical-{args.historical_strength:g}'
+    if args.lookahead_strength:
+        suffix += f'-lookahead-data-{args.lookahead_strength:g}'
     if args.vanilla_value_embeddings:
         suffix += '-ve'
     if args.depth_study_layers:
@@ -366,7 +366,7 @@ def main(argv=None):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         submit(args.recipe, root, steps, group, name, baseline, procedural, args.velocity_init,
                geometry=args.geometry, zero_mu=args.chord_zero_mu, depth_study_layers=args.depth_study_layers,
-               vanilla_value_embeddings=args.vanilla_value_embeddings, historical_strength=args.historical_strength)
+               vanilla_value_embeddings=args.vanilla_value_embeddings, lookahead_strength=args.lookahead_strength)
 
 
 if __name__ == '__main__':

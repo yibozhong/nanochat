@@ -177,8 +177,8 @@ def main():
     p.add_argument('--compact-routing', action=argparse.BooleanOptionalAction, default=False)
     p.add_argument('--attnres-block-size', type=int, default=2,
                    help='Moonshot paper S: Attention/MLP sublayers per residual block; even >=2, default2 = one Transformer layer')
-    p.add_argument('--historical-strength', type=float, default=None,
-                   help='Relative embedding perturbation per packed sequence (0 disables historical alignment)')
+    p.add_argument('--lookahead-strength', type=float, default=None,
+                   help='Relative embedding norm for alignment with the next clean batch (0 disables it)')
     p.add_argument('--steps', type=int)
     p.add_argument('--procedural-task', choices=TASKS)
     p.add_argument('--procedural-tokens', type=int, default=0,
@@ -242,15 +242,15 @@ def main():
         state=torch.load(a.resume,map_location='cpu',weights_only=False)
         if a.chord_state_dtype is None:
             a.chord_state_dtype = state['config'].get('chord_state_dtype', 'float32')
-    if a.historical_strength is None:
-        a.historical_strength = state['protocol'].get('historical_data', {}).get('strength', 0.) if a.resume else 0.
-    historical = None
-    if a.historical_strength:
-        from nanochat.historical_data import HistoricalDataOptimization, PROBE_RADIUS
+    if a.lookahead_strength is None:
+        a.lookahead_strength = state['protocol'].get('lookahead_data', {}).get('strength', 0.) if a.resume else 0.
+    lookahead = None
+    if a.lookahead_strength:
+        from nanochat.data_optimization import LookaheadDataOptimization, PROBE_RADIUS
         if (a.architecture != 'vanilla' or a.variant != 'baseline' or a.residual_dynamics != 'vanilla'
                 or a.matrix_optimizer != 'muon' or warm_steps or a.latent_feedback or a.chord_attnres):
-            p.error('--historical-strength requires vanilla packed NTP with MuonAdamW')
-        historical = HistoricalDataOptimization(a.historical_strength)
+            p.error('--lookahead-strength requires vanilla packed NTP with MuonAdamW')
+        lookahead = LookaheadDataOptimization(a.lookahead_strength, a.steps)
     if a.chord_soft_force_tau is None:
         a.chord_soft_force_tau = state['config'].get('chord_soft_force_tau', 0.) if a.resume else 0.
     if a.residual_projection_init is None:
@@ -332,8 +332,10 @@ def main():
     if a.residual_grad_every and (a.architecture != 'vanilla' or a.variant != 'baseline' or a.latent_feedback or warm_steps):
         p.error('Block gradient sampling requires the vanilla backbone and packed NTP')
     legacy_resume = bool(a.formal_training and a.resume and 'wandb_project' not in state['source'])
-    if a.formal_training and source.get('historical_strength', a.historical_strength) != a.historical_strength:
-        p.error('Historical perturbation strength differs from the submission manifest')
+    if a.formal_training and source.get('historical_strength'):
+        p.error('Historical manifests require their pinned trainer revision')
+    if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:
+        p.error('Lookahead perturbation strength differs from the submission manifest')
     if a.formal_training and not legacy_resume:
         from nanochat.research_protocol import validate_identity
         try:
@@ -372,8 +374,9 @@ def main():
                   microbatch=a.microbatch,grad_accum=rows_per_step//a.microbatch,seed=a.seed,
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
-    if historical is not None:
-        protocol['historical_data'] = dict(strength=historical.strength, reference='last full NTP gradient',
+    if lookahead is not None:
+        protocol['lookahead_data'] = dict(strength=lookahead.strength, reference='next clean batch at current parameters',
+            final_step='ordinary NTP within budget',
             norm='per-sequence Frobenius', method='central difference', probe_parameter_l2_radius=PROBE_RADIUS)
     if procedural:
         protocol['procedural'] = dict(generator=procedural.generator, task=procedural.task, input_length=length,
@@ -444,8 +447,6 @@ def main():
             warm_supervised = state['procedural_supervised_tokens']
             procedural_val_ce = state.get('procedural_val_ce')
         model.load_state_dict(state['model']);opt.load_state_dict(state['optimizer'])
-        if historical is not None:
-            historical.restore(model, state['historical_gradient'], step)
         restore_rng(state['rng']);del state
         assert (ckpt/'best.pt').exists(),'Resume requires the paired dev-best checkpoint'
     start_step=step
@@ -479,17 +480,18 @@ def main():
     from nanochat.connection_cost import model_cost
     cost=model_cost(c,batch=rows_per_step)
     clean_cost = cost
-    if historical is not None:
+    if lookahead is not None:
         # Each frozen probe needs a forward and input VJP. Both inputs of
         # attention matmuls depend on X, so its VJP still costs two matmuls.
         forward = cost['estimated_forward_flops']
         attention = cost['components_forward']['attention']
         extra = 2 * (2 * forward + attention)
-        cost = dict(cost, estimated_forward_flops=3*forward,
-                    estimated_training_flops=cost['estimated_training_flops'] + extra,
-                    clean_first_step_flops=clean_cost['estimated_training_flops'],
+        reference_cost = clean_cost['estimated_training_flops']
+        cost = dict(cost, estimated_forward_flops=4*forward,
+                    estimated_training_flops=cost['estimated_training_flops'] + extra + reference_cost,
+                    reference_flops_per_update=reference_cost, clean_final_step_flops=clean_cost['estimated_training_flops'],
                     probe_flops_per_update=extra,
-                    accounting='Causal matrix FLOPs for NTP plus two frozen forward/input VJP probes after step one. '
+                    accounting='Causal matrix FLOPs for NTP plus a clean reference forward/backward and two frozen forward/input VJP probes before the last step. '
                                'Excludes elementwise work, optimizer and kernel rematerialization.')
     config['compute_estimate']=cost
     nominal_flops = cost['estimated_training_flops'] if cost else None
@@ -595,6 +597,8 @@ def main():
         procedural_dev = procedural.batch(0, len(data.arrays['dev']), split='dev')
 
     def token_counts():
+        if lookahead is not None:
+            return dict(lookahead_reference_tokens=min(step, a.steps-1)*BATCH_TOKENS)
         if not procedural:
             return {}
         published = {'procedural_optimizer_updates': reference_union.completed(min(step, warm_steps))} if reference_union else {}
@@ -606,7 +610,6 @@ def main():
         atomic_save(snapshot(model,opt,step,config=asdict(c),protocol=protocol,source=source,
             run_id=run_id,data_manifest=data.manifest,best_dev_ce=best,
             initial_dev_ce=initial_dev,training_seconds=training_seconds,**token_counts(),
-            **(dict(historical_gradient=historical.previous) if historical is not None else {}),
             **(dict(procedural_val_ce=procedural_val_ce) if procedural else {}),
             peak_allocated_bytes=max(prior_peak,torch.cuda.max_memory_allocated()),estimated_training_flops=training_flops,
             elapsed_seconds=prior_elapsed+time.perf_counter()-begin),
@@ -673,7 +676,7 @@ def main():
                 else:
                     loss=train_step(model,opt,data,phase_step,microbatch=a.microbatch,seed=a.seed,masked_batch=batch,
                                     class_ids=class_ids if warming else None, gradient_stats=gradient_stats,
-                                    residual_grads=residual_grads, historical=historical)
+                                    residual_grads=residual_grads, lookahead=lookahead)
                     if warming:
                         warm_supervised += int(batch[2].sum())
                 torch.cuda.synchronize();duration=time.perf_counter()-start
@@ -689,7 +692,7 @@ def main():
                     row['passes']=model.training_passes(a.seed,phase_step)
                 step_cost = cost
                 step_flops = nominal_flops
-                if historical is not None and step == 1:
+                if lookahead is not None and step == a.steps:
                     step_cost = clean_cost
                     step_flops = clean_cost['estimated_training_flops']
                 if c.latent_feedback and cost:
