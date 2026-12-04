@@ -214,16 +214,18 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     job_args = f'{run_id} {recipe}'
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
-    # Keep the large final archives in staging, while Condor handles the ordinary exit-85 restart.
-    archive = None
+    # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
     large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength)
-    if large_checkpoints:
-        collection = 'nanochat-1b-vanilla-ve' if vanilla_value_embeddings else 'nanochat-1b-depth-stability'
-        if lookahead_strength:
-            collection = 'nanochat-1b-lookahead-data'
-        relative = Path(collection) / key
-        (Path('/staging/y') / HOME.name / relative).mkdir(parents=True, exist_ok=True)
-        archive = f'osdf:///chtc/staging/y/{HOME.name}/{relative}/train-$(Cluster).$(Process)-checkpoints.tar'
+    collection = 'nanochat-checkpoints'
+    if lookahead_strength:
+        collection = 'nanochat-1b-lookahead-data'
+    elif vanilla_value_embeddings:
+        collection = 'nanochat-1b-vanilla-ve'
+    elif depth_study_layers:
+        collection = 'nanochat-1b-depth-stability'
+    archive_dir = Path('/staging/y') / HOME.name / collection / key
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive = f'osdf:///chtc{archive_dir}/train-$(Cluster).$(Process)-checkpoints.tar'
     lines = []
     for line in (ASSETS/'gate.sub').read_text().splitlines():
         if line.startswith('queue '):
@@ -246,10 +248,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         elif line.startswith('transfer_output_files'):
             line = 'transfer_output_files = results.tar,checkpoints.tar'
         elif line.startswith('transfer_output_remaps'):
-            line = 'transfer_output_remaps = "results.tar=results/train-$(Cluster).$(Process).tar;checkpoints.tar=results/train-$(Cluster).$(Process)-checkpoints.tar"'
-            if archive:
-                line = line.replace('checkpoints.tar=results/train-$(Cluster).$(Process)-checkpoints.tar',
-                                    f'checkpoints.tar={archive}')
+            line = f'transfer_output_remaps = "results.tar=results/train-$(Cluster).$(Process).tar;checkpoints.tar={archive}"'
         lines.append(line)
     lines += [f'arguments = {job_args}', 'checkpoint_exit_code = 85',
               'transfer_checkpoint_files = checkpoints.tar,results.tar', f'encrypt_input_files = {HOME}/.netrc',
@@ -270,11 +269,14 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     assert 'H100|H200' in ad['RequireGPUs'] and ad['GPUsMinCapability']==9
     assert data['data_uri'] in ad['TransferInput'] and 'nanochat-uv-v4.sif' in ad['TransferInput']
     assert 'source.tar' in ad['TransferInput'] and '.netrc' in ad['EncryptInputFiles']
-    if archive:
-        assert 'osdf:///chtc/staging/' in ad['TransferOutputRemaps'] and ad['GPUsMinMemory'] >= 78000
+    checkpoint_name = f'train-{job}-checkpoints.tar'
+    assert f'checkpoints.tar=osdf:///chtc{archive_dir}/{checkpoint_name}' in ad['TransferOutputRemaps'].split(';')
+    if large_checkpoints:
+        assert ad['GPUsMinMemory'] >= 78000
     assert ad['SuccessCheckpointExitCode']==85
     assert set(ad['TransferCheckpoint'].split(','))==set(ad['TransferOutput'].split(','))=={'checkpoints.tar','results.tar'}
     save(root/'submission-verified.json',{k:ad[k] for k in ('ClusterId','ProcId','Args','RequireGPUs','TransferInput','RequestMemory','RequestDisk','TransferCheckpoint','EncryptInputFiles')})
+    (root/'results'/checkpoint_name).symlink_to(archive_dir/checkpoint_name)
     run('condor_release',job)
     state['status']='submitted'
     save(root/'state.json',state)
