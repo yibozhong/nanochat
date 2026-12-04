@@ -1,0 +1,126 @@
+{
+  "direction": {
+    "half_radius_cosine": 0.999981164932251,
+    "applied_relative_norm": 0.10000945627689362
+  },
+  "updates": [
+    {
+      "step": 1,
+      "reference_dot_clean": 0.06783118844032288,
+      "reference_dot_lookahead": 0.15964753925800323,
+      "next_before": 10.398077964782715,
+      "next_after_clean": 10.394294738769531,
+      "next_after_lookahead": 10.39405632019043,
+      "dev_after_clean": 10.39432430267334,
+      "dev_after_lookahead": 10.394282102584839
+    },
+    {
+      "step": 41,
+      "reference_dot_clean": 0.07329610735177994,
+      "reference_dot_lookahead": 0.2275976538658142,
+      "next_before": 6.734992980957031,
+      "next_after_clean": 6.707070350646973,
+      "next_after_lookahead": 6.702813625335693,
+      "dev_after_clean": 6.69379997253418,
+      "dev_after_lookahead": 6.688783526420593
+    },
+    {
+      "step": 42,
+      "reference_dot_clean": 0.04842117428779602,
+      "reference_dot_lookahead": 0.1451573371887207,
+      "next_before": 6.685800552368164,
+      "next_after_clean": 6.661496639251709,
+      "next_after_lookahead": 6.6622314453125,
+      "dev_after_clean": 6.663394212722778,
+      "dev_after_lookahead": 6.6655662059783936
+    },
+    {
+      "step": 43,
+      "reference_dot_clean": 0.07530950009822845,
+      "reference_dot_lookahead": 0.3046150803565979,
+      "next_before": 6.858023643493652,
+      "next_after_clean": 6.838624477386475,
+      "next_after_lookahead": 6.838872909545898,
+      "dev_after_clean": 6.6459197998046875,
+      "dev_after_lookahead": 6.652042984962463
+    },
+    {
+      "step": 44,
+      "reference_dot_clean": 0.09862054884433746,
+      "reference_dot_lookahead": 0.40750864148139954,
+      "next_before": 6.592192649841309,
+      "next_after_clean": 6.577513217926025,
+      "next_after_lookahead": 6.566080093383789,
+      "dev_after_clean": 6.642250895500183,
+      "dev_after_lookahead": 6.6282594203948975
+    },
+    {
+      "step": 45,
+      "reference_dot_clean": 0.04321860894560814,
+      "reference_dot_lookahead": 0.12781351804733276,
+      "next_before": 6.638352394104004,
+      "next_after_clean": 6.621126174926758,
+      "next_after_lookahead": 6.622547149658203,
+      "dev_after_clean": 6.612350702285767,
+      "dev_after_lookahead": 6.616349458694458
+    },
+    {
+      "step": 46,
+      "reference_dot_clean": 0.09134769439697266,
+      "reference_dot_lookahead": 0.35632801055908203,
+      "next_before": 6.680670261383057,
+      "next_after_clean": 6.665640830993652,
+      "next_after_lookahead": 6.657626152038574,
+      "dev_after_clean": 6.603052854537964,
+      "dev_after_lookahead": 6.596538543701172
+    },
+    {
+      "step": 47,
+      "reference_dot_clean": 0.0440901443362236,
+      "reference_dot_lookahead": 0.18351846933364868,
+      "next_before": 6.5549235343933105,
+      "next_after_clean": 6.539629936218262,
+      "next_after_lookahead": 6.542341232299805,
+      "dev_after_clean": 6.582458138465881,
+      "dev_after_lookahead": 6.584299206733704
+    },
+    {
+      "step": 48,
+      "reference_dot_clean": 0.09089687466621399,
+      "reference_dot_lookahead": 0.38669684529304504,
+      "next_before": 6.5747246742248535,
+      "next_after_clean": 6.565243721008301,
+      "next_after_lookahead": 6.554718017578125,
+      "dev_after_clean": 6.571532845497131,
+      "dev_after_lookahead": 6.56482458114624
+    }
+  ],
+  "gpu": "NVIDIA H200",
+  "mean_gpu_ms": {
+    "reference_gradient": 59.59069938659668,
+    "probes": 2.9750271916389464,
+    "perturbation": 103.77950859069824,
+    "total": 230.88969879150392,
+    "current_ntp_optimizer_and_other": 64.54446362257005
+  },
+  "run_id": "2a32100d",
+  "training_commit": "8367bfada82fab1e9ab0ef5d63529e0a91790f13",
+  "timing_test_commit": "3be57e9",
+  "paired": {
+    "vanilla": {
+      "tokens_per_second": 508064.726495605,
+      "peak_allocated_bytes": 5770930688,
+      "clean_dev_ce": 6.669361233711243
+    },
+    "lookahead": {
+      "tokens_per_second": 141835.91916099782,
+      "peak_allocated_bytes": 6073445376,
+      "clean_dev_ce": 6.721912145614624
+    }
+  },
+  "timing_steps": [
+    11,
+    39
+  ],
+  "updates_measured_on": "fresh independent local diagnostic trajectory"
+}
