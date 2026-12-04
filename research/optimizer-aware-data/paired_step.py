@@ -12,6 +12,8 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from nanochat import optim
+from nanochat.optimizer_aware import (adam_next_and_reference, exact_perturbation, exact_probes,
+                                      muon_next, optimizer_reference)
 from nanochat.connection_experiment import configure_attention
 from nanochat.connection_model import ConnectionConfig, ConnectionModel, optimizer_for, schedule
 from nanochat.data_optimization import GradientAlignment, LookaheadDataOptimization, PROBE_RADIUS
@@ -20,34 +22,6 @@ from nanochat.packed_training import PackedData, json_write, seed_all
 
 def dot(a, b):
     return torch.stack([(value.float()*b[name].float()).sum() for name, value in a.items()]).sum()
-
-
-def adam_next_and_reference(p, g, future, first, second, lr, wd, b1, b2, eps, step):
-    """Return the rounded next weight and negative update VJP before final storage rounding."""
-    g = g.float()
-    m = torch.lerp(first.float(), g, 1-b1)
-    v = torch.lerp(second.float(), g.square(), 1-b2)
-    correction = 1-b2**step
-    rms = (v/correction).sqrt()
-    denom = rms+eps
-    rate = lr/(1-b1**step)
-    new_p = (p.float()*(1-lr*wd) - rate*(m/denom)).to(p.dtype)
-    # At unused coordinates m=v=g=0, g/denom has a finite derivative.
-    drms = torch.where(rms > 0, ((1-b2)/correction)*g/torch.where(rms>0, rms, 1.), 0.)
-    sensitivity = rate * ((1-b1) - (m/denom)*drms) / denom
-    return new_p, future.float()*sensitivity
-
-
-def muon_next(g, p, first, second, momentum, beta2, lr, wd, ns_steps, red_dim):
-    # Reuse the optimizer's Nesterov, row equilibration, Polar Express and
-    # variance normalization. Only private copies of the moments may be written.
-    direction = optim.muon_direction(g.clone(), first.clone(), second.clone(),
-                                     momentum, beta2, ns_steps, red_dim, p.dtype)
-    return p - (lr*direction + lr*wd*p*((direction*p) >= 0))
-
-
-compiled_adam = torch.compile(adam_next_and_reference, dynamic=False, fullgraph=True)
-compiled_muon = torch.compile(muon_next, dynamic=False, fullgraph=True)
 
 
 def check_smooth_vjps():
@@ -82,55 +56,6 @@ def check_smooth_vjps():
     return result
 
 
-def optimizer_reference(model, opt, clean, future, ids, audit):
-    names = {id(p):n for n,p in model.named_parameters()}
-    ref, predicted, checks = {}, {}, []
-    for group in opt.param_groups:
-        ps = group['params']
-        keys = [names[id(p)] for p in ps]
-        state = opt.state[ps[0]]
-        lr, wd = group['lr'], group['weight_decay']
-        if group['kind'] == 'adamw':
-            b1,b2 = group['betas']
-            for p,name in zip(ps,keys,strict=True):
-                st=opt.state[p]
-                fixed=(st['exp_avg'], st['exp_avg_sq'], lr, wd, b1, b2, group['eps'], st['step']+1)
-                updated, ref[name] = compiled_adam(p.detach(), clean[name], future[name], *fixed)
-                if audit: predicted[name] = updated
-        else:
-            assert group['kind']=='muon'
-            p = torch.stack([p.detach() for p in ps])
-            g = torch.stack([clean[n] for n in keys]).requires_grad_()
-            f = torch.stack([future[n] for n in keys])
-            cast=lambda x: torch.tensor(x,dtype=torch.float32)
-            effective_lr = lr*max(1.,p.size(-2)/p.size(-1))**.5
-            fixed=(state['momentum_buffer'],state['second_momentum_buffer'],cast(group['momentum']),
-                   cast(group['beta2']),cast(effective_lr),cast(wd),group['ns_steps'],-1 if p.size(-2)>=p.size(-1) else -2)
-            updated = compiled_muon(g,p,*fixed)
-            descent = -torch.autograd.grad(updated,g,grad_outputs=f)[0].detach()
-            ref.update(zip(keys,descent.unbind(),strict=True))
-            if audit:
-                predicted.update(zip(keys,updated.detach().unbind(),strict=True))
-                # Directional secant of the actual-precision functional forward.
-                # The sign mask and BF16 rounding make its small-scale slope piecewise.
-                with torch.no_grad():
-                    unit = descent/descent.norm()
-                    h = .01*g.norm()
-                    fd = (((compiled_muon(g+h*unit,p,*fixed) - compiled_muon(g-h*unit,p,*fixed))*f).sum()/(2*h))
-                    checks.append(dict(shape=list(p.shape),secant_to_vjp=float(fd/(-descent.norm()))))
-    # An absent current input row has identically zero mixed derivative. Drop
-    # precisely those rows before choosing the single global FD scale. Record
-    # how much of the full adjoint the embedding gather would discard.
-    emb = ref['wte.weight']
-    active = torch.zeros(emb.shape[0], device=emb.device, dtype=torch.bool)
-    active[ids.flatten()] = True
-    total = dot(ref,ref)
-    original = emb.square().sum()
-    ref['wte.weight'] = emb * active[:, None]
-    dropped = (original - ref['wte.weight'].square().sum()) / total
-    return ref, predicted, dict(inactive_embedding_squared_fraction=dropped.item(), muon_secants=checks)
-
-
 def metrics(trial, ref, next_batch, dev, before):
     displacement = {n: p.detach().float()-before[n].detach().float() for n,p in trial.named_parameters()}
     projection = dot(displacement,ref).item()
@@ -146,6 +71,7 @@ def metrics(trial, ref, next_batch, dev, before):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--checkpoint',required=True);p.add_argument('--output',required=True)
+    p.add_argument('--mixed-hvp', choices=('direct','finite-difference'), default='direct')
     args=p.parse_args()
     out=Path(args.output)
     seed_all(42);torch.set_num_threads(2);torch.backends.cuda.matmul.allow_tf32=False
@@ -170,14 +96,14 @@ def main():
     with torch.no_grad(): initial_dev=sum(model(x,y).item() for x,y in dev)/len(dev)
     assert abs(initial_dev-3.82846576)<2e-5, initial_dev
     result=dict(source_run='2a32100d',checkpoint_step=step,seed=42,initial_dev_ce=initial_dev,
-                gpu=torch.cuda.get_device_name(),strength=.1,parameter_probe_radius=PROBE_RADIUS,
+                gpu=torch.cuda.get_device_name(),strength=.1,parameter_probe_radius=PROBE_RADIUS,aware_hvp=args.mixed_hvp,
                 smooth_vjp_relative_errors=smooth, pairs=[])
     for i in range(32):
         index=step+1+2*i  # skip the batch already used as reference by the checkpoint
         current=data.batch('train',16*index,16); following=data.batch('train',16*(index+1),16)
         future=LookaheadDataOptimization.reference_gradient(model,following,16)
         clean=LookaheadDataOptimization.reference_gradient(model,current,16)
-        aware, predicted, audit=optimizer_reference(model,opt,clean,future,current[0],i==0)
+        aware, predicted, audit=optimizer_reference(model,opt,clean,future,current[0],i==0,diagnostic=True)
         emb=model.wte(current[0]).detach()
         entry=dict(pair=i+1,current_zero_based_batch=index,next_zero_based_batch=index+1,audit=audit,arms={})
         with torch.no_grad(): entry['next_before']=model(*following).item()
@@ -187,7 +113,12 @@ def main():
             if reference is None:
                 for name,param in trial.named_parameters(): param.grad=clean[name]
             else:
-                delta=align.perturbation(model,*current,emb,align.probes(model,reference))
+                direct = arm == 'aware' and args.mixed_hvp == 'direct'
+                if direct:
+                    probes = exact_probes(model, reference)
+                    delta = exact_perturbation(model, *current, emb, probes, align.strength)
+                else:
+                    delta = align.perturbation(model,*current,emb,align.probes(model,reference))
                 actual=trial.wte(current[0])
                 loss=trial(*current,input_embeddings=(actual+delta).to(actual.dtype))
                 loss.backward()
@@ -195,8 +126,16 @@ def main():
                     ratio=(delta.norm(dim=(-2,-1))/emb.float().norm(dim=(-2,-1))).tolist()
                     if not all(abs(v-.1)<1e-4 for v in ratio):raise ValueError(f'{arm} input norm: {ratio}')
                     entry['audit'][arm+'_relative_norm_range']=[min(ratio),max(ratio)]
-                    half=align.perturbation(model,*current,emb,align.probes(model,reference,radius=PROBE_RADIUS/2))
-                    entry['audit'][arm+'_half_radius_cosine']=torch.nn.functional.cosine_similarity(delta.flatten(1),half.flatten(1)).mean().item()
+                    if direct:
+                        other = exact_perturbation(model, *current, emb, probes, align.strength, chunk=1, tf32=False)
+                        key = 'aware_fp32_oracle_cosine'
+                    else:
+                        other = align.perturbation(model,*current,emb,align.probes(model,reference,radius=PROBE_RADIUS/2))
+                        key = arm+'_half_radius_cosine'
+                    cosine = torch.nn.functional.cosine_similarity(delta.flatten(1), other.flatten(1))
+                    entry['audit'][key] = cosine.mean().item()
+                    if direct and cosine.min().item() < .999:
+                        raise ValueError('Optimized mixed HVP disagrees with the full FP32 direction')
             trial_opt.step()
             entry['arms'][arm]=metrics(trial,future,following,dev,before)
             if i==0 and arm=='clean':
