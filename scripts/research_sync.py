@@ -105,10 +105,9 @@ def scheduler_states(jobs):
     read('condor_q', list(by_job))
     missing = [j for j, v in by_job.items() if 'ad' not in v[0]]
     if missing:
-        # Stop traversing the schedd's history once all requested job records are found.
-        ids = [tuple(map(int, job.split('.'))) for job in missing]
-        constraint = ' || '.join(f'(ClusterId == {cluster} && ProcId == {proc})' for cluster, proc in ids)
-        read('condor_history', ['-constraint', constraint, '-limit', str(len(ids))])
+        # Explicit job IDs let HTCondor seek to these clusters even when an
+        # older record has expired. A compound constraint scans the whole pool.
+        read('condor_history', [*missing, '-limit', str(len(missing))])
     return local
 
 
