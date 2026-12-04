@@ -79,9 +79,13 @@ class ConnectionConfig:
     native_chord_control_lr: float | None = None
     chord_update_based: bool = False
     chord_soft_force_tau: float = 0.0
+    future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
 
     def __post_init__(self):
+        if self.future_latent_prediction and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_dynamics != 'vanilla' or self.latent_feedback or self.chord_attnres):
+            raise ValueError('Future latent prediction requires the vanilla packed backbone')
         if self.vanilla_value_embeddings and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.latent_feedback or self.chord_attnres or self.attention_kernel != 'original'
                 or not (self.residual_dynamics == 'vanilla' or (self.residual_dynamics == 'ngpt_lookahead'
@@ -428,6 +432,14 @@ class ConnectionConfig:
         return cls(**config)
 
 
+def future_prediction_sum(prediction, layer_input, valid):
+    """Sum per-token mean squared errors on valid, within-document successor pairs."""
+    shape = (layer_input.size(-1),)
+    target = F.rms_norm(layer_input[:, 1:].detach().float(), shape, eps=1e-6)
+    predicted = F.rms_norm(prediction[:, :-1].float(), shape, eps=1e-6)
+    return ((predicted - target).square().mean(-1) * valid).sum()
+
+
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
@@ -498,7 +510,13 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, prediction_mask=None):
+        if hasattr(self, 'future_predictor'):
+            prediction = self.future_predictor(x)
+            output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
+            if prediction_mask is None:
+                return output
+            return output, future_prediction_sum(prediction, x, prediction_mask)
         if self.residual_mode == 'ngpt':
             force = self.attention_branch(x.to(cos.dtype), cos, sin, kv_cache)
             x = self.attn_residual(x, force)
@@ -600,6 +618,13 @@ class ConnectionModel(nn.Module):
         freq = torch.outer(torch.arange(config.sequence_length, dtype=torch.float32), inv)
         self.register_buffer('cos', freq.cos()[None, :, None, :], persistent=False)
         self.register_buffer('sin', freq.sin()[None, :, None, :], persistent=False)
+        if config.future_latent_prediction:
+            # Construct after the vanilla parameters so paired seeds give identical backbones.
+            bottleneck = max(1, config.width // 4)
+            for block in self.blocks:
+                block.future_predictor = nn.Sequential(
+                    Linear(config.width, bottleneck, bias=False), nn.SiLU(),
+                    Linear(bottleneck, config.width, bias=False))
         self.compiled_steps = None
         if config.attention_kernel == 'fla_triton':
             from nanochat.fla_attention import FlaAttention
@@ -641,7 +666,7 @@ class ConnectionModel(nn.Module):
     def hidden_from_embeddings(self, embeddings, idx, kv_cache=None):
         return norm(self.backbone(norm(embeddings), kv_cache, token_ids=idx))
 
-    def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None):
+    def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None, prediction_mask=None):
         """Unnormalized top state, also used by detached latent feedback passes."""
         start = 0 if kv_cache is None else kv_cache.get_pos()
         if start + x.shape[1] > self.config.sequence_length:
@@ -650,8 +675,11 @@ class ConnectionModel(nn.Module):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
+        prediction_sums = [] if prediction_mask is not None else None
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if prediction_mask is not None:
+                ve_args['prediction_mask'] = prediction_mask
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
                 ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             # Cache positions mutate across calls and stay outside static
@@ -663,13 +691,23 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
+            if prediction_sums is not None:
+                x, layer_sum = x
+                prediction_sums.append(layer_sum)
             if i in self.residual_grad_hooks:
                 x.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x)
         if self.stream_head is not None:
             x = self.stream_head(x)
+        if prediction_sums is not None:
+            return x, torch.stack(prediction_sums).mean()
         return (x, torch.stack(states, dim=2)) if return_layers else x
+
+    def future_latent_losses(self, ids, targets, valid):
+        """Return ordinary NTP CE and the layer-averaged sum over valid pairs."""
+        top, prediction_sum = self.backbone(norm(self.wte(ids)), token_ids=ids, prediction_mask=valid)
+        return self.readout(norm(top), targets), prediction_sum
 
     def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction="mean", *, input_embeddings=None):
         h = (self.hidden(idx, kv_cache) if input_embeddings is None else

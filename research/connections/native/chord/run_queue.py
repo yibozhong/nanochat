@@ -67,6 +67,8 @@ def train_args(s, *, smoke=False):
     flags = [] if not warm else [
         '--procedural-task', warm['task'], '--procedural-input-length', str(warm['length']),
         '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
+    if s.get('future_latent_lambda') is not None:
+        flags += ['--future-latent-lambda', str(s['future_latent_lambda'])]
     if s.get('lookahead_strength'):
         flags += ['--lookahead-strength', str(s['lookahead_strength'])]
     if s.get('vanilla_value_embeddings'):
@@ -94,6 +96,10 @@ def preflight(s, directory):
     save(Path('source.json'), s)
     directory.mkdir(parents=True, exist_ok=True)
     env = dict(environment(s), WANDB_MODE='disabled')
+    future_prediction = s.get('future_latent_lambda') is not None
+    if future_prediction:
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_future_latent.py'],
+                       env=env, check=True, timeout=1200)
     lookahead_strength = s.get('lookahead_strength', 0.)
     if lookahead_strength:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_historical_data.py::test_central_difference_matches_exact_mixed_hvp',
@@ -122,7 +128,7 @@ def preflight(s, directory):
     # Diagnostic checkpoints and optimizer state live only in scratch.
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='residual-smoke-') as tmp:
         out = Path(tmp)
-        nsteps = 40 if lookahead_strength else 4
+        nsteps = 40 if lookahead_strength or future_prediction else 4
         args = [*train_args(s, smoke=True), '--output-dir', tmp, '--steps', str(nsteps), '--run-id', 'smoke-'+s['run_id']]
         first_stop = 1 if s.get('procedural') else 2
         first = subprocess.run([*args, '--check-zero-init-gradients', '--segment-steps', str(first_stop)],
@@ -159,29 +165,40 @@ def preflight(s, directory):
         assert config['logging_backend'] == 'local' and config['actual_attention_backend'] == s['attention_backend']
         report = dict(source=s, first_gradients=read(out/'first-gradients.json'), gpu=config['gpu'],
                       step_losses=[r['loss'] for r in rows], resumed_at=2, final_dev_ce=summary['final_dev_ce'])
-        if lookahead_strength:
+        if lookahead_strength or future_prediction:
             control = out/'vanilla'
-            subprocess.run([*train_args(dict(s, lookahead_strength=0.), smoke=True), '--steps', str(nsteps),
+            subprocess.run([*train_args(dict(s, lookahead_strength=0., future_latent_lambda=None), smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
                            env=env, check=True, timeout=2400)
             control_rows = [json.loads(line) for line in (control/'steps.jsonl').read_text().splitlines()]
             baseline = read(control/'summary.json')
             # Fused CE reduces each batch in FP32. The final Python mean can
             # preserve sub-ULP differences between two clean GPU evaluations.
-            initial_ce = baseline['initial_dev_ce']
-            ce_ulp = math.ldexp(1., math.frexp(initial_ce)[1] - 24)
-            assert abs(summary['initial_dev_ce'] - initial_ce) <= ce_ulp, (initial_ce, summary['initial_dev_ce'])
             assert len(control_rows) == nsteps and all(math.isfinite(r['loss']) for r in control_rows)
-            assert config['protocol']['lookahead_data']['strength'] == lookahead_strength
-            assert summary['lookahead_reference_tokens'] == (nsteps-1)*BATCH_TOKENS
-            assert config['parameters'] == read(control/'config.json')['parameters']
+            control_params = read(control/'config.json')['parameters']
+            if future_prediction:
+                params = 2 * config['model']['depth'] * config['model']['width'] * config['protocol']['future_latent']['bottleneck']
+                assert config['parameters'] == control_params + params
+                assert all(math.isfinite(r['prediction_mse']) and math.isclose(r['loss'], r['ntp_ce'] +
+                    s['future_latent_lambda']*r['prediction_mse'], rel_tol=1e-5) for r in rows)
+                assert math.isfinite(summary['final_dev_prediction_mse'])
+                report.update(predictor_parameters=params, parameters=config['parameters'], vanilla_parameters=control_params,
+                              final_dev_prediction_mse=summary['final_dev_prediction_mse'])
+            else:
+                initial_ce = baseline['initial_dev_ce']
+                ce_ulp = math.ldexp(1., math.frexp(initial_ce)[1] - 24)
+                assert abs(summary['initial_dev_ce'] - initial_ce) <= ce_ulp, (initial_ce, summary['initial_dev_ce'])
+                assert config['protocol']['lookahead_data']['strength'] == lookahead_strength
+                assert summary['lookahead_reference_tokens'] == (nsteps-1)*BATCH_TOKENS
+                assert config['parameters'] == control_params
             paired = {}
-            for name, steps, stats in [('vanilla', control_rows, baseline), ('lookahead', rows, summary)]:
-                timed = steps[10:-1]  # The final Lookahead step has no reference inside the budget.
+            label = 'future_latent' if future_prediction else 'lookahead'
+            for name, steps, stats in [('vanilla', control_rows, baseline), (label, rows, summary)]:
+                timed = steps[10:-1]
                 paired[name] = dict(tokens_per_second=len(timed)*BATCH_TOKENS / sum(r['seconds'] for r in timed),
                                     peak_allocated_bytes=stats['peak_allocated_bytes'], clean_dev_ce=stats['final_dev_ce'])
             report.update(paired=paired, timing_steps=[11, nsteps-1], clean_dev_tokens_trained=nsteps*BATCH_TOKENS)
-            print('LOOKAHEAD_PAIRED_PREFLIGHT', json.dumps(paired), flush=True)
+            print('FUTURE_LATENT_PAIRED_PREFLIGHT' if future_prediction else 'LOOKAHEAD_PAIRED_PREFLIGHT', json.dumps(paired), flush=True)
         if s.get('vanilla_value_embeddings'):
             m = config['model']
             assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'

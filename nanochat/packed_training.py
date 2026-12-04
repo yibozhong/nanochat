@@ -50,6 +50,11 @@ class PackedData:
             self.arrays[split]=np.memmap(self.root/(split+'.bin'),mode='r',dtype=np.uint16,
                 shape=(info['rows'],self.manifest['sequence_length']+1))
 
+    @property
+    def bos_token_id(self):
+        # The packed loader starts every row with the tokenizer's document BOS.
+        return int(self.arrays['train'][0, 0])
+
     def batch(self,split,start,n,device='cuda'):
         a=self.arrays[split]
         assert start+n <= len(a), (split,start,n,len(a))
@@ -58,16 +63,27 @@ class PackedData:
 
 
 @torch.no_grad()
-def evaluate(model,data,split='dev',microbatch=16,max_rows=None,**forward_options):
+def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metrics=None,**forward_options):
     was_training=model.training
     model.eval()
     total=0.; count=0
+    if prediction_metrics is not None:
+        mse_sum = torch.zeros((), device='cuda')
+        pair_count = torch.zeros((), device='cuda', dtype=torch.long)
     limit=len(data.arrays[split]) if max_rows is None else min(max_rows,len(data.arrays[split]))
     for start in range(0,limit,microbatch):
         x,y=data.batch(split,start,min(microbatch,limit-start))
-        loss=model(x,y,**forward_options)
+        if prediction_metrics is None:
+            loss=model(x,y,**forward_options)
+        else:
+            valid = x[:, 1:] != data.bos_token_id
+            loss, aux = model.future_latent_losses(x, y, valid)
+            mse_sum += aux
+            pair_count += valid.sum()
         total += loss.item()*y.numel(); count+=y.numel()
     model.train(was_training)
+    if prediction_metrics is not None:
+        prediction_metrics['prediction_mse'] = (mse_sum / pair_count.clamp_min(1)).item()
     return total/count,count
 
 
@@ -105,7 +121,7 @@ def evaluate_procedural(model, batch, microbatch, *, with_accuracy=False, class_
 
 
 def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,masked_batch=None,
-               class_ids=None, gradient_stats=None, residual_grads=None, historical=None, lookahead=None):
+               class_ids=None, gradient_stats=None, residual_grads=None, historical=None, lookahead=None, prediction_weight=None, prediction_metrics=None):
     T=model.config.sequence_length
     rows=batch_tokens//T
     assert rows % microbatch == 0
@@ -120,6 +136,14 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
         current, probes = lookahead.prepare_step(model, data, step, rows, microbatch)
     else:
         probes = historical.probes(model) if historical is not None else None
+    if prediction_weight is not None:
+        if alignment is not None or masked_batch is not None:
+            raise ValueError('Future latent prediction expects ordinary packed NTP')
+        current = data.batch('train', step*rows, rows)
+        valid_pairs = current[0][:, 1:] != data.bos_token_id
+        # Normalize once over the entire optimizer batch, including unequal document counts.
+        denominator = valid_pairs.sum().clamp_min(1)
+        ce_total, aux_total = torch.zeros_like(total), torch.zeros_like(total)
     if masked_batch is not None:
         inputs, targets, mask = (torch.from_numpy(a).to('cuda') for a in masked_batch)
         valid = int(masked_batch[2].sum())
@@ -136,6 +160,16 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
                     embeddings = model.wte(x)
                     delta = alignment.perturbation(model, x, y, embeddings, probes)
                     options['input_embeddings'] = (embeddings + delta).to(embeddings.dtype)
+                if prediction_weight is not None:
+                    valid = valid_pairs[start:start+microbatch]
+                    ntp, aux_sum = model.future_latent_losses(x, y, valid)
+                    ce_part, aux_part = ntp/(rows//microbatch), aux_sum/denominator
+                    ce_total += ce_part.detach()
+                    aux_total += aux_part.detach()
+                    loss = ce_part + prediction_weight * aux_part
+                    loss.backward()
+                    total += loss.detach()
+                    continue
                 if residual_grads is not None and start == 0:
                     depth = model.config.depth
                     def sample(block):
@@ -166,6 +200,8 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
                         loss = F.cross_entropy(logits[mask[sl]], labels, reduction='sum') / valid
                         loss.backward()
             total += loss.detach()
+    if prediction_weight is not None and prediction_metrics is not None:
+        prediction_metrics.update(ntp_ce=ce_total.item(), prediction_mse=aux_total.item())
     # Preserve nanochat's lack of clipping, but stop before a nonfinite update.
     grads=[p.grad for p in model.parameters() if p.grad is not None]
     finite=torch.stack([torch.isfinite(g).all() for g in grads]).all()

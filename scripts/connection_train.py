@@ -95,6 +95,8 @@ def main():
     p.add_argument('--attention-kernel', choices=('original','fla_triton'), default='original')
     p.add_argument('--architecture', choices=('vanilla', 'native'), default='vanilla')
     p.add_argument('--vanilla-value-embeddings', action='store_true', default=None)
+    p.add_argument('--future-latent-lambda', type=float, default=None,
+                   help='Enable layer-wise additive future prediction and weight its auxiliary MSE.')
     p.add_argument('--latent-feedback', action='store_true')
     p.add_argument('--residual-dynamics', choices=('vanilla','heavy_ball','heavy_ball_rms','ngpt_heavy_ball','ngpt_hbformer','ngpt','ngpt_lookahead','lookahead_only'), default='vanilla')
     p.add_argument('--matrix-optimizer', choices=('muon', 'arc'), default='muon')
@@ -242,6 +244,12 @@ def main():
         state=torch.load(a.resume,map_location='cpu',weights_only=False)
         if a.chord_state_dtype is None:
             a.chord_state_dtype = state['config'].get('chord_state_dtype', 'float32')
+    if a.future_latent_lambda is None and a.resume:
+        a.future_latent_lambda = state['protocol'].get('future_latent', {}).get('lambda')
+    predict_future = a.future_latent_lambda is not None
+    if predict_future and (not math.isfinite(a.future_latent_lambda) or a.future_latent_lambda < 0
+                           or warm_steps or a.residual_grad_every or a.lookahead_strength or a.matrix_optimizer != 'muon'):
+        p.error('Future latent prediction needs a finite nonnegative lambda and ordinary vanilla Muon NTP')
     if a.lookahead_strength is None:
         a.lookahead_strength = state['protocol'].get('lookahead_data', {}).get('strength', 0.) if a.resume else 0.
     lookahead = None
@@ -269,7 +277,7 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.vanilla_value_embeddings is None:
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
-    c=ConnectionConfig(**shape, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
+    c=ConnectionConfig(**shape, future_latent_prediction=predict_future, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
                        attention_kernel=a.attention_kernel,
@@ -332,6 +340,8 @@ def main():
     if a.residual_grad_every and (a.architecture != 'vanilla' or a.variant != 'baseline' or a.latent_feedback or warm_steps):
         p.error('Block gradient sampling requires the vanilla backbone and packed NTP')
     legacy_resume = bool(a.formal_training and a.resume and 'wandb_project' not in state['source'])
+    if a.formal_training and source.get('future_latent_lambda') != a.future_latent_lambda:
+        p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
     if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:
@@ -374,6 +384,9 @@ def main():
                   microbatch=a.microbatch,grad_accum=rows_per_step//a.microbatch,seed=a.seed,
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
+    if predict_future:
+        protocol['future_latent'] = {'lambda': a.future_latent_lambda, 'bottleneck': max(1, c.width//4),
+                                     'activation': 'silu', 'bos_id': data.bos_token_id, 'rms_epsilon': 1e-6}
     if lookahead is not None:
         protocol['lookahead_data'] = dict(strength=lookahead.strength, reference='next clean batch at current parameters',
             final_step='ordinary NTP within budget',
@@ -622,9 +635,13 @@ def main():
     def score_procedural():
         return evaluate_procedural(model, procedural_dev, a.microbatch, with_accuracy=True, class_ids=class_ids)
 
+    prediction_dev = {} if predict_future else None
+
     def dev_metrics(dev, final_procedural_score=None):
         nonlocal procedural_val_ce
         metrics={'dev/ce':dev, **token_counts()}
+        if prediction_dev is not None:
+            metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:
             print(f"FINEWEB_DEV step={step} fineweb_tokens={metrics['fineweb_tokens']} val_ce={dev:.8f}", flush=True)
         if procedural_dev is not None and step <= warm_steps:
@@ -647,7 +664,7 @@ def main():
         return metrics
     try:
         torch.cuda.reset_peak_memory_stats()
-        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch)
+        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
         if initial_dev is None:initial_dev=dev
         if step==0:
             best=dev;save_best(dev);save()
@@ -670,18 +687,22 @@ def main():
                 sample_depth = a.residual_grad_every and (step == 0 or (step+1) % a.residual_grad_every == 0)
                 residual_grads = {} if sample_depth else None
                 gradient_stats = {} if log_procedural_run or sample_depth else None
+                prediction_train = {} if predict_future else None
                 if warming and reference_union:
                     loss, targets = reference_union.train(model, opt, step, class_ids, a.microbatch, gradient_stats)
                     warm_supervised += targets
                 else:
                     loss=train_step(model,opt,data,phase_step,microbatch=a.microbatch,seed=a.seed,masked_batch=batch,
                                     class_ids=class_ids if warming else None, gradient_stats=gradient_stats,
-                                    residual_grads=residual_grads, lookahead=lookahead)
+                                    residual_grads=residual_grads, lookahead=lookahead,
+                                    prediction_weight=a.future_latent_lambda, prediction_metrics=prediction_train)
                     if warming:
                         warm_supervised += int(batch[2].sum())
                 torch.cuda.synchronize();duration=time.perf_counter()-start
                 durations.append(duration);training_seconds+=duration;step+=1
                 row=dict(step=step,tokens=step*32768,loss=loss,seconds=duration,lr_multiplier=lr)
+                if prediction_train is not None:
+                    row.update(prediction_train)
                 if gradient_stats:
                     row.update(gradient_stats)
                 if sample_depth:
@@ -709,6 +730,9 @@ def main():
                           'perf/training_seconds':training_seconds,
                           'perf/mean_tokens_per_second':row['tokens']/training_seconds,
                           'perf/peak_reserved_bytes':torch.cuda.max_memory_reserved()}
+                    if prediction_train is not None:
+                        perf.update({'train/ce': prediction_train['ntp_ce'], 'train/loss': loss,
+                                     'train/prediction_mse': prediction_train['prediction_mse']})
                     if gradient_stats:
                         prefix = 'procedural' if warming else 'train'
                         perf[prefix+'/gradient_norm'] = gradient_stats['gradient_norm']
@@ -755,7 +779,7 @@ def main():
                         del before, after
                     print(f'PROCEDURAL_TRANSFER step={step} fineweb_next_row=0', flush=True)
                 if transfer or step==50 or step%250==0 or step==a.steps:
-                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch)
+                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
                     assert math.isfinite(dev)
                     if dev<best or transfer:
                         best=dev;save_best(dev)
@@ -790,6 +814,8 @@ def main():
             test_evaluated=a.evaluate_test,checkpoint_files=checkpoint_files,**token_counts(),**test_result)
         if procedural:
             result['procedural_val_ce'] = procedural_val_ce
+        if prediction_dev is not None:
+            result['final_dev_prediction_mse'] = prediction_dev['prediction_mse']
         json_write(out/'summary.json',result);run.summary.update(result);run.finish()
         print(json.dumps(result),flush=True);return 0
     except BaseException:
