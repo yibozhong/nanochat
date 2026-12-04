@@ -117,7 +117,7 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
     if lookahead is not None:
         if historical is not None or masked_batch is not None:
             raise ValueError('Lookahead requires a single reference and ordinary packed NTP')
-        current, probes = lookahead.prepare_step(model, data, step, rows, microbatch, optimizer=opt)
+        current, probes = lookahead.prepare_step(model, data, step, rows, microbatch)
     else:
         probes = historical.probes(model) if historical is not None else None
     if masked_batch is not None:

@@ -69,14 +69,13 @@ class GradientAlignment:
 
 
 class LookaheadDataOptimization(GradientAlignment):
-    def __init__(self, strength, steps, *, optimizer_aware=False):
+    def __init__(self, strength, steps):
         super().__init__(strength)
         self.steps = steps
-        self.optimizer_aware = optimizer_aware
         self.cached_step = None
         self.cached_batch = None
 
-    def prepare_step(self, model, data, step, rows, microbatch, optimizer=None):
+    def prepare_step(self, model, data, step, rows, microbatch):
         """Return current tokens and frozen probes evaluated at this step's weights."""
         if not 0 <= step < self.steps:
             raise IndexError('Lookahead index outside the training budget')
@@ -88,18 +87,7 @@ class LookaheadDataOptimization(GradientAlignment):
         following = data.batch('train', (step + 1) * rows, rows)
         self.cached_step, self.cached_batch = step + 1, following
         reference = self.reference_gradient(model, following, microbatch)
-        if self.optimizer_aware:
-            from nanochat.optimizer_aware import exact_probes, optimizer_reference
-            clean = self.reference_gradient(model, current, microbatch)
-            reference, _, _ = optimizer_reference(model, optimizer, clean, reference, current[0])
-            return current, exact_probes(model, reference)
         return current, self.probes(model, reference)
-
-    def perturbation(self, model, ids, targets, embeddings, probes):
-        if self.optimizer_aware:
-            from nanochat.optimizer_aware import exact_perturbation
-            return exact_perturbation(model, ids, targets, embeddings, probes, self.strength)
-        return super().perturbation(model, ids, targets, embeddings, probes)
 
     @staticmethod
     def reference_gradient(model, batch, microbatch):

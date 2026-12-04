@@ -177,8 +177,6 @@ def main():
     p.add_argument('--compact-routing', action=argparse.BooleanOptionalAction, default=False)
     p.add_argument('--attnres-block-size', type=int, default=2,
                    help='Moonshot paper S: Attention/MLP sublayers per residual block; even >=2, default2 = one Transformer layer')
-    p.add_argument('--lookahead-objective', choices=('gradient', 'optimizer'), default=None,
-                   help='Align the current gradient or differentiate the scheduled MuonAdamW update.')
     p.add_argument('--lookahead-strength', type=float, default=None,
                    help='Relative embedding norm for alignment with the next clean batch (0 disables it)')
     p.add_argument('--steps', type=int)
@@ -246,18 +244,13 @@ def main():
             a.chord_state_dtype = state['config'].get('chord_state_dtype', 'float32')
     if a.lookahead_strength is None:
         a.lookahead_strength = state['protocol'].get('lookahead_data', {}).get('strength', 0.) if a.resume else 0.
-    if a.lookahead_objective is None:
-        saved = state['protocol'].get('lookahead_data', {}) if a.resume else {}
-        a.lookahead_objective = saved.get('objective', 'gradient')
-    if a.lookahead_objective == 'optimizer' and not a.lookahead_strength:
-        p.error('The optimizer-aware objective requires a positive lookahead strength')
     lookahead = None
     if a.lookahead_strength:
         from nanochat.data_optimization import LookaheadDataOptimization, PROBE_RADIUS
         if (a.architecture != 'vanilla' or a.variant != 'baseline' or a.residual_dynamics != 'vanilla'
                 or a.matrix_optimizer != 'muon' or warm_steps or a.latent_feedback or a.chord_attnres):
             p.error('--lookahead-strength requires vanilla packed NTP with MuonAdamW')
-        lookahead = LookaheadDataOptimization(a.lookahead_strength, a.steps, optimizer_aware=a.lookahead_objective == 'optimizer')
+        lookahead = LookaheadDataOptimization(a.lookahead_strength, a.steps)
     if a.chord_soft_force_tau is None:
         a.chord_soft_force_tau = state['config'].get('chord_soft_force_tau', 0.) if a.resume else 0.
     if a.residual_projection_init is None:
@@ -341,8 +334,6 @@ def main():
     legacy_resume = bool(a.formal_training and a.resume and 'wandb_project' not in state['source'])
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
-    if a.formal_training and source.get('lookahead_objective', 'gradient') != a.lookahead_objective:
-        p.error('Lookahead objective differs from the submission manifest')
     if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:
         p.error('Lookahead perturbation strength differs from the submission manifest')
     if a.formal_training and not legacy_resume:
@@ -387,10 +378,6 @@ def main():
         protocol['lookahead_data'] = dict(strength=lookahead.strength, reference='next clean batch at current parameters',
             final_step='ordinary NTP within budget',
             norm='per-sequence Frobenius', method='central difference', probe_parameter_l2_radius=PROBE_RADIUS)
-        if lookahead.optimizer_aware:
-            protocol['lookahead_data'].update(objective='optimizer', method='direct mixed HVP in FP32',
-                                             reference='negative scheduled MuonAdamW update VJP on next clean gradient')
-            del protocol['lookahead_data']['probe_parameter_l2_radius']
     if procedural:
         protocol['procedural'] = dict(generator=procedural.generator, task=procedural.task, input_length=length,
             requested_tokens=a.procedural_tokens, steps=warm_steps, model_tokens=warm_steps*BATCH_TOKENS,
@@ -498,18 +485,14 @@ def main():
         # attention matmuls depend on X, so its VJP still costs two matmuls.
         forward = cost['estimated_forward_flops']
         attention = cost['components_forward']['attention']
-        extra = (3 if lookahead.optimizer_aware else 2) * (2 * forward + attention)
-        reference_cost = clean_cost['estimated_training_flops'] * (2 if lookahead.optimizer_aware else 1)
+        extra = 2 * (2 * forward + attention)
+        reference_cost = clean_cost['estimated_training_flops']
         cost = dict(cost, estimated_forward_flops=4*forward,
                     estimated_training_flops=cost['estimated_training_flops'] + extra + reference_cost,
                     reference_flops_per_update=reference_cost, clean_final_step_flops=clean_cost['estimated_training_flops'],
                     probe_flops_per_update=extra,
                     accounting='Causal matrix FLOPs for NTP plus a clean reference forward/backward and two frozen forward/input VJP probes before the last step. '
                                'Excludes elementwise work, optimizer and kernel rematerialization.')
-        if lookahead.optimizer_aware:
-            cost['accounting'] = ('Causal matrix FLOP estimate for three full forward/backward passes '
-                'and one mixed HVP (primal, tangent and input reverse contractions). '
-                'Excludes optimizer VJP, elementwise operations and dense causal-mask overhead.')
     config['compute_estimate']=cost
     nominal_flops = cost['estimated_training_flops'] if cost else None
     if nominal_flops is None and c.architecture == 'native':

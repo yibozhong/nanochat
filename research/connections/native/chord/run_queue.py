@@ -69,8 +69,6 @@ def train_args(s, *, smoke=False):
         '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
     if s.get('lookahead_strength'):
         flags += ['--lookahead-strength', str(s['lookahead_strength'])]
-        if s.get('lookahead_objective') == 'optimizer':
-            flags += ['--lookahead-objective', 'optimizer']
     if s.get('vanilla_value_embeddings'):
         flags.append('--vanilla-value-embeddings')
     if 'model_shape' in s:
