@@ -13,6 +13,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 HOME = Path.home()
+STAGING = Path('/staging/y') / HOME.name
 ASSETS = HOME / 'nanochat-runtime-assets'
 sys.path.insert(0, str(REPO))
 from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, ENTITY, PROJECT, STEPS
@@ -70,7 +71,7 @@ def chord_args(recipe, velocity_init=None, geometry=None, zero_mu=False):
     return flags
 
 
-def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None):
+def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1):
     run_id = uuid.uuid4().hex[:8]
     source = dict(commit=commit, run_id=run_id, plan=key, formal_training=bool(steps), seed=42,
         wandb_project=PROJECT, group=group, run_name=name, baseline_run=baseline, recipe=recipe,
@@ -81,7 +82,8 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         dataset_revision=data['manifest']['dataset_revision'], tokenizer=data['manifest']['tokenizer'],
         runtime='mhc-official-runtime-7546767.tar.gz + frozen uv.lock', checkpoint_seconds=CHECKPOINT_INTERVAL_SECONDS)
     if future_latent_lambda is not None:
-        source['future_latent_lambda'] = future_latent_lambda
+        source.update(future_latent_lambda=future_latent_lambda, future_latent_horizon=future_latent_horizon,
+                      future_latent_target='final_block_output')
     if lookahead_strength:
         source['lookahead_strength'] = lookahead_strength
     width = 512
@@ -141,9 +143,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     return source
 
 
-def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None):
+def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
+    if type(future_latent_horizon) is not int or future_latent_horizon < 1 or (future_latent_horizon != 1 and future_latent_lambda is None):
+        raise ValueError('Specify a positive integer horizon for the enabled future latent objective')
     if future_latent_lambda is not None and (not math.isfinite(future_latent_lambda) or future_latent_lambda < 0
             or recipe != 'vanilla_baseline' or procedural or lookahead_strength or depth_study_layers):
         raise ValueError('Future latent prediction requires a finite nonnegative lambda and vanilla packed NTP')
@@ -175,7 +179,8 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
             raise ValueError('This job directory belongs to another model depth')
         if bool(pinned.get('vanilla_value_embeddings')) != vanilla_value_embeddings:
             raise ValueError('This job directory has a different VE configuration')
-        if pinned.get('future_latent_lambda') != future_latent_lambda:
+        if (pinned.get('future_latent_lambda') != future_latent_lambda or (future_latent_lambda is not None and
+                (pinned.get('future_latent_target') != 'final_block_output' or pinned.get('future_latent_horizon') != future_latent_horizon))):
             raise ValueError('This job directory has a different future latent configuration')
         if pinned.get('historical_strength') or pinned.get('lookahead_strength', 0.) != lookahead_strength:
             raise ValueError('This job directory has a different lookahead perturbation strength')
@@ -214,7 +219,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         source = dict(recipe=recipe, run_id=run_id, group=group, run_name=name, baseline_run=baseline, runs=sources)
     else:
         source = make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init,
-                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, lookahead_strength, future_latent_lambda)
+                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, lookahead_strength, future_latent_lambda, future_latent_horizon)
         if procedural:
             source['procedural'] = procedural
         run_id = source['run_id']
@@ -230,7 +235,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         collection = 'nanochat-1b-vanilla-ve'
     elif depth_study_layers:
         collection = 'nanochat-1b-depth-stability'
-    archive_dir = Path('/staging/y') / HOME.name / collection / key
+    archive_dir = STAGING / collection / key
     archive_dir.mkdir(parents=True, exist_ok=True)
     archive = f'osdf:///chtc{archive_dir}/train-$(Cluster).$(Process)-checkpoints.tar'
     lines = []
@@ -301,6 +306,7 @@ def main(argv=None):
     ablation.add_argument('--parallel-transport', dest='geometry', action='store_const', const='parallel_transport', help='Carry the old velocity along the short great-circle arc before splitting the chord')
     ablation.add_argument('--ambient-velocity', dest='geometry', action='store_const', const='ambient', help='Write velocity in ambient space')
     ablation.add_argument('--project-only', dest='geometry', action='store_const', const='project_only', help='Project the velocity into the new tangent plane (default for six-control Chord)')
+    parser.add_argument('--future-latent-horizon', type=int, default=1, help='Positive token offset for the final-layer target')
     parser.add_argument('--future-latent-lambda', type=float, help='Layer-wise future prediction auxiliary weight')
     parser.add_argument('--lookahead-strength', type=float, default=0.,
                         help='Next-batch gradient alignment relative input norm for vanilla packed NTP')
@@ -359,7 +365,7 @@ def main(argv=None):
         if args.chord_zero_mu:
             suffix += '-mu0'
     if args.future_latent_lambda is not None:
-        suffix += f'-future-latent-{args.future_latent_lambda:g}'
+        suffix += f'-final-latent-k{args.future_latent_horizon}-{args.future_latent_lambda:g}'
     if args.lookahead_strength:
         suffix += f'-lookahead-data-{args.lookahead_strength:g}'
     if args.vanilla_value_embeddings:
@@ -379,7 +385,7 @@ def main(argv=None):
         submit(args.recipe, root, steps, group, name, baseline, procedural, args.velocity_init,
                geometry=args.geometry, zero_mu=args.chord_zero_mu, depth_study_layers=args.depth_study_layers,
                vanilla_value_embeddings=args.vanilla_value_embeddings, lookahead_strength=args.lookahead_strength,
-               future_latent_lambda=args.future_latent_lambda)
+               future_latent_lambda=args.future_latent_lambda, future_latent_horizon=args.future_latent_horizon)
 
 
 if __name__ == '__main__':

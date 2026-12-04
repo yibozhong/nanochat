@@ -81,8 +81,11 @@ class ConnectionConfig:
     chord_soft_force_tau: float = 0.0
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
+    future_latent_horizon: int = 1
 
     def __post_init__(self):
+        if type(self.future_latent_horizon) is not int or self.future_latent_horizon < 1:
+            raise ValueError('Future latent prediction horizon must be a positive integer')
         if self.future_latent_prediction and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_dynamics != 'vanilla' or self.latent_feedback or self.chord_attnres):
             raise ValueError('Future latent prediction requires the vanilla packed backbone')
@@ -432,12 +435,11 @@ class ConnectionConfig:
         return cls(**config)
 
 
-def future_prediction_sum(prediction, layer_input, valid):
-    """Sum per-token mean squared errors on valid, within-document successor pairs."""
-    shape = (layer_input.size(-1),)
-    target = F.rms_norm(layer_input[:, 1:].detach().float(), shape, eps=1e-6)
-    predicted = F.rms_norm(prediction[:, :-1].float(), shape, eps=1e-6)
-    return ((predicted - target).square().mean(-1) * valid).sum()
+def future_prediction_sum(prediction, normalized_target, valid):
+    """Sum per-token errors against the common, detached final-block target."""
+    prefix = prediction[:, :valid.size(1)]
+    predicted = F.rms_norm(prefix.float(), (prefix.size(-1),), eps=1e-6)
+    return ((predicted - normalized_target).square().mean(-1) * valid).sum()
 
 
 class ConnectionBlock(Block):
@@ -510,13 +512,11 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, prediction_mask=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
-            if prediction_mask is None:
-                return output
-            return output, future_prediction_sum(prediction, x, prediction_mask)
+            return (output, prediction) if return_prediction else output
         if self.residual_mode == 'ngpt':
             force = self.attention_branch(x.to(cos.dtype), cos, sin, kv_cache)
             x = self.attn_residual(x, force)
@@ -625,6 +625,7 @@ class ConnectionModel(nn.Module):
                 block.future_predictor = nn.Sequential(
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
+        self.prediction_sum = future_prediction_sum
         self.compiled_steps = None
         if config.attention_kernel == 'fla_triton':
             from nanochat.fla_attention import FlaAttention
@@ -650,6 +651,8 @@ class ConnectionModel(nn.Module):
         self.wte.to(dtype=dtype)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
+        if compile_blocks and self.config.future_latent_prediction:
+            self.prediction_sum = torch.compile(future_prediction_sum, dynamic=False, fullgraph=True)
         if compile_blocks and self.config.variant in ('baseline', 'skip_scale'):
             self.compiled_steps = [torch.compile(b.forward, dynamic=False, fullgraph=True) for b in self.blocks]
         elif compile_blocks:
@@ -675,11 +678,11 @@ class ConnectionModel(nn.Module):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
-        prediction_sums = [] if prediction_mask is not None else None
+        predictions = [] if prediction_mask is not None else None
         for i, b in enumerate(self.blocks):
             ve_args = {}
             if prediction_mask is not None:
-                ve_args['prediction_mask'] = prediction_mask
+                ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
                 ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             # Cache positions mutate across calls and stay outside static
@@ -691,21 +694,28 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
-            if prediction_sums is not None:
-                x, layer_sum = x
-                prediction_sums.append(layer_sum)
+            if predictions is not None:
+                x, prediction = x
+                predictions.append(prediction)
             if i in self.residual_grad_hooks:
                 x.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x)
         if self.stream_head is not None:
             x = self.stream_head(x)
-        if prediction_sums is not None:
-            return x, torch.stack(prediction_sums).mean()
+        if predictions is not None:
+            if prediction_mask.size(1) == 0:
+                return x, torch.stack([p[:, :0].sum(dtype=torch.float32) for p in predictions]).mean()
+            future = x[:, self.config.future_latent_horizon:].detach()
+            target = F.rms_norm(future.float(), (x.size(-1),), eps=1e-6)
+            sums = [self.prediction_sum(p, target, prediction_mask) for p in predictions]
+            return x, torch.stack(sums).mean()
         return (x, torch.stack(states, dim=2)) if return_layers else x
 
     def future_latent_losses(self, ids, targets, valid):
         """Return ordinary NTP CE and the layer-averaged sum over valid pairs."""
+        if valid.shape != ids[:, self.config.future_latent_horizon:].shape:
+            raise ValueError('Prediction mask must cover the configured horizon')
         top, prediction_sum = self.backbone(norm(self.wte(ids)), token_ids=ids, prediction_mask=valid)
         return self.readout(norm(top), targets), prediction_sum
 

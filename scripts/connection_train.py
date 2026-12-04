@@ -97,6 +97,7 @@ def main():
     p.add_argument('--vanilla-value-embeddings', action='store_true', default=None)
     p.add_argument('--future-latent-lambda', type=float, default=None,
                    help='Enable layer-wise additive future prediction and weight its auxiliary MSE.')
+    p.add_argument('--future-latent-horizon', type=int, help='Predict the final block output this many tokens ahead (default 1).')
     p.add_argument('--latent-feedback', action='store_true')
     p.add_argument('--residual-dynamics', choices=('vanilla','heavy_ball','heavy_ball_rms','ngpt_heavy_ball','ngpt_hbformer','ngpt','ngpt_lookahead','lookahead_only'), default='vanilla')
     p.add_argument('--matrix-optimizer', choices=('muon', 'arc'), default='muon')
@@ -244,9 +245,18 @@ def main():
         state=torch.load(a.resume,map_location='cpu',weights_only=False)
         if a.chord_state_dtype is None:
             a.chord_state_dtype = state['config'].get('chord_state_dtype', 'float32')
+    previous_prediction = state['protocol'].get('future_latent', {}) if a.resume else {}
+    if previous_prediction and previous_prediction.get('target') != 'final_block_output':
+        p.error('Resume same-layer prediction with the original checkpoint trainer revision')
+    if a.future_latent_horizon is None:
+        a.future_latent_horizon = previous_prediction.get('horizon', 1)
+    if a.future_latent_horizon < 1:
+        p.error('--future-latent-horizon must be positive')
     if a.future_latent_lambda is None and a.resume:
-        a.future_latent_lambda = state['protocol'].get('future_latent', {}).get('lambda')
+        a.future_latent_lambda = previous_prediction.get('lambda')
     predict_future = a.future_latent_lambda is not None
+    if not predict_future and a.future_latent_horizon != 1:
+        p.error('--future-latent-horizon requires --future-latent-lambda')
     if predict_future and (not math.isfinite(a.future_latent_lambda) or a.future_latent_lambda < 0
                            or warm_steps or a.residual_grad_every or a.lookahead_strength or a.matrix_optimizer != 'muon'):
         p.error('Future latent prediction needs a finite nonnegative lambda and ordinary vanilla Muon NTP')
@@ -277,7 +287,8 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.vanilla_value_embeddings is None:
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
-    c=ConnectionConfig(**shape, future_latent_prediction=predict_future, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
+    c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
+                       vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
                        attention_kernel=a.attention_kernel,
@@ -340,7 +351,9 @@ def main():
     if a.residual_grad_every and (a.architecture != 'vanilla' or a.variant != 'baseline' or a.latent_feedback or warm_steps):
         p.error('Block gradient sampling requires the vanilla backbone and packed NTP')
     legacy_resume = bool(a.formal_training and a.resume and 'wandb_project' not in state['source'])
-    if a.formal_training and source.get('future_latent_lambda') != a.future_latent_lambda:
+    if a.formal_training and (source.get('future_latent_lambda') != a.future_latent_lambda or
+            (predict_future and (source.get('future_latent_target') != 'final_block_output' or
+                                 source.get('future_latent_horizon') != a.future_latent_horizon))):
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
@@ -385,7 +398,8 @@ def main():
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
     if predict_future:
-        protocol['future_latent'] = {'lambda': a.future_latent_lambda, 'bottleneck': max(1, c.width//4),
+        protocol['future_latent'] = {'target': 'final_block_output', 'horizon': a.future_latent_horizon,
+                                     'lambda': a.future_latent_lambda, 'bottleneck': max(1, c.width//4),
                                      'activation': 'silu', 'bos_id': data.bos_token_id, 'rms_epsilon': 1e-6}
     if lookahead is not None:
         protocol['lookahead_data'] = dict(strength=lookahead.strength, reference='next clean batch at current parameters',

@@ -62,6 +62,16 @@ class PackedData:
         return rows[:,:-1].contiguous(),rows[:,1:].contiguous()
 
 
+def future_prediction_mask(ids, bos, horizon):
+    """Keep pairs in the same row with no document boundary in (t, t+horizon]."""
+    if horizon < 1:
+        raise ValueError('Future latent prediction horizon must be positive')
+    if horizon == 1:
+        return ids[:, 1:] != bos
+    document = (ids == bos).cumsum(dim=1, dtype=torch.int32)
+    return document[:, horizon:] == document[:, :-horizon]
+
+
 @torch.no_grad()
 def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metrics=None,**forward_options):
     was_training=model.training
@@ -76,7 +86,7 @@ def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metri
         if prediction_metrics is None:
             loss=model(x,y,**forward_options)
         else:
-            valid = x[:, 1:] != data.bos_token_id
+            valid = future_prediction_mask(x, data.bos_token_id, model.config.future_latent_horizon)
             loss, aux = model.future_latent_losses(x, y, valid)
             mse_sum += aux
             pair_count += valid.sum()
@@ -140,7 +150,7 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
         if alignment is not None or masked_batch is not None:
             raise ValueError('Future latent prediction expects ordinary packed NTP')
         current = data.batch('train', step*rows, rows)
-        valid_pairs = current[0][:, 1:] != data.bos_token_id
+        valid_pairs = future_prediction_mask(current[0], data.bos_token_id, model.config.future_latent_horizon)
         # Normalize once over the entire optimizer batch, including unequal document counts.
         denominator = valid_pairs.sum().clamp_min(1)
         ce_total, aux_total = torch.zeros_like(total), torch.zeros_like(total)

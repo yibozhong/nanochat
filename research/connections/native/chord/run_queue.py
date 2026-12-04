@@ -68,7 +68,10 @@ def train_args(s, *, smoke=False):
         '--procedural-task', warm['task'], '--procedural-input-length', str(warm['length']),
         '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
     if s.get('future_latent_lambda') is not None:
-        flags += ['--future-latent-lambda', str(s['future_latent_lambda'])]
+        if s.get('future_latent_target') != 'final_block_output':
+            raise ValueError('Replay the same-layer objective with its pinned source commit')
+        flags += ['--future-latent-lambda', str(s['future_latent_lambda']),
+                  '--future-latent-horizon', str(s['future_latent_horizon'])]
     if s.get('lookahead_strength'):
         flags += ['--lookahead-strength', str(s['lookahead_strength'])]
     if s.get('vanilla_value_embeddings'):
@@ -177,6 +180,8 @@ def preflight(s, directory):
             assert len(control_rows) == nsteps and all(math.isfinite(r['loss']) for r in control_rows)
             control_params = read(control/'config.json')['parameters']
             if future_prediction:
+                objective = config['protocol']['future_latent']
+                assert objective['target'] == s['future_latent_target'] and objective['horizon'] == s['future_latent_horizon']
                 params = 2 * config['model']['depth'] * config['model']['width'] * config['protocol']['future_latent']['bottleneck']
                 assert config['parameters'] == control_params + params
                 assert all(math.isfinite(r['prediction_mse']) and math.isclose(r['loss'], r['ntp_ce'] +

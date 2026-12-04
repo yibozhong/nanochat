@@ -360,7 +360,7 @@ class ReportsTest(unittest.TestCase):
                 if args[:2]==('condor_submit','-dry-run'): raise StopBeforeSubmit
                 if args[0]=='condor_submit': self.fail('Real submission attempted')
                 return 'commit' if args[:2]==('git','rev-parse') else ''
-            with patch.object(launcher,'run',fake), patch.object(launcher,'HOME',d), patch.object(launcher,'ASSETS',assets):
+            with patch.object(launcher,'run',fake), patch.object(launcher,'HOME',d), patch.object(launcher,'ASSETS',assets), patch.object(launcher,'STAGING',d/'staging'):
                 for recipe in (*launcher.RECIPES, *launcher.SUITES):
                     root=d/recipe
                     root.mkdir()
@@ -374,6 +374,17 @@ class ReportsTest(unittest.TestCase):
                         self.assertEqual(member['checkpoint_seconds'], 3600)
                         self.assertEqual((member['schedule_steps'], member['steps'], member['wandb_project']),
                                          (STEPS, STEPS, PROJECT))
+                    if recipe == 'vanilla_baseline':
+                        self.assertNotIn('--future-latent-horizon', run_queue.train_args(s))
+                        future_dir = d/'final-target'
+                        future_dir.mkdir()
+                        with self.assertRaises(StopBeforeSubmit):
+                            launcher.submit(recipe, future_dir, STEPS, 'latents', 'final-target', 'a2793a7e',
+                                            future_latent_lambda=.1, future_latent_horizon=2)
+                        future = json.loads((future_dir/'bundles/source.json').read_text())
+                        self.assertEqual(future['future_latent_target'], 'final_block_output')
+                        flags = run_queue.train_args(future)
+                        self.assertEqual(flags[flags.index('--future-latent-horizon')+1], '2')
                     if recipe == launcher.SUITE:
                         self.assertEqual([m['architecture'] for m in runs],
                                          ['vanilla', 'native', 'vanilla', 'vanilla', 'vanilla', 'vanilla'])
