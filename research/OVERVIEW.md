@@ -15,6 +15,7 @@
 - [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) · 已完成 2 · 已复核
   - **实测结论** 在零初速、seed 42 的同协议对照中，两项实验均完成 1,000,013,824 tokens。自由速度版最终验证 CE 为 3.200898，比仅做切向投影的基线 aa44a2d7（3.207224）低 0.006326；平行移动版为 3.207386，比基线高 0.000161。
   - **待验证** 若统一前瞻归一化公式，并在多个种子上配对训练，仅改变速度写入时是否保留径向分量，保留它能否稳定降低 1B tokens 终点的验证 CE？
+- [depth-regression](depth-regression/REPORT.md) · 准备中 1
 - [ffn-attention-contrast](ffn-attention-contrast/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，实验的 CE 仅 2 次略低于 vanilla。最大改善出现在第 50 步，为 0.000223；第 7,750 步为 +0.005203。
   - **待验证** 该组已按预先登记的规则结束。完整预算结果留空。
@@ -24,7 +25,9 @@
 - [legacy-chord-1b](legacy-chord-1b/REPORT.md) · 主动终止 2，已完成 7 · 已复核
   - **实测结论** 在 1B、seed 42 的零初速配对中，完整切向 Chord 的 CE 为 3.207224。固定 μ=0 高 0.002750，仅前瞻高 0.060501，仅球面高 0.054617。更早的四标量查表版最终 CE 为 3.197763。
   - **待验证** 在相同零初速下，固定 μ=0 对 ambient 完整 Chord 的验证 CE 有多大影响？
-- [lexical-affine-values](lexical-affine-values/REPORT.md) · 排队 1
+- [lexical-affine-values](lexical-affine-values/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 32 个训练后的共同验证点中，有 30 个低于 vanilla。最小 ΔCE 为 -0.01545（第 3,500 步），停止点 ΔCE 为 -0.00386。
+  - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
 - [lexical-residual-rotation](lexical-residual-rotation/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 1 个低于 vanilla。最小 ΔCE 为 -0.01329（第 50 步），停止点 ΔCE 为 +0.06786。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。

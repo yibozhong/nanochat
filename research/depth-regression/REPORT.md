@@ -17,4 +17,11 @@ AttnRes 在已保存的层输出上做 softmax；Low-Rank Attention Residuals �
 基线 vanilla a2793a7e，seed 42，FineWeb-Edu packed 2K，32,768 tokens/步、30,518 步。GPU 预检用显式 2×2 正规方程比对流式解和梯度，并检验初始恒等、因果、KV cache、2→40 步恢复和同卡吞吐。相对耗时上限 1.15 倍。第 7,750 步 dev CE ≤3.6979356122 才继续。完整 1B 达到 CE ≤3.2626530242 视为明确改善，≤3.2089092016 达到预先约定的 Chord 量级。
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-depth-regression-s42-1b](configs/51e54c84.json) | 准备中 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
