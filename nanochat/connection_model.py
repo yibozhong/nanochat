@@ -82,8 +82,16 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
+    routing_width: int | None = None
 
     def __post_init__(self):
+        if self.routing_width is not None:
+            if type(self.routing_width) is not int or self.routing_width < 1:
+                raise ValueError('Routing width must be a positive integer')
+            if (self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_dynamics != 'vanilla'
+                    or self.attention_kernel != 'original' or self.latent_feedback or self.future_latent_prediction
+                    or self.vanilla_value_embeddings or self.chord_attnres):
+                raise ValueError('Routing/content separation uses the vanilla NTP backbone')
         if type(self.future_latent_horizon) is not int or self.future_latent_horizon < 1:
             raise ValueError('Future latent prediction horizon must be a positive integer')
         if self.future_latent_prediction and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -512,7 +520,15 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, content_only=False):
+        if hasattr(self, 'routing_write'):
+            content, routing = x
+            attended = self.attn.output_features(norm(routing), None, (cos, sin), (-1, 0), kv_cache,
+                                                 value_input=norm(content))
+            content = content + self.attn.c_proj(attended)
+            content = content + self.mlp(norm(content))
+            next_routing = None if content_only else routing + self.routing_write(attended)
+            return content, next_routing
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
@@ -625,6 +641,22 @@ class ConnectionModel(nn.Module):
                 block.future_predictor = nn.Sequential(
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
+        if config.routing_width is not None:
+            # Add routing after the vanilla initialization to preserve every common weight.
+            r, d = config.routing_width, config.width
+            self.routing_init = Linear(d, r, bias=False)
+            if r == d:
+                nn.init.eye_(self.routing_init.weight)
+            else:
+                nn.init.orthogonal_(self.routing_init.weight, gain=math.sqrt(max(1., r/d)))
+            for block in self.blocks:
+                if r != d:
+                    for name in ('c_q', 'c_k'):
+                        projection = Linear(r, d, bias=False)
+                        nn.init.uniform_(projection.weight, -math.sqrt(3/r), math.sqrt(3/r))
+                        setattr(block.attn, name, projection)
+                block.routing_write = Linear(d, r, bias=False)
+                nn.init.zeros_(block.routing_write.weight)
         self.prediction_sum = future_prediction_sum
         self.compiled_steps = None
         if config.attention_kernel == 'fla_triton':
@@ -667,7 +699,8 @@ class ConnectionModel(nn.Module):
         return self.hidden_from_embeddings(self.wte(idx), idx, kv_cache)
 
     def hidden_from_embeddings(self, embeddings, idx, kv_cache=None):
-        return norm(self.backbone(norm(embeddings), kv_cache, token_ids=idx))
+        content = embeddings if self.config.routing_width is not None else norm(embeddings)
+        return norm(self.backbone(content, kv_cache, token_ids=idx))
 
     def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None, prediction_mask=None):
         """Unnormalized top state, also used by detached latent feedback passes."""
@@ -677,10 +710,16 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
+        separated = self.config.routing_width is not None
+        if separated:
+            x = (x, self.routing_init(x))
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if separated and i == len(self.blocks) - 1:
+                # Only content reaches the head. Skip the unconsumed final routing write.
+                ve_args['content_only'] = True
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
@@ -698,9 +737,11 @@ class ConnectionModel(nn.Module):
                 x, prediction = x
                 predictions.append(prediction)
             if i in self.residual_grad_hooks:
-                x.register_hook(self.residual_grad_hooks[i])
+                (x[0] if separated else x).register_hook(self.residual_grad_hooks[i])
             if return_layers:
-                states.append(x)
+                states.append(x[0] if separated else x)
+        if separated:
+            x = x[0]
         if self.stream_head is not None:
             x = self.stream_head(x)
         if predictions is not None:
@@ -788,8 +829,14 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     matrices, routing = [], []
     if getattr(model, 'velocity_projection', None) is not None:
         matrices.append(model.velocity_projection.weight)
+    terminal_write = None
+    if c.routing_width is not None:
+        matrices.append(model.routing_init.weight)
+        terminal_write = model.blocks[-1].routing_write.weight
     for b in model.blocks:
         for name, p in b.named_parameters():
+            if p is terminal_write:
+                continue
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if model.stream_head is not None:
@@ -802,6 +849,10 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for shape in sorted({p.shape for p in matrices}):
         groups.append(dict(kind='muon', params=[p for p in matrices if p.shape == shape],
             lr=.02*batch_scale, momentum=.95, ns_steps=5, beta2=.9, weight_decay=wd))
+    if terminal_write is not None:
+        # No NTP gradient reaches R_L. Never apply a spurious decay or momentum update.
+        groups.append(dict(kind='muon', params=[terminal_write], conditional=True,
+                           lr=.02*batch_scale, momentum=.95, ns_steps=5, beta2=.9, weight_decay=wd))
     if c.latent_feedback:
         # Own group: single-pass updates must not advance momentum or decay W.
         feedback_params=[model.fusion.weight]

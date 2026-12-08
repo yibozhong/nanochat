@@ -7,6 +7,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         return None
     t,d,depth=c.sequence_length,c.width,c.depth
     projections=2*batch*t*depth*(4*d*d + 2*d*c.ffn_width)
+    if c.routing_width is not None:
+        r = c.routing_width
+        # Per layer: R->Q,K, C->V, O->C, and the content FFN. R0 and L-1
+        # consumed O->R writes give L additional D x R matrix products.
+        projections = 2*batch*t*depth*(3*r*d + 2*d*d + 2*d*c.ffn_width)
     head=2*batch*t*d*c.vocab_size
     attention=4*batch*d*depth*(t*(t+1)//2)
     # Native VE uses one 12-input gate per head, scales it by 3, then multiplies and adds the table to V.
