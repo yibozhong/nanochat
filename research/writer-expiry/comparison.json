@@ -1,0 +1,156 @@
+{
+  "run_id": "1b27a757",
+  "baseline_run": "a2793a7e",
+  "paired_model_run": "ff02097b",
+  "job": "9323457.0",
+  "group": "writer-expiry",
+  "gpu": "NVIDIA H200",
+  "ce_gate": {
+    "run_id": "1b27a757",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.615864932537079,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": -0.11207067966461182,
+    "min_improvement": 0.03,
+    "passed": true
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 515175.86316705076,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.669169306755066
+      },
+      "writer_expiry": {
+        "tokens_per_second": 464894.3050217602,
+        "peak_allocated_bytes": 7035444736,
+        "clean_dev_ce": 6.67606246471405
+      }
+    },
+    "step_time_ratio": 1.108156967298055,
+    "max_ratio": 1.15
+  },
+  "complete": true,
+  "step": 30518,
+  "tokens": 1000013824,
+  "validation_ce": 3.180988609790802,
+  "test_ce": 3.1658031046390533,
+  "baseline_ce": 3.2926530241966248,
+  "delta": -0.11166441440582275,
+  "full_budget_comparison": {
+    "validation_ce": 3.180988609790802,
+    "baseline_ce": 3.2926530241966248,
+    "chord_ce": 3.199604332447052,
+    "difference_vs_chord": -0.01861572265625,
+    "fraction_of_chord_gain": 1.2000643137074034,
+    "last_100m_mean_delta": -0.1109282842704228,
+    "paired_points": 124,
+    "favorable_points": 123,
+    "last100m_points": 14,
+    "gate": {
+      "run_id": "1b27a757",
+      "step": 7750,
+      "tokens": 253952000,
+      "validation_ce": 3.615864932537079,
+      "baseline_run": "a2793a7e",
+      "baseline_ce": 3.7279356122016907,
+      "delta": -0.11207067966461182,
+      "min_improvement": 0.03,
+      "passed": true
+    },
+    "test_ce": 3.1658031046390533,
+    "best_selected_test_ce": 3.1658030934631824,
+    "checkpoints": {
+      "latest.pt": {
+        "bytes": 906415633
+      },
+      "best.pt": {
+        "bytes": 335639343
+      }
+    },
+    "gpu": "NVIDIA H200",
+    "step_ratio": 1.108156967298055,
+    "baseline_test_ce": 3.2793822698295116,
+    "test_delta": -0.1135791651904583,
+    "dev_tokens": 131072,
+    "test_tokens": 2097152,
+    "best_dev_step": 30518,
+    "achieved_chord_scale": true,
+    "training_seconds": 2158.3449909202754,
+    "elapsed_seconds": 2550.5199776999652
+  },
+  "matched_parent_comparison": {
+    "run_id": "1b27a757",
+    "parent_run": "ff02097b",
+    "group": "writer-expiry",
+    "parent_group": "chord-value-embeddings",
+    "tokens": 1000013824,
+    "validation_ce": 3.180988609790802,
+    "parent_ce": 3.2305413484573364,
+    "delta_vs_parent": -0.049552738666534424,
+    "paired_post_init": 124,
+    "paired_favorable": 122,
+    "last100m_mean_delta": -0.04969166857855661,
+    "quarter_delta": -0.04171037673950195,
+    "test_ce": 3.1658031046390533,
+    "parent_test_ce": 3.2150015272200108,
+    "test_delta_vs_parent": -0.04919842258095741
+  },
+  "chord_comparison": {
+    "run_id": "1b27a757",
+    "parameters": 125845952,
+    "plain_parameters": 58720256,
+    "plain_ve_parameters": 125829312,
+    "params_vs_ve": 16640,
+    "estimated_training_flops_per_step": 9906830180352,
+    "plain_training_flops_per_step": 9896409956352,
+    "default_chord": {
+      "run_id": "7337b20d",
+      "group": "chord-initial-velocity",
+      "reference_dev": 3.199604332447052,
+      "reference_test": 3.187748495489359,
+      "reference_parameters": 75545228,
+      "delta_dev": -0.01861572265625,
+      "delta_test": -0.021945390850305557,
+      "lower_dev_points": 123,
+      "paired_points": 124,
+      "last_100m_mean_delta": -0.018319989953722273,
+      "quarter_delta": -0.021429896354675293
+    },
+    "chord_with_ve": {
+      "run_id": "f54e66c0",
+      "group": "chord-value-embeddings",
+      "reference_dev": 3.153058350086212,
+      "reference_test": 3.136687308549881,
+      "reference_parameters": 142654284,
+      "delta_dev": 0.027930259704589844,
+      "delta_test": 0.029115796089172363,
+      "lower_dev_points": 0,
+      "paired_points": 124,
+      "last_100m_mean_delta": 0.02798421468053545,
+      "quarter_delta": 0.027592122554779053
+    }
+  },
+  "engineering_preflight": {
+    "run_id": "1b27a757",
+    "old_job": "9323449.0",
+    "formal_steps": 0,
+    "passed": true,
+    "tests_passed": 2,
+    "fixture": "tests/test_writer_expiry.py",
+    "initial_failed_ratio": 1.1826261153252524,
+    "vanilla_tps": 514181.69146533834,
+    "optimized_tps": 464905.7273180068,
+    "step_time_ratio": 1.1059913037243045,
+    "gpu": "NVIDIA H200",
+    "final_dev_ce": 6.675940632820129,
+    "peak_allocated_bytes": 7035444736,
+    "timing_steps": [
+      11,
+      39
+    ],
+    "change": "analytic VJP of the same stick-breaking lifetime probabilities"
+  }
+}

@@ -34,5 +34,6 @@ vanilla · 8 层 × 512 · context 2048 · seed 42
 |---|---|---:|---:|---|
 | chord-token-ve-d8-w512-s42-1b (f54e66c0) | [chord-value-embeddings](chord-value-embeddings/REPORT.md) | 3.15306 | -0.07748 | ff02097b |
 | chord-static-ve-d8-w512-s42-1b (cc012e72) | [chord-value-embeddings](chord-value-embeddings/REPORT.md) | 3.15334 | -0.07720 | ff02097b |
+| vanilla-ve-writer-expiry-s42-1b (1b27a757) | [writer-expiry](writer-expiry/REPORT.md) | 3.18099 | -0.04955 | ff02097b |
 | vanilla-ve-d8-w512-s42-1b (ff02097b) | [chord-value-embeddings](chord-value-embeddings/REPORT.md) | 3.23054 | 0.00000 | self |
 | vanilla-lexical-signature-s42-1b (683a4773) | [lexical-signature-values](lexical-signature-values/REPORT.md) | 3.24498 | 0.01444 | ff02097b |
