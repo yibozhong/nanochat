@@ -16,9 +16,11 @@
   - **实测结论** 在零初速、seed 42 的同协议对照中，两项实验均完成 1,000,013,824 tokens。自由速度版最终验证 CE 为 3.200898，比仅做切向投影的基线 aa44a2d7（3.207224）低 0.006326；平行移动版为 3.207386，比基线高 0.000161。
   - **待验证** 若统一前瞻归一化公式，并在多个种子上配对训练，仅改变速度写入时是否保留径向分量，保留它能否稳定降低 1B tokens 终点的验证 CE？
 - [depth-regression](depth-regression/REPORT.md) · 已完成 1 · 已复核
-  - **实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。保留此方法与权重。
+  - **实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。按已有 LDM 路线的特化保留此方法与权重。
   - **待验证** 可用相同预算分别固定词元斜率或深度坐标，检验收益来源。当前对照使用 seed 42。
-- [depth-slope-values](depth-slope-values/REPORT.md) · 准备中 1
+- [depth-slope-values](depth-slope-values/REPORT.md) · 已完成 1 · 已复核
+  - **实测结论** 在 124 个初始化之后的同 token 验证点中，124 个低于普通 vanilla。在与原深度回归配对的 124 个点中，69 个低于该对照。1B 终点对普通 vanilla 的改善为 0.041684，占默认 Chord 对 vanilla 改善的 44.80%。
+  - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
 - [ffn-attention-contrast](ffn-attention-contrast/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，实验的 CE 仅 2 次略低于 vanilla。最大改善出现在第 50 步，为 0.000223；第 7,750 步为 +0.005203。
   - **待验证** 该组已按预先登记的规则结束。完整预算结果留空。
@@ -34,6 +36,7 @@
 - [lexical-residual-rotation](lexical-residual-rotation/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 1 个低于 vanilla。最小 ΔCE 为 -0.01329（第 50 步），停止点 ΔCE 为 +0.06786。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
+- [lexical-signature-values](lexical-signature-values/REPORT.md) · 准备中 1
 - [ngram-activation-response](ngram-activation-response/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 27 个低于 vanilla。最小 ΔCE 为 -0.06841（第 250 步），停止点 ΔCE 为 -0.00549。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
