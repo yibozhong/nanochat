@@ -10,7 +10,9 @@
 
 ## 前作与比较
 
-AttnRes 在已保存的层输出上做 softmax；Low-Rank Attention Residuals 缩小了跨层路由键的维度。Deep Delta Learning 按深度有选择地擦除和写入状态。Local Linear Attention 和 Cubit 已研究如何用回归混合序列位置。本组把每个 token 自身历次残差更新当作回归样本，维护精确的一阶岭回归统计量，并从词元特有的截距和斜率出发。检索跨层回归、signed depth mixing、depth moments、低秩深度注意力和 delta residual 等关键词，未找到这种读写规则在现代因果 LM 预训练的直接对照。[AttnRes](https://arxiv.org/abs/2603.15031) · [LR-AttnRes](https://arxiv.org/abs/2607.09694) · [Deep Delta Learning](https://arxiv.org/abs/2601.00417) · [Local Linear Attention](https://proceedings.iclr.cc/paper_files/paper/2026/hash/f9af970430ac401594ce01022fccb049-Abstract-Conference.html) · [Cubit](https://arxiv.org/abs/2605.06501)
+《Depth Memory》中的 Linear Depth Memory 是这个研究问题的直接前作。它在 400M Llama 类模型的 50B tokens 和 1.5B Qwen 类模型的 100B tokens 预训练中，根据每个词元的跨层键值对做带岭惩罚的递归最小二乘，读取结果加到普通残差上。它使用分组的多维键、动态权重、遗忘因子和逆协方差。本组属于该路线的 NanoChat 特化：使用有固定深度锚点的一维坐标、闭式中心矩、未受惩罚的截距，以及独立词元斜率表给出的两个初始观测。此前的文献对照漏掉了这项工作。0.038083 是整套特化相对 vanilla 的收益；现有数据没有将其与原论文 LDM 在同预算直接比较。[Depth Memory，§3.2 与表 2](https://arxiv.org/html/2610.18809v1)
+
+AttnRes 与 LR-AttnRes 通过注意力权重读取层历史；Deep Delta Learning 使用选择性写入。Local Linear Attention 和 Cubit 则沿序列位置做回归。[AttnRes](https://arxiv.org/abs/2603.15031) · [LR-AttnRes](https://arxiv.org/abs/2607.09694) · [Deep Delta Learning](https://arxiv.org/abs/2601.00417) · [Local Linear Attention](https://proceedings.iclr.cc/paper_files/paper/2026/hash/f9af970430ac401594ce01022fccb049-Abstract-Conference.html) · [Cubit](https://arxiv.org/abs/2605.06501)
 
 ## 预注册判据
 
@@ -42,7 +44,7 @@ AttnRes 在已保存的层输出上做 softmax；Low-Rank Attention Residuals �
 
 <!-- reviewed: 51e54c84@已完成@1000013824@3.25457@-0.03808 -->
 
-**实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。保留此方法与权重。
+**实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。按已有 LDM 路线的特化保留此方法与权重。
 
 **分析** 中后期曲线持续低于基线，单一末点的波动不足以解释保留判定。读写规则与可学习的初始词元斜率在这一配置中同时启用，结果衡量二者的合计贡献。
 
