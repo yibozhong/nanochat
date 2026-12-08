@@ -11,7 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from nanochat.gpt import Block, GPTConfig, Linear, norm
+from nanochat.gpt import Block, GPTConfig, Linear, has_ve, norm
 from nanochat.nvidia_connections import NvidiaHyperConnection, NvidiaHyperHead, expand_streams, check_nvidia_device
 from nanochat.optim import MuonAdamW
 
@@ -83,11 +83,14 @@ class ConnectionConfig:
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
+    ngram_activation_response: bool = False
 
     def __post_init__(self):
         if self.depth_regression and self.width % (2*self.heads):
             raise ValueError('Depth regression requires even per-head width and the plain value path')
-        if self.depth_regression and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.ngram_activation_response and (self.depth_regression or self.width % 4):
+            raise ValueError('N-gram response requires a vanilla backbone with width divisible by four')
+        if (self.depth_regression or self.ngram_activation_response) and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -531,7 +534,13 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, ngram=None):
+        if ngram is not None:
+            from nanochat.ngram_response import centered_response
+            x = x + self.attention_branch(x, cos, sin, kv_cache)
+            a = self.mlp.c_fc(norm(x))
+            shift = F.linear(ngram, self.ngram_shift.to(ngram.dtype))
+            return x + self.mlp.c_proj(centered_response(a, shift))
         if hasattr(self, 'regression_attention'):
             query = self.regression_attention.read(x)
             update = self.attention_branch(query, cos, sin, kv_cache)
@@ -651,6 +660,17 @@ class ConnectionModel(nn.Module):
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
         self.prediction_sum = future_prediction_sum
+        if config.ngram_activation_response:
+            from nanochat.ngram_response import NgramMemory
+            self.ngram_memory = NgramMemory(config.width, config.vocab_size)
+            generator = torch.Generator(device=self.wte.weight.device)
+            generator.manual_seed((torch.initial_seed()+1) % (1 << 64))
+            memory_width = config.width//2
+            bound = math.sqrt(3/memory_width)
+            for i, block in enumerate(self.blocks):
+                if has_ve(i, config.depth):
+                    weight = self.wte.weight.new_empty((config.ffn_width, memory_width))
+                    block.ngram_shift = nn.Parameter(weight.uniform_(-bound,bound,generator=generator))
         if config.depth_regression:
             from nanochat.depth_regression import DepthRead, DepthSite
             groups = 2*config.heads
@@ -691,6 +711,8 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
+        if self.config.ngram_activation_response:
+            self.ngram_memory.to(dtype=dtype)
         if self.config.depth_regression:
             self.depth_slope.to(dtype=dtype)
         self.value_embeds.to(dtype=dtype)
@@ -723,6 +745,11 @@ class ConnectionModel(nn.Module):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
+        ngram = None
+        if self.config.ngram_activation_response:
+            if token_ids is None:
+                raise ValueError('N-gram activation requires causal token IDs')
+            ngram = self.ngram_memory(token_ids, kv_cache)
         if self.config.depth_regression:
             from nanochat.depth_regression import lexical_prior
             if token_ids is None:
@@ -730,6 +757,8 @@ class ConnectionModel(nn.Module):
             x = lexical_prior(x, self.depth_slope(token_ids), 2*self.config.heads)
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if ngram is not None and has_ve(i, self.config.depth):
+                ve_args['ngram'] = ngram
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
@@ -829,6 +858,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if c.vanilla_value_embeddings:
         groups.append(dict(groups[1], params=list(model.value_embeds.parameters()),
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
+    if c.ngram_activation_response:
+        groups.append(dict(groups[1], params=list(model.ngram_memory.parameters()), lr=.5*groups[1]['lr'],
+                           weight_decay=.01, name='ngram_response_embeddings'))
     if c.depth_regression:
         groups[1]['params'].append(model.depth_slope.weight)
     if velocity_table is not None:

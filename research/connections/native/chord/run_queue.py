@@ -212,6 +212,8 @@ def preflight(s, directory):
                 d, v = shape['width'], shape['vocab_size']
                 groups, sites = 2*shape['heads'], 2*shape['depth']
                 extra = v*d + sites*(2*d+groups) + d + groups
+                if vanilla_trial == 'ngram_activation_response':
+                    extra = 2*(8*v)*(d//4) + ((shape['depth']+1)//2)*(d//2)*(4*d)
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
