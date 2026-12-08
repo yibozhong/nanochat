@@ -215,8 +215,6 @@ def preflight(s, directory):
                 extra = v*d + sites*(2*d+groups) + d + groups
                 if vanilla_trial == 'depth_slope_values':
                     extra += ((shape['depth']+1)//2)*d
-                if vanilla_trial == 'lexical_belief_transition':
-                    extra = d*(((shape['depth']+1)//2)*v + 2*shape['depth'])
                 if vanilla_trial == 'lexical_signature_values':
                     extra = ((shape['depth']+1)//2)*(v*d+12*shape['heads'])
                 assert config['parameters'] == control_params + extra
