@@ -16,12 +16,30 @@ Engram 和 SCONE 已在现代语言模型用过 n-gram 记忆。Chorus 复用短
 
 同一 vanilla a2793a7e、seed 42、FineWeb-Edu packed 2K、8 层 × 512、FA2、32,768 tokens/步、30,518 步。GPU 预检对照逐位置标量寻址、响应函数导数、初始恒等、因果与 KV cache、全模型参数归组和有限梯度；做 2→40 步恢复和同卡速度对照，容许单步开销最多 15%。正式第 7,750 步验证 CE ≤3.6979356122 才继续。完整 1B 的 CE ≤3.2626530242 为明确改善，≤3.2089092016 达到预注册的 Chord 量级。
 
+## 实测结果
+
+第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.722444952，同点 vanilla 为 3.727935612。NVIDIA H200 同卡短测中，实验为 481,307 tokens/s，vanilla 为 505,336 tokens/s，单步耗时增加 4.99%。作业按预登记门槛停止并正常回传。已清理该组 checkpoint，结果与配置保留。[配对数据](comparison.json) · [W&B](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/a8967945)
+
 <!-- sync:begin -->
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [vanilla-ngram-response-s42-1b](configs/a8967945.json) | 排队 | — | — | — | a2793a7e |
+| [vanilla-ngram-response-s42-1b](configs/a8967945.json) | 主动终止 | 253952000 | 3.72244 | -0.00549 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
 
 [完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: a8967945@主动终止@253952000@3.72244@-0.00549 -->
+
+**实测结论** 32 个训练后的共同验证点中，有 27 个低于 vanilla。最小 ΔCE 为 -0.06841（第 250 步），停止点 ΔCE 为 -0.00549。
+
+**分析** 短语阈值带来的优势在第 250 步达到 0.06841。第 6,750 至 7,750 步的五个配对点中，改善缩小到 0.00156 至 0.00780。早期优势没有维持到预注册判定点。
+
+**待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
+
+<!-- agent:end -->
