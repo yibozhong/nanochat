@@ -82,13 +82,12 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
-    ffn_depth_memory: bool = False
     lexical_residual_rotation: bool = False
 
     def __post_init__(self):
-        if self.lexical_residual_rotation and (self.width % 2 or self.ffn_depth_memory):
+        if self.lexical_residual_rotation and self.width % 2:
             raise ValueError('Token rotations require paired channels and the ordinary FFN')
-        if (self.ffn_depth_memory or self.lexical_residual_rotation) and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.lexical_residual_rotation and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -372,6 +371,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('ffn_depth_memory', False):
+            raise ValueError('Use the archived FFN depth memory revision for this checkpoint')
         if config.pop('ffn_attention_contrast', False):
             raise ValueError('Use the archived FFN attention contrast revision for this checkpoint')
         if config.pop('riemannian_momentum', False) or config.get('residual_dynamics') in ('riemannian', 'sphere'):
@@ -474,7 +475,6 @@ class ConnectionBlock(Block):
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
-        self.ffn_depth_memory = config.ffn_depth_memory
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
         self.recompute_chord_force = config.recompute_chord_force
@@ -539,16 +539,10 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, ffn_memory=None, rotation=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, rotation=None):
         if rotation is not None:
             x = rotated_write(x, self.attention_branch(x, cos, sin, kv_cache), rotation)
             return rotated_write(x, self.mlp(norm(x)), rotation)
-        if self.ffn_depth_memory:
-            x = x + self.attention_branch(x, cos, sin, kv_cache)
-            memory = self.mlp.c_fc(norm(x))
-            if ffn_memory is not None:
-                memory = (memory + ffn_memory) * math.sqrt(0.5)
-            return x + self.mlp.c_proj(F.relu(memory).square()), memory
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
@@ -728,7 +722,6 @@ class ConnectionModel(nn.Module):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
-        ffn_memory = None
         rotation = None
         if self.config.lexical_residual_rotation:
             if token_ids is None:
@@ -738,8 +731,6 @@ class ConnectionModel(nn.Module):
             ve_args = {}
             if rotation is not None:
                 ve_args['rotation'] = rotation
-            if self.config.ffn_depth_memory:
-                ve_args['ffn_memory'] = ffn_memory
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
@@ -753,8 +744,6 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
-            if self.config.ffn_depth_memory:
-                x, ffn_memory = x
             if predictions is not None:
                 x, prediction = x
                 predictions.append(prediction)
