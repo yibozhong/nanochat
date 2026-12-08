@@ -12,6 +12,8 @@
 
 转移与证据更新是经典二状态隐马尔可夫模型的前向滤波。Highway Networks 在特征空间插值；Highway 与 ResNet 的迭代估计解释已有专门研究。Belief State Geometry 分析了标准 Transformer 如何在合成 HMM 序列上表示信念。Precision Tracked Transformer 将注意力赋予精度权重，残差使用 Kalman 增益；第七组相关的 Depth Memory 则根据跨层回归检索上游写入。这里直接用词元专属的二态转移矩阵改变各残差坐标的 log odds，随后应用分支证据。按 Bernoulli log odds、Markov transition across depth、lexical equilibrium、Bayesian residual 与 highway update 交叉检索，未找到相同规则用于现代自回归 LM 预训练的直接实验。[HMM 前向算法](https://doi.org/10.1109/5.18626) · [Highway Networks](https://arxiv.org/abs/1505.00387) · [迭代估计](https://arxiv.org/abs/1612.07771) · [Belief State Geometry](https://arxiv.org/abs/2405.15943) · [Precision Tracked Transformer](https://arxiv.org/abs/2605.18832) · [Depth Memory](https://arxiv.org/abs/2610.18809)
 
+首轮 H200 正反向自动微分实现通过正确性及恢复验证，每步耗时比普通 vanilla 高 22.30%。改为同阶段只计算一次先验 odds，并通过转移概率的解析导数重算梯度。修改后在原 GPU 复核双精度参考、梯度和因果测试，40 步 11–39 区间的吞吐为 457,729 tokens/s，vanilla 为 505,958，单步耗时增加 10.54%。两轮均为诊断。
+
 ## 配对与判据
 
 主对照使用普通 vanilla a2793a7e，seed 42 从零训练，FineWeb-Edu packed 2K、8×512、4 头、32,768 tokens/步，共 30,518 步。子层输出投影置零。GPU 预检以双精度显式 2×2 转移和似然更新核对数值及梯度，检验初始恒等、因果性、缓存、2→40 步恢复与同卡单步耗时 ≤1.15 倍。第 7,750 步验证 CE ≤3.6979356122 才跑满 1B；终点 CE ≤3.2626530242 达到保留线，≤3.2089092016 达到 Chord 量级。
@@ -19,5 +21,11 @@
 ## 实验事实
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-lexical-belief-s42-1b](configs/5f3c7bdb.json) | 准备中 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->

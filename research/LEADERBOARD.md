@@ -24,3 +24,14 @@ vanilla · 8 层 × 512 · context 2048 · seed 42
 | vanilla-depth-slope-values-s42-1b (5227dfb4) | [depth-slope-values](depth-slope-values/REPORT.md) | 3.25097 | -0.04168 | a2793a7e |
 | vanilla-depth-regression-s42-1b (51e54c84) | [depth-regression](depth-regression/REPORT.md) | 3.25457 | -0.03808 | a2793a7e |
 | vanilla-baseline-zero-s42-1b (a2793a7e) | [residual-mechanisms](residual-mechanisms/REPORT.md) | 3.29265 | 0.00000 | self |
+
+## 7ef4a740d935c6f3 · 1,000,013,824 tokens
+
+vanilla · 8 层 × 512 · context 2048 · seed 42
+
+| 配置 | 研究问题 | 最终 CE | ΔCE | 基线 |
+|---|---|---:|---:|---|
+| chord-token-ve-d8-w512-s42-1b (f54e66c0) | [chord-value-embeddings](chord-value-embeddings/REPORT.md) | 3.15306 | -0.07748 | ff02097b |
+| chord-static-ve-d8-w512-s42-1b (cc012e72) | [chord-value-embeddings](chord-value-embeddings/REPORT.md) | 3.15334 | -0.07720 | ff02097b |
+| vanilla-ve-d8-w512-s42-1b (ff02097b) | [chord-value-embeddings](chord-value-embeddings/REPORT.md) | 3.23054 | 0.00000 | self |
+| vanilla-lexical-signature-s42-1b (683a4773) | [lexical-signature-values](lexical-signature-values/REPORT.md) | 3.24498 | 0.01444 | ff02097b |

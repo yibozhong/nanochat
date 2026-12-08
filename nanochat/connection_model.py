@@ -549,9 +549,9 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, belief_prior=None, belief_rates=None):
         if belief_prior is not None:
-            from nanochat.belief_transition import belief_step
-            x = belief_step(x, self.attention_branch(x, cos, sin, kv_cache), belief_prior, belief_rates[0])
-            return belief_step(x, self.mlp_branch(x), belief_prior, belief_rates[1])
+            from nanochat.belief_transition import belief_update
+            x = belief_update(x, self.attention_branch(x, cos, sin, kv_cache), belief_prior, belief_rates[0])
+            return belief_update(x, self.mlp_branch(x), belief_prior, belief_rates[1])
         if depth_controls is not None:
             attention_control, mlp_control = depth_controls
             if depth_value_gain is None:
@@ -798,8 +798,9 @@ class ConnectionModel(nn.Module):
         if self.config.lexical_belief_transition:
             if token_ids is None:
                 raise ValueError('Lexical belief transitions require token IDs')
+            from nanochat.belief_transition import lexical_odds
             offsets = self.belief_offsets(token_ids).unflatten(-1, (-1, self.config.width))
-            lexical = x
+            priors = lexical_odds(x.unsqueeze(-2) + offsets).unbind(-2)
         value_ids = token_ids
         if self.config.lexical_signature_values and kv_cache is not None:
             if kv_cache.phrase_prefix is not None:
@@ -808,9 +809,7 @@ class ConnectionModel(nn.Module):
         for i, b in enumerate(self.blocks):
             ve_args = {}
             if self.config.lexical_belief_transition:
-                if i % 2 == 0:
-                    prior = lexical + offsets[..., i//2, :]
-                ve_args.update(belief_prior=prior, belief_rates=self.belief_rates[2*i:2*i+2])
+                ve_args.update(belief_prior=priors[i//2], belief_rates=self.belief_rates[2*i:2*i+2])
             if self.config.depth_regression:
                 ve_args['depth_controls'] = controls[2*i:2*i+2]
                 if self.config.lexical_depth_observation:
