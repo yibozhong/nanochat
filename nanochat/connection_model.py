@@ -85,11 +85,14 @@ class ConnectionConfig:
     future_latent_horizon: int = 1
     depth_regression: bool = False
     depth_slope_values: bool = False
+    lexical_depth_observation: bool = False
 
     def __post_init__(self):
         if self.lexical_signature_values and (not self.vanilla_value_embeddings or self.width % 8
                                               or self.residual_mode != 'vanilla'):
             raise ValueError('Lexical signatures require vanilla value embeddings and width divisible by eight')
+        if self.lexical_depth_observation and not self.depth_slope_values:
+            raise ValueError('Lexical depth observations require the depth-slope value model')
         if self.depth_slope_values and not self.depth_regression:
             raise ValueError('Depth-slope values require the streaming regression state')
         if self.depth_regression and self.width % (2*self.heads):
@@ -540,20 +543,22 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None, depth_value_gain=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
+                depth_value_gain=None, depth_observation=None):
         if depth_controls is not None:
             attention_control, mlp_control = depth_controls
             if depth_value_gain is None:
-                query = self.regression_attention.read(x, attention_control)
+                query = self.regression_attention.read(x, attention_control, observation=depth_observation)
                 update = self.attention_branch(query, cos, sin, kv_cache)
             else:
-                query, slope = self.regression_attention.read(x, attention_control, return_slope=True)
+                query, slope = self.regression_attention.read(
+                    x, attention_control, return_slope=True, observation=depth_observation)
                 value_offset = (slope.tanh()*depth_value_gain).to(query.dtype)
                 features = self.attn.output_features(norm(query), None, (cos,sin), (-1,0), kv_cache,
                                                      value_offset=value_offset)
                 update = self.attn.c_proj(features)
             x = self.regression_attention.write(x, update, attention_control)
-            query = self.regression_mlp.read(x, mlp_control)
+            query = self.regression_mlp.read(x, mlp_control, observation=depth_observation)
             return self.regression_mlp.write(x, self.mlp_branch(query), mlp_control)
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
@@ -680,6 +685,12 @@ class ConnectionModel(nn.Module):
             generator.manual_seed((torch.initial_seed()+1) % (1 << 64))
             weight = torch.empty_like(self.wte.weight).normal_(std=.4, generator=generator)
             self.depth_slope = nn.Embedding.from_pretrained(weight, freeze=False)
+            if config.lexical_depth_observation and config.depth > 2:
+                # Stage zero reuses the parent's slope. Later stages have independent lexical rows.
+                extra_stages = (config.depth - 1)//2
+                shape = (config.vocab_size, extra_stages*config.width)
+                observations = weight.new_empty(shape).normal_(std=.4, generator=generator)
+                self.stage_observations = nn.Embedding.from_pretrained(observations, freeze=False)
             for i, block in enumerate(self.blocks):
                 block.regression_attention = DepthSite(config.width, groups, 2*i, sites)
                 block.regression_mlp = DepthSite(config.width, groups, 2*i+1, sites)
@@ -720,6 +731,8 @@ class ConnectionModel(nn.Module):
         self.wte.to(dtype=dtype)
         if self.config.depth_regression:
             self.depth_slope.to(dtype=dtype)
+            if hasattr(self, 'stage_observations'):
+                self.stage_observations.to(dtype=dtype)
             if compile_blocks:
                 self.compiled_depth_readout = torch.compile(self.depth_readout.forward, dynamic=False, fullgraph=True)
         if self.config.lexical_signature_values and compile_blocks:
@@ -758,7 +771,13 @@ class ConnectionModel(nn.Module):
             from nanochat.depth_regression import lexical_prior
             if token_ids is None:
                 raise ValueError('Depth regression requires token IDs for its lexical prior')
-            x = lexical_prior(x, self.depth_slope(token_ids), 2*self.config.heads)
+            initial_slope = self.depth_slope(token_ids)
+            x = lexical_prior(x, initial_slope, 2*self.config.heads)
+            if self.config.lexical_depth_observation:
+                observations = (initial_slope,)
+                if hasattr(self, 'stage_observations'):
+                    stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
+                    observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
         value_ids = token_ids
         if self.config.lexical_signature_values and kv_cache is not None:
@@ -769,6 +788,8 @@ class ConnectionModel(nn.Module):
             ve_args = {}
             if self.config.depth_regression:
                 ve_args['depth_controls'] = controls[2*i:2*i+2]
+                if self.config.lexical_depth_observation:
+                    ve_args['depth_observation'] = observations[i//2]
                 if self.config.depth_slope_values and has_ve(i, self.config.depth):
                     ve_args['depth_value_gain'] = self.depth_value_gains[i//2]
             if prediction_mask is not None:
@@ -876,6 +897,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
     if c.depth_regression:
         groups[1]['params'].append(model.depth_slope.weight)
+        if hasattr(model, 'stage_observations'):
+            groups.append(dict(groups[1], params=[model.stage_observations.weight], lr=.5*groups[1]['lr'],
+                               weight_decay=.01, name='lexical_depth_observations'))
     if velocity_table is not None:
         if velocity_embedding_lr is None:
             groups[1]['params'].append(velocity_table.weight)

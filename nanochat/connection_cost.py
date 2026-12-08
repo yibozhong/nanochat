@@ -213,6 +213,9 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         per_write = 8*d + 5*groups
         extra = batch*t*((sites+1)*per_read + sites*per_write)
         parameters = c.vocab_size*d + sites*(2*d+groups) + d+groups
+        if getattr(c, 'lexical_depth_observation', False):
+            parameters += ((depth-1)//2)*c.vocab_size*d
+            extra += batch*t*sites*(6*d+2*groups)
         if getattr(c, 'depth_slope_values', False):
             active = (depth+1)//2
             parameters += active*d

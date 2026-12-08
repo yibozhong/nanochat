@@ -29,6 +29,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 SIGNATURE_RECIPE = 'vanilla_lexical_signature_values'
 VANILLA_TRIALS = {SIGNATURE_RECIPE: 'lexical_signature_values',
+                  'vanilla_lexical_depth_observation': 'lexical_depth_observation',
                   'vanilla_depth_regression': 'depth_regression',
                   'vanilla_depth_slope_values': 'depth_slope_values'}
 RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
@@ -99,6 +100,9 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         vanilla_value_embeddings = True
         source.update(baseline_curve='research/lexical-signature-values/vanilla-ve-1b.json',
                       gate_baseline_run='a2793a7e', gate_curve='research/channel-normalized-attention/vanilla-1b.json')
+    if recipe == 'vanilla_lexical_depth_observation':
+        source.update(depth_slope_control='5227dfb4', lexical_capacity_control='ff02097b',
+                      observation_offset=1., observation_weight=1., observation_blocks_per_stage=2)
     if recipe == 'vanilla_depth_slope_values':
         source['depth_regression_control'] = '51e54c84'
     if future_latent_lambda is not None:
@@ -258,7 +262,8 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength)
+    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength
+                             or recipe == 'vanilla_lexical_depth_observation')
     collection = 'nanochat-checkpoints'
     if lookahead_strength:
         collection = 'nanochat-1b-lookahead-data'

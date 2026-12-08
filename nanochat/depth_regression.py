@@ -25,7 +25,7 @@ class DepthRead(nn.Module):
         self.group_width = width//groups
         self.register_buffer('inv_count', torch.tensor(1./count), persistent=False)
 
-    def forward(self, state, controls, *, return_slope=False):
+    def forward(self, state, controls, *, return_slope=False, observation=None):
         weight = controls[:, :self.group_width]
         bias = controls[:, self.group_width:self.group_width+1]
         total, moment, k_sum, k2_sum = state
@@ -34,6 +34,18 @@ class DepthRead(nn.Module):
         offset = torch.tanh(score(total, weight) + bias)
         base = total.float().unflatten(-1, weight.shape)
         centered = moment.float().view_as(base) - mean*base
+        if observation is not None:
+            # The lexical observation constrains the fitted line at mean + 1.
+            # In centered coordinates its design row is [1, 1]. Apply the
+            # rank-one update to the intercept and slope of the parent fit.
+            precision = variance + .25
+            slope = centered / precision
+            innovation = observation.float().view_as(base) - slope
+            adjustment = innovation / (1 + 2*precision)
+            slope = slope + adjustment
+            intercept = base + precision * adjustment
+            read = (intercept + offset * slope).flatten(-2).to(total.dtype)
+            return (read, slope.flatten(-2)) if return_slope else read
         read = (base + offset * centered / (variance + .25)).flatten(-2).to(total.dtype)
         if return_slope:
             slope = (centered / (variance + .25)).flatten(-2)
