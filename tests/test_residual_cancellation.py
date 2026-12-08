@@ -44,7 +44,8 @@ def test_cancelled_writes_in_backbone(gpu):
         magnitude = h.abs()
         cos, sin = model.cos[:, :ids.size(1)], model.sin[:, :ids.size(1)]
         def read():
-            return h + 0.5 * ((magnitude - h.abs()).clamp_min(0) * 0.5)
+            cancelled = (magnitude.float() - h.float().abs()).clamp_min(0) * 0.5
+            return (h.float() + 0.5 * cancelled).to(h.dtype)
         for block in model.blocks:
             attn = block.attention_branch(read(), cos, sin)
             h, magnitude = h + attn, magnitude + attn.abs()
