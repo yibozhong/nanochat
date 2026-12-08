@@ -28,8 +28,7 @@ RESIDUAL_STUDY = ('vanilla_baseline', 'native_baseline', 'vanilla_attnres', 'van
 TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sphere_only.args',
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VANILLA_TRIALS = {'vanilla_depth_regression': 'depth_regression',
-                  'vanilla_depth_slope_values': 'depth_slope_values',
-                  'vanilla_ngram_activation_response': 'ngram_activation_response'}
+                  'vanilla_depth_slope_values': 'depth_slope_values'}
 RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
@@ -250,7 +249,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength or recipe == 'vanilla_ngram_activation_response')
+    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength)
     collection = 'nanochat-checkpoints'
     if lookahead_strength:
         collection = 'nanochat-1b-lookahead-data'
