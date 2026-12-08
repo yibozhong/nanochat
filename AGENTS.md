@@ -11,6 +11,12 @@
 
 完整 Chord 默认用独立速度表（`--velocity-init token`），查到的向量先投到 h0 的切面。也可从归一化的 h0 生成初速（`projected_h0`），或从静止开始（`zero`）。比较控制方式时匹配初速度和速度几何。默认切面投影可显式指定 `--project-only`。自由速度消融用 `--ambient-velocity`，token-dependent 的平行移动消融用 `--parallel-transport`。速度表沿用输入 embedding 的 AdamW 组，W_v 沿用主干矩阵 Muon 组，六系数及 token 调制使用 nanochat routing AdamW 组。历史实验使用各自的 manifest 和归档配方。[Chord 说明](research/connections/ngpt/CHORD.md)
 
+## autoresearch
+
+- 探索 Chord 这类基础改进时，主实验使用普通 vanilla（1B 对照 `a2793a7e`），只启用待测方法。VE（value embeddings）、smear 及普通 vanilla 之外的其他现有增强保持关闭。提交前核对实际模型入口、配置和参数量。
+- 在相同训练预算和评估口径下，用「普通 vanilla 的验证 CE − 仅加新方法的验证 CE」衡量独立收益，并与同一基线上的 Chord 改善量比较。
+- 已有组合结果按其实际配方单列。例如在 VE 上加入新方法的增量用普通 VE 作对照。只有用户明确要求组合实验时才提交相应作业。
+
 ## 1B 实验工作流
 
 六系数 Chord 的初速度比较见[初速度报告](research/chord-initial-velocity/REPORT.md)。旧四标量实验，以及以零初速切向 Chord（aa44a2d7）为参照的固定 μ、仅前瞻、仅球面三条六系数消融，已按 run ID 冻结在 [Legacy](research/legacy-chord-1b/REPORT.md)。六系数切向基线 aa44a2d7（零初速）、2e37a95d（h0 生成）也从此归档读取。归档保留原协议、配置、指标和曲线，活动 leaderboard 按现行研究分组。
