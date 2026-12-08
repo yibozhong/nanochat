@@ -87,7 +87,8 @@ class ConnectionConfig:
     depth_slope_values: bool = False
 
     def __post_init__(self):
-        if self.lexical_signature_values and (not self.vanilla_value_embeddings or self.width % 8):
+        if self.lexical_signature_values and (not self.vanilla_value_embeddings or self.width % 8
+                                              or self.residual_mode != 'vanilla'):
             raise ValueError('Lexical signatures require vanilla value embeddings and width divisible by eight')
         if self.depth_slope_values and not self.depth_regression:
             raise ValueError('Depth-slope values require the streaming regression state')
@@ -666,6 +667,9 @@ class ConnectionModel(nn.Module):
                 block.future_predictor = nn.Sequential(
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
+        if config.lexical_signature_values:
+            from nanochat.lexical_signature import phrase_values
+            self.phrase_values = phrase_values
         self.prediction_sum = future_prediction_sum
         if config.depth_regression:
             from nanochat.depth_regression import DepthRead, DepthSite
@@ -718,9 +722,8 @@ class ConnectionModel(nn.Module):
             self.depth_slope.to(dtype=dtype)
             if compile_blocks:
                 self.compiled_depth_readout = torch.compile(self.depth_readout.forward, dynamic=False, fullgraph=True)
-        if self.config.lexical_signature_values:
-            from nanochat.lexical_signature import phrase_values
-            self.phrase_values = torch.compile(phrase_values, dynamic=False, fullgraph=True) if compile_blocks else phrase_values
+        if self.config.lexical_signature_values and compile_blocks:
+            self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
