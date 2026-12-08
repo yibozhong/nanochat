@@ -1,5 +1,16 @@
 """Identity and exact comparison fields for packed pretraining studies."""
+import json
 import re
+
+
+def validate_attention_baseline(protocol, reference):
+    """Compare a live protocol to its saved JSON baseline, allowing the tested attention backend."""
+    actual = json.loads(json.dumps(protocol, allow_nan=False))
+    expected = dict(reference, attention=actual['attention'])
+    if actual != expected:
+        fields = sorted((actual.keys() ^ expected.keys()) |
+                        {k for k in actual.keys() & expected.keys() if actual[k] != expected[k]})
+        raise ValueError(f"Attention baseline protocol differs in {', '.join(fields)}")
 
 
 def validate_identity(group, name, baseline):

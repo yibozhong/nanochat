@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from nanochat.experiment_logging import STEPS, BATCH_TOKENS, PROJECT
+from nanochat.research_protocol import validate_attention_baseline
 from research.connections.native.chord import submit as launcher
 from research.connections.native.chord import run_queue
 from scripts import research_sync as sync
@@ -27,6 +28,19 @@ def record(rid, baseline, points, *, complete=False, seed=42, wb='finished', job
 
 
 class ReportsTest(unittest.TestCase):
+    def test_attention_baseline_matches_serialized_optimizer_groups(self):
+        baseline = json.loads((launcher.REPO/'research/channel-normalized-attention/vanilla-1b.json').read_text())['protocol']
+        live = dict(baseline, attention='channel_normalized')
+        groups = {name: dict(group) for name, group in baseline['backbone_optimizer_groups'].items()}
+        live['backbone_optimizer_groups'] = groups
+        for group in groups.values():
+            if 'betas' in group:
+                group['betas'] = tuple(group['betas'])
+        validate_attention_baseline(live, baseline)
+        groups['input']['betas'] = (0.9, 0.995)
+        with self.assertRaisesRegex(ValueError, 'backbone_optimizer_groups'):
+            validate_attention_baseline(live, baseline)
+
     def test_frozen_chord_records_take_precedence_over_missing_wandb_data(self):
         root = launcher.REPO/'research'
         # The same records must survive deletion from W&B and override live or scheduler entries beforehand.

@@ -559,9 +559,8 @@ def main():
     if a.formal_training and source.get('baseline_curve'):
         reference = json.loads(Path(source['baseline_curve']).read_text())
         assert (reference['project'], reference['run_id']) == (source['baseline_project'], source['baseline_run'])
-        # The operator under comparison changes the attention implementation.
-        expected = dict(reference['protocol'], attention=config['actual_attention_backend'])
-        assert expected == config['comparison_protocol'], (expected, config['comparison_protocol'])
+        from nanochat.research_protocol import validate_attention_baseline
+        validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     if c.match_velocity_table_with_ffn and 'parameter_match' in source:
         match = source['parameter_match']
