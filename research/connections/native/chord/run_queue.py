@@ -209,15 +209,10 @@ def preflight(s, directory):
             control_params = read(control/'config.json')['parameters']
             if vanilla_trial:
                 shape = config['model']
-                extra = (shape['width']+3 if vanilla_trial == 'suffix_expert_evidence' else
-                         shape['vocab_size']*3*shape['width']//4)
+                extra = shape['vocab_size']*3*shape['width']//4
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
-                # The suffix prior changes initial probabilities. The GPU test compares the base logits separately.
-                if vanilla_trial == 'suffix_expert_evidence':
-                    assert math.isfinite(summary['initial_dev_ce'])
-                else:
-                    assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
+                assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params,
                               initial_clean_dev_ce=[baseline['initial_dev_ce'], summary['initial_dev_ce']])
             elif future_prediction:

@@ -82,13 +82,12 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
-    suffix_expert_evidence: bool = False
     lexical_affine_values: bool = False
 
     def __post_init__(self):
-        if self.lexical_affine_values and (self.suffix_expert_evidence or self.width % (4*self.heads)):
+        if self.lexical_affine_values and self.width % (4*self.heads):
             raise ValueError("Lexical affine values need independent quarter-head channel groups")
-        if (self.suffix_expert_evidence or self.lexical_affine_values) and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.lexical_affine_values and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -372,6 +371,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('suffix_expert_evidence', False):
+            raise ValueError('Use the archived suffix expert revision for this checkpoint')
         if config.pop('residual_cancellation', False):
             raise ValueError('Use the archived residual cancellation revision for this checkpoint')
         if config.pop('lexical_residual_rotation', False):
@@ -651,9 +652,6 @@ class ConnectionModel(nn.Module):
             # Zero is the identity affine frame. This constructor consumes no backbone RNG.
             weight = self.wte.weight.new_zeros((config.vocab_size, 3 * config.width // 4))
             self.lexical_frames = nn.Embedding.from_pretrained(weight, freeze=False)
-        if config.suffix_expert_evidence:
-            from nanochat.suffix_evidence import SuffixEvidenceHead
-            self.suffix_head = SuffixEvidenceHead(config.width, config.vocab_size)
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -681,8 +679,6 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
-        if self.config.suffix_expert_evidence and compile_blocks:
-            self.suffix_head.match = torch.compile(self.suffix_head.match, dynamic=False, fullgraph=True)
         if self.config.lexical_affine_values:
             self.lexical_frames.to(dtype=dtype)
         self.value_embeds.to(dtype=dtype)
@@ -766,15 +762,6 @@ class ConnectionModel(nn.Module):
     def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction="mean", *, input_embeddings=None):
         h = (self.hidden(idx, kv_cache) if input_embeddings is None else
              self.hidden_from_embeddings(input_embeddings, idx, kv_cache))
-        if self.config.suffix_expert_evidence:
-            idx = idx.long()
-            if targets is not None and not dense and kv_cache is None:
-                return self.suffix_head.loss(idx, h, self.lm_head.weight.to(h.dtype), targets, loss_reduction)
-            log_probs = self.suffix_head.log_probs(idx, h, self.readout(h), kv_cache)
-            if targets is None:
-                return log_probs
-            loss = F.nll_loss(log_probs.flatten(0, 1), targets.flatten(), reduction=loss_reduction)
-            return loss.view_as(targets) if loss_reduction == 'none' else loss
         return self.readout(h, targets, dense, loss_reduction)
 
     def readout(self, h, targets=None, dense=False, loss_reduction="mean", *, class_ids=None):
@@ -848,8 +835,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
-    if c.suffix_expert_evidence:
-        routing.extend(model.suffix_head.parameters())
     if model.stream_head is not None:
         routing.extend(model.stream_head.parameters())
     if c.variant in ('attnres','attnres_scale') or c.chord_attnres:

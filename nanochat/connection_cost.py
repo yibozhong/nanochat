@@ -208,17 +208,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
                                             lexical_affine_values=arithmetic), additional_parameters=c.vocab_size*3*d//4,
                     accounting='FMA=2. Includes per-plane affine transforms; backward approximated as 2x forward. '
                                'Excludes table gathers/scatters, the shared tanh, optimizer, and copies.')
-    if getattr(c, 'suffix_expert_evidence', False):
-        gate = 2*batch*t*d
-        observed = 2*batch*(t-1)*d
-        return dict(estimated_forward_flops=forward+gate+observed,
-            estimated_training_flops=3*(forward+gate)+observed,
-            components_forward=dict(backbone_projections=projections, vocab_head=head, attention=attention,
-                                    suffix_prior=gate, observed_token_logits=observed),
-            additional_parameters=d+3,
-            accounting='FMA=2. Includes the context gate projection and the detached observed-token logits. '
-                       'Integer sorting, indexing, softmax/mixture arithmetic and optimizer are excluded. '
-                       'Measure complete step time and allocated memory on the same GPU.')
     if c.variant=='skip_scale':
         # Relative to vanilla's already-present residual adds: one multiply
         # forward; dx multiply plus dscale multiply/reduction in backward.
