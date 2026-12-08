@@ -217,6 +217,10 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         per_write = 8*d + 5*groups
         extra = batch*t*((sites+1)*per_read + sites*per_write)
         parameters = c.vocab_size*d + sites*(2*d+groups) + d+groups
+        if getattr(c, 'depth_slope_values', False):
+            active = (depth+1)//2
+            parameters += active*d
+            extra += batch*t*active*d*4  # slope division, activation, gain and value addition
         return dict(estimated_forward_flops=forward+extra, estimated_training_flops=3*(forward+extra),
                     components_forward=dict(backbone_projections=projections, vocab_head=head, attention=attention,
                                             depth_regression=extra), additional_parameters=parameters,

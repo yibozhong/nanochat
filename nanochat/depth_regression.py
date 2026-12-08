@@ -25,7 +25,7 @@ class DepthRead(nn.Module):
         self.group_width = width//groups
         self.register_buffer('inv_count', torch.tensor(1./count), persistent=False)
 
-    def forward(self, state, controls):
+    def forward(self, state, controls, *, return_slope=False):
         weight = controls[:, :self.group_width]
         bias = controls[:, self.group_width:self.group_width+1]
         total, moment, k_sum, k2_sum = state
@@ -34,7 +34,11 @@ class DepthRead(nn.Module):
         offset = torch.tanh(score(total, weight) + bias)
         base = total.float().unflatten(-1, weight.shape)
         centered = moment.float().view_as(base) - mean*base
-        return (base + offset * centered / (variance + .25)).flatten(-2).to(total.dtype)
+        read = (base + offset * centered / (variance + .25)).flatten(-2).to(total.dtype)
+        if return_slope:
+            slope = (centered / (variance + .25)).flatten(-2)
+            return read, slope
+        return read
 
 
 class DepthSite(nn.Module):

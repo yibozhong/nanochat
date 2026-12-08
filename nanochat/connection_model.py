@@ -83,9 +83,12 @@ class ConnectionConfig:
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
+    depth_slope_values: bool = False
     ngram_activation_response: bool = False
 
     def __post_init__(self):
+        if self.depth_slope_values and not self.depth_regression:
+            raise ValueError('Depth-slope values require the streaming regression state')
         if self.depth_regression and self.width % (2*self.heads):
             raise ValueError('Depth regression requires even per-head width and the plain value path')
         if self.ngram_activation_response and (self.depth_regression or self.width % 4):
@@ -534,7 +537,7 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, ngram=None, depth_controls=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, ngram=None, depth_controls=None, depth_value_gain=None):
         if ngram is not None:
             from nanochat.ngram_response import centered_response
             x = x + self.attention_branch(x, cos, sin, kv_cache)
@@ -543,8 +546,15 @@ class ConnectionBlock(Block):
             return x + self.mlp.c_proj(centered_response(a, shift))
         if depth_controls is not None:
             attention_control, mlp_control = depth_controls
-            query = self.regression_attention.read(x, attention_control)
-            update = self.attention_branch(query, cos, sin, kv_cache)
+            if depth_value_gain is None:
+                query = self.regression_attention.read(x, attention_control)
+                update = self.attention_branch(query, cos, sin, kv_cache)
+            else:
+                query, slope = self.regression_attention.read(x, attention_control, return_slope=True)
+                value_offset = (slope.tanh()*depth_value_gain).to(query.dtype)
+                features = self.attn.output_features(norm(query), None, (cos,sin), (-1,0), kv_cache,
+                                                     value_offset=value_offset)
+                update = self.attn.c_proj(features)
             x = self.regression_attention.write(x, update, attention_control)
             query = self.regression_mlp.read(x, mlp_control)
             return self.regression_mlp.write(x, self.mlp_branch(query), mlp_control)
@@ -690,6 +700,8 @@ class ConnectionModel(nn.Module):
             # to avoid a finite-gradient check and optimizer launch per small tensor.
             self.depth_control_sizes = [2*group_width+1]*sites + [group_width+1]
             self.depth_controls = nn.Parameter(torch.zeros(groups, sum(self.depth_control_sizes)))
+            if config.depth_slope_values:
+                self.depth_value_gains = nn.Parameter(torch.full(((config.depth+1)//2, config.width), .5))
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -770,6 +782,8 @@ class ConnectionModel(nn.Module):
                 ve_args['ngram'] = ngram
             if self.config.depth_regression:
                 ve_args['depth_controls'] = controls[2*i:2*i+2]
+                if self.config.depth_slope_values and has_ve(i, self.config.depth):
+                    ve_args['depth_value_gain'] = self.depth_value_gains[i//2]
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
@@ -892,6 +906,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.depth_regression:
         routing.append(model.depth_controls)
+        if c.depth_slope_values:
+            routing.append(model.depth_value_gains)
     if model.stream_head is not None:
         routing.extend(model.stream_head.parameters())
     if c.variant in ('attnres','attnres_scale') or c.chord_attnres:

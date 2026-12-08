@@ -202,6 +202,7 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--ngram-activation-response', action='store_true', default=None)
+    p.add_argument('--depth-slope-values', action='store_true', default=None)
     p.add_argument('--depth-regression', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
     p.add_argument('--run-id', default=None)
@@ -295,10 +296,13 @@ def main():
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
     if a.ngram_activation_response is None:
         a.ngram_activation_response = bool(a.resume and state['config'].get('ngram_activation_response'))
+    if a.depth_slope_values is None:
+        a.depth_slope_values = bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
-        a.depth_regression = bool(a.resume and state['config'].get('depth_regression'))
+        a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
     c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
-                       depth_regression=a.depth_regression, ngram_activation_response=a.ngram_activation_response,
+                       depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
+                       ngram_activation_response=a.ngram_activation_response,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
@@ -371,7 +375,9 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.ngram_activation_response != (source.get('model_variant') == 'ngram_activation_response'):
         p.error('N-gram activation response differs from submission manifest')
-    if a.formal_training and c.depth_regression != (source.get('model_variant') == 'depth_regression'):
+    if a.formal_training and c.depth_slope_values != (source.get('model_variant') == 'depth_slope_values'):
+        p.error('Depth-slope value setting differs from submission manifest')
+    if a.formal_training and c.depth_regression != (source.get('model_variant') in ('depth_regression','depth_slope_values')):
         p.error('Depth regression differs from submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')

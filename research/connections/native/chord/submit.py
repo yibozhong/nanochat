@@ -28,6 +28,7 @@ RESIDUAL_STUDY = ('vanilla_baseline', 'native_baseline', 'vanilla_attnres', 'van
 TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sphere_only.args',
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VANILLA_TRIALS = {'vanilla_depth_regression': 'depth_regression',
+                  'vanilla_depth_slope_values': 'depth_slope_values',
                   'vanilla_ngram_activation_response': 'ngram_activation_response'}
 RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
@@ -92,6 +93,8 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError('The paired vanilla experiments use the registered vanilla baseline a2793a7e')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
                       ce_gate=dict(step=7750, min_improvement=0.03), max_paired_step_time_ratio=1.15)
+    if recipe == 'vanilla_depth_slope_values':
+        source['depth_regression_control'] = '51e54c84'
     if future_latent_lambda is not None:
         source.update(future_latent_lambda=future_latent_lambda, future_latent_horizon=future_latent_horizon,
                       future_latent_target='final_block_output')
