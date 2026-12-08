@@ -255,7 +255,8 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
-            'vanilla_depth_regression', 'vanilla_depth_slope_values', 'vanilla_lexical_belief_transition',
+            'vanilla_depth_regression', 'vanilla_depth_slope_values', 'vanilla_lexical_signature_values',
+            'vanilla_lexical_belief_transition',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()
@@ -424,6 +425,7 @@ class ReportsTest(unittest.TestCase):
                     root.mkdir()
                     with self.assertRaises(StopBeforeSubmit):
                         launcher.submit(recipe,root,STEPS,'velocity',recipe,
+                                            'ff02097b' if recipe == launcher.SIGNATURE_RECIPE else
                                             'a2793a7e' if recipe in (launcher.ABLATION_SUITE, *launcher.VANILLA_TRIALS) else 'self')
                     manifest=(root/'bundles/source.json').read_text()
                     s=json.loads(manifest)
@@ -432,6 +434,14 @@ class ReportsTest(unittest.TestCase):
                         self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.03))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
+                    if recipe == launcher.SIGNATURE_RECIPE:
+                        self.assertTrue(s['vanilla_value_embeddings'])
+                        self.assertEqual(s['baseline_run'], 'ff02097b')
+                        self.assertEqual(s['gate_baseline_run'], 'a2793a7e')
+                        for key, rid in [('baseline_curve', 'ff02097b'), ('gate_curve','a2793a7e')]:
+                            reference = json.loads((launcher.REPO/s[key]).read_text())
+                            self.assertEqual(reference['run_id'],rid)
+                            self.assertIn(str(7750*BATCH_TOKENS),reference['ce_by_tokens'])
                     for member in runs:
                         self.assertEqual(member['checkpoint_seconds'], 3600)
                         self.assertEqual((member['schedule_steps'], member['steps'], member['wandb_project']),
