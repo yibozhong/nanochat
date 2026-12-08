@@ -22,4 +22,10 @@ seed 42、从零、packed FineWeb-Edu 2K、8×512、4 头，32,768 tokens/步，
 
 <!-- sync:begin -->
 
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-lexical-signature-s42-1b](configs/683a4773.json) | 准备中 | — | — | — | ff02097b |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
