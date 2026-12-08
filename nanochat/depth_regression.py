@@ -22,16 +22,17 @@ def score(x, weight):
 class DepthRead(nn.Module):
     def __init__(self, width, groups, count):
         super().__init__()
-        self.weight = nn.Parameter(torch.zeros(groups, width//groups))
-        self.bias = nn.Parameter(torch.zeros(groups, 1))
+        self.group_width = width//groups
         self.register_buffer('inv_count', torch.tensor(1./count), persistent=False)
 
-    def forward(self, state):
+    def forward(self, state, controls):
+        weight = controls[:, :self.group_width]
+        bias = controls[:, self.group_width:self.group_width+1]
         total, moment, k_sum, k2_sum = state
         mean = k_sum*self.inv_count
         variance = k2_sum*self.inv_count - mean.square()
-        offset = torch.tanh(score(total, self.weight) + self.bias)
-        base = total.float().unflatten(-1, self.weight.shape)
+        offset = torch.tanh(score(total, weight) + bias)
+        base = total.float().unflatten(-1, weight.shape)
         centered = moment.float().view_as(base) - mean*base
         return (base + offset * centered / (variance + .25)).flatten(-2).to(total.dtype)
 
@@ -40,12 +41,13 @@ class DepthSite(nn.Module):
     def __init__(self, width, groups, index, sites):
         super().__init__()
         self.read = DepthRead(width, groups, count=index+2)
-        self.key_weight = nn.Parameter(torch.zeros(groups, width//groups))
+        self.group_width = width//groups
         self.register_buffer('anchor', torch.tensor(.75*(2*(index+1)/sites - 1)), persistent=False)
 
-    def write(self, state, update):
+    def write(self, state, update, controls):
+        key_weight = controls[:, self.group_width+1:]
         total, moment, k_sum, k2_sum = state
-        key = self.anchor + .25 * torch.tanh(score(update, self.key_weight))
-        u = update.float().unflatten(-1, self.key_weight.shape)
+        key = self.anchor + .25 * torch.tanh(score(update, key_weight))
+        u = update.float().unflatten(-1, key_weight.shape)
         next_moment = (moment.float().view_as(u) + key*u).flatten(-2).to(moment.dtype)
         return total + update, next_moment, k_sum + key, k2_sum + key.square()

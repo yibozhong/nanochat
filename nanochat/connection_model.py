@@ -531,13 +531,14 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
-        if hasattr(self, 'regression_attention'):
-            query = self.regression_attention.read(x)
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None):
+        if depth_controls is not None:
+            attention_control, mlp_control = depth_controls
+            query = self.regression_attention.read(x, attention_control)
             update = self.attention_branch(query, cos, sin, kv_cache)
-            x = self.regression_attention.write(x, update)
-            query = self.regression_mlp.read(x)
-            return self.regression_mlp.write(x, self.mlp_branch(query))
+            x = self.regression_attention.write(x, update, attention_control)
+            query = self.regression_mlp.read(x, mlp_control)
+            return self.regression_mlp.write(x, self.mlp_branch(query), mlp_control)
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
@@ -664,6 +665,11 @@ class ConnectionModel(nn.Module):
                 block.regression_attention = DepthSite(config.width, groups, 2*i, sites)
                 block.regression_mlp = DepthSite(config.width, groups, 2*i+1, sites)
             self.depth_readout = DepthRead(config.width, groups, sites+2)
+            group_width = config.width//groups
+            # All controls share the same elementwise AdamW settings. Pack them once
+            # to avoid a finite-gradient check and optimizer launch per small tensor.
+            self.depth_control_sizes = [2*group_width+1]*sites + [group_width+1]
+            self.depth_controls = nn.Parameter(torch.zeros(groups, sum(self.depth_control_sizes)))
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -693,6 +699,8 @@ class ConnectionModel(nn.Module):
         self.wte.to(dtype=dtype)
         if self.config.depth_regression:
             self.depth_slope.to(dtype=dtype)
+            if compile_blocks:
+                self.compiled_depth_readout = torch.compile(self.depth_readout.forward, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -728,8 +736,11 @@ class ConnectionModel(nn.Module):
             if token_ids is None:
                 raise ValueError('Depth regression requires token IDs for its lexical prior')
             x = lexical_prior(x, self.depth_slope(token_ids), 2*self.config.heads)
+            controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if self.config.depth_regression:
+                ve_args['depth_controls'] = controls[2*i:2*i+2]
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
@@ -752,7 +763,8 @@ class ConnectionModel(nn.Module):
             if return_layers:
                 states.append(x[0] if self.config.depth_regression else x)
         if self.config.depth_regression:
-            x = self.depth_readout(x)
+            readout = getattr(self, 'compiled_depth_readout', self.depth_readout)
+            x = readout(x, controls[-1])
         if self.stream_head is not None:
             x = self.stream_head(x)
         if predictions is not None:
@@ -844,11 +856,10 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         matrices.append(model.velocity_projection.weight)
     for b in model.blocks:
         for name, p in b.named_parameters():
-            (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.',
-                    'regression_attention.', 'regression_mlp.'))
+            (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.depth_regression:
-        routing.extend(model.depth_readout.parameters())
+        routing.append(model.depth_controls)
     if model.stream_head is not None:
         routing.extend(model.stream_head.parameters())
     if c.variant in ('attnres','attnres_scale') or c.chord_attnres:
