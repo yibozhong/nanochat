@@ -20,6 +20,14 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         composition = batch*t*ve_layers*(d//8)*72
         ve_flops += composition
         ve_component['lexical_signature_composition'] = composition
+    expiry_parameters = 0
+    if getattr(c, 'writer_expiry', False):
+        groups = 2*c.heads
+        # Two grouped dot products, RMS, gate arithmetic and two scheduled expirations.
+        cost = batch*t*(2*depth*(12*d+9*groups) + 4*d)
+        ve_flops += cost
+        expiry_parameters = 2*depth*2*(d+groups)
+        ve_component['writer_expiry'] = cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
@@ -268,6 +276,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
-        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters) if ve_layers else {}),
+        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters) if ve_layers else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')

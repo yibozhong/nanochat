@@ -201,6 +201,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--lexical-signature-values', action='store_true', default=None)
     p.add_argument('--lexical-depth-observation', action='store_true', default=None)
     p.add_argument('--depth-slope-values', action='store_true', default=None)
@@ -293,6 +294,8 @@ def main():
         shape[key] = saved if value is None else value
     if a.residual_grad_every < 0:
         p.error('--residual-grad-every must be nonnegative')
+    if a.writer_expiry is None:
+        a.writer_expiry = bool(a.resume and state['config'].get('writer_expiry'))
     if a.lexical_signature_values is None:
         a.lexical_signature_values = bool(a.resume and state['config'].get('lexical_signature_values'))
     if a.vanilla_value_embeddings is None:
@@ -306,7 +309,7 @@ def main():
     c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
-                       lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
+                       writer_expiry=a.writer_expiry, lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
                        attention_kernel=a.attention_kernel,
@@ -376,6 +379,8 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.writer_expiry != (source.get('model_variant') == 'writer_expiry'):
+        p.error('Writer expiry differs from submission manifest')
     if a.formal_training and c.lexical_signature_values != (source.get('model_variant') == 'lexical_signature_values'):
         p.error('Lexical signature setting differs from submission manifest')
     if a.formal_training and c.lexical_depth_observation != (source.get('model_variant') == 'lexical_depth_observation'):
@@ -583,14 +588,14 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
-    if a.formal_training and (c.depth_regression or c.lexical_signature_values):
+    if a.formal_training and (c.depth_regression or c.lexical_signature_values or c.writer_expiry):
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']
         assert gate_step == 7750 and gate_step < a.steps and ce_gate['min_improvement'] == 0.03
         gate_reference = baseline_ce[gate_step * BATCH_TOKENS]
         gate_baseline = source['baseline_run']
-        if c.lexical_signature_values:
+        if c.lexical_signature_values or c.writer_expiry:
             target = json.loads(Path(source['gate_curve']).read_text())
             assert target['project'] == source['baseline_project'] and target['run_id'] == source['gate_baseline_run'] == 'a2793a7e'
             # Compare the identical plain backbone after removing the two VE optimizer anchors.

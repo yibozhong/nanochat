@@ -82,12 +82,16 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     lexical_signature_values: bool = False
+    writer_expiry: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.writer_expiry and (not self.vanilla_value_embeddings or self.lexical_signature_values
+                                   or self.residual_mode != 'vanilla' or self.width % (2*self.heads)):
+            raise ValueError('Writer expiry requires native VE on vanilla with even head width')
         if self.lexical_signature_values and (not self.vanilla_value_embeddings or self.width % 8
                                               or self.residual_mode != 'vanilla'):
             raise ValueError('Lexical signatures require vanilla value embeddings and width divisible by eight')
@@ -544,7 +548,12 @@ class ConnectionBlock(Block):
         return (mlp_update or self.mlp_residual)(h, v, force)
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
-                depth_value_gain=None, depth_observation=None):
+                depth_value_gain=None, depth_observation=None, expiry_controls=None):
+        if expiry_controls is not None:
+            from nanochat.writer_expiry import write
+            update = self.attn(norm(x[0]), ve, (cos,sin), (-1,0), kv_cache)
+            x = write(x, update, expiry_controls[0])
+            return write(x, self.mlp_branch(x[0]), expiry_controls[1])
         if depth_controls is not None:
             attention_control, mlp_control = depth_controls
             if depth_value_gain is None:
@@ -672,6 +681,14 @@ class ConnectionModel(nn.Module):
                 block.future_predictor = nn.Sequential(
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
+        if config.writer_expiry:
+            from nanochat.writer_expiry import permanent_read
+            self.expiry_readout = permanent_read
+            groups = 2*config.heads
+            data = torch.zeros(2*config.depth, groups, 2, config.width//groups + 1)
+            data[:,:,0,-1] = -math.log(3)
+            data[:,:,1,-1] = -math.log(2)
+            self.expiry_controls = nn.Parameter(data)
         if config.lexical_signature_values:
             from nanochat.lexical_signature import phrase_values
             self.phrase_values = phrase_values
@@ -735,6 +752,8 @@ class ConnectionModel(nn.Module):
                 self.stage_observations.to(dtype=dtype)
             if compile_blocks:
                 self.compiled_depth_readout = torch.compile(self.depth_readout.forward, dynamic=False, fullgraph=True)
+        if self.config.writer_expiry and compile_blocks:
+            self.expiry_readout = torch.compile(self.expiry_readout, dynamic=False, fullgraph=True)
         if self.config.lexical_signature_values and compile_blocks:
             self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
@@ -779,6 +798,9 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
+        if self.config.writer_expiry:
+            zero = torch.zeros_like(x)
+            x = (x, zero, zero, zero, zero)
         value_ids = token_ids
         if self.config.lexical_signature_values and kv_cache is not None:
             if kv_cache.phrase_prefix is not None:
@@ -786,6 +808,8 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if self.config.writer_expiry:
+                ve_args['expiry_controls'] = self.expiry_controls[2*i:2*i+2]
             if self.config.depth_regression:
                 ve_args['depth_controls'] = controls[2*i:2*i+2]
                 if self.config.lexical_depth_observation:
@@ -812,10 +836,12 @@ class ConnectionModel(nn.Module):
                 x, prediction = x
                 predictions.append(prediction)
             if i in self.residual_grad_hooks:
-                block_total = x[0] if self.config.depth_regression else x
+                block_total = x[0] if self.config.depth_regression or self.config.writer_expiry else x
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
-                states.append(x[0] if self.config.depth_regression else x)
+                states.append(x[0] if self.config.depth_regression or self.config.writer_expiry else x)
+        if self.config.writer_expiry:
+            x = self.expiry_readout(x)
         if self.config.depth_regression:
             readout = getattr(self, 'compiled_depth_readout', self.depth_readout)
             x = readout(x, controls[-1])
@@ -915,6 +941,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+    if c.writer_expiry:
+        routing.append(model.expiry_controls)
     if c.depth_regression:
         routing.append(model.depth_controls)
         if c.depth_slope_values:

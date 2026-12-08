@@ -255,7 +255,7 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
-            'vanilla_lexical_depth_observation',
+            'vanilla_lexical_depth_observation', 'vanilla_writer_expiry',
             'vanilla_depth_regression', 'vanilla_depth_slope_values', 'vanilla_lexical_signature_values',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
@@ -425,7 +425,7 @@ class ReportsTest(unittest.TestCase):
                     root.mkdir()
                     with self.assertRaises(StopBeforeSubmit):
                         launcher.submit(recipe,root,STEPS,'velocity',recipe,
-                                            'ff02097b' if recipe == launcher.SIGNATURE_RECIPE else
+                                            'ff02097b' if recipe in launcher.VE_TRIALS else
                                             'a2793a7e' if recipe in (launcher.ABLATION_SUITE, *launcher.VANILLA_TRIALS) else 'self')
                     manifest=(root/'bundles/source.json').read_text()
                     s=json.loads(manifest)
@@ -434,7 +434,7 @@ class ReportsTest(unittest.TestCase):
                         self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.03))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
-                    if recipe == launcher.SIGNATURE_RECIPE:
+                    if recipe in launcher.VE_TRIALS:
                         self.assertTrue(s['vanilla_value_embeddings'])
                         self.assertEqual(s['baseline_run'], 'ff02097b')
                         self.assertEqual(s['gate_baseline_run'], 'a2793a7e')

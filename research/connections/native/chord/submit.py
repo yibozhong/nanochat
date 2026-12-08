@@ -27,8 +27,8 @@ CHORD_ARGS = {
 RESIDUAL_STUDY = ('vanilla_baseline', 'native_baseline', 'vanilla_attnres', 'vanilla_mhc', *CHORD_ARGS)
 TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sphere_only.args',
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
-SIGNATURE_RECIPE = 'vanilla_lexical_signature_values'
-VANILLA_TRIALS = {SIGNATURE_RECIPE: 'lexical_signature_values',
+VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
+VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_lexical_depth_observation': 'lexical_depth_observation',
                   'vanilla_depth_regression': 'depth_regression',
                   'vanilla_depth_slope_values': 'depth_slope_values'}
@@ -91,15 +91,17 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if baseline == 'a2793a7e':
             source['baseline_curve'] = 'research/channel-normalized-attention/vanilla-1b.json'
     if recipe in VANILLA_TRIALS:
-        paired_baseline = 'ff02097b' if recipe == SIGNATURE_RECIPE else 'a2793a7e'
+        paired_baseline = 'ff02097b' if recipe in VE_TRIALS else 'a2793a7e'
         if baseline != paired_baseline:
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
                       ce_gate=dict(step=7750, min_improvement=0.03), max_paired_step_time_ratio=1.15)
-    if recipe == SIGNATURE_RECIPE:
+    if recipe in VE_TRIALS:
         vanilla_value_embeddings = True
         source.update(baseline_curve='research/lexical-signature-values/vanilla-ve-1b.json',
                       gate_baseline_run='a2793a7e', gate_curve='research/channel-normalized-attention/vanilla-1b.json')
+    if recipe == 'vanilla_writer_expiry':
+        source.update(expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
     if recipe == 'vanilla_lexical_depth_observation':
         source.update(depth_slope_control='5227dfb4', lexical_capacity_control='ff02097b',
                       observation_offset=1., observation_weight=1., observation_blocks_per_stage=2)
@@ -118,7 +120,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(model_shape=dict(depth=depth_study_layers, width=width, heads=2),
                       microbatch=8, residual_grad_every=250)
     if vanilla_value_embeddings:
-        if recipe not in ('vanilla_baseline', SIGNATURE_RECIPE, *CHORD_ARGS):
+        if recipe not in ('vanilla_baseline', *VE_TRIALS, *CHORD_ARGS):
             raise ValueError('Select the vanilla baseline, static Chord or token-dependent Chord for VE')
         source['vanilla_value_embeddings'] = True
     native = recipe in ('native_baseline', 'mhc')
@@ -172,7 +174,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
 def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
-    if recipe == SIGNATURE_RECIPE:
+    if recipe in VE_TRIALS:
         vanilla_value_embeddings = True
     if recipe in VANILLA_TRIALS and procedural:
         raise ValueError('These experiments use the packed FineWeb recipe')
@@ -199,7 +201,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         raise ValueError('Select the single model recipe for the procedural comparison')
     if depth_study_layers and (recipe not in ('vanilla_baseline', *CHORD_ARGS) or procedural):
         raise ValueError('Depth study requires one vanilla-backbone FineWeb run')
-    if vanilla_value_embeddings and (recipe not in ('vanilla_baseline', SIGNATURE_RECIPE, *CHORD_ARGS) or procedural):
+    if vanilla_value_embeddings and (recipe not in ('vanilla_baseline', *VE_TRIALS, *CHORD_ARGS) or procedural):
         raise ValueError('Vanilla VE requires an individual vanilla-backbone NTP recipe')
     key = root.name
     ad_key = 'NativeMhcKey' if recipe == 'mhc' else 'VanillaChordKey'
