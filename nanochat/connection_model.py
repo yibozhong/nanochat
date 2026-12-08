@@ -83,11 +83,14 @@ class ConnectionConfig:
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
     lexical_affine_values: bool = False
+    depth_regression: bool = False
 
     def __post_init__(self):
         if self.lexical_affine_values and self.width % (4*self.heads):
             raise ValueError("Lexical affine values need independent quarter-head channel groups")
-        if self.lexical_affine_values and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.depth_regression and (self.lexical_affine_values or self.width % (2*self.heads)):
+            raise ValueError('Depth regression requires even per-head width and the plain value path')
+        if (self.lexical_affine_values or self.depth_regression) and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -530,6 +533,12 @@ class ConnectionBlock(Block):
         return (mlp_update or self.mlp_residual)(h, v, force)
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, value_frame=None):
+        if hasattr(self, 'regression_attention'):
+            query = self.regression_attention.read(x)
+            update = self.attention_branch(query, cos, sin, kv_cache)
+            x = self.regression_attention.write(x, update)
+            query = self.regression_mlp.read(x)
+            return self.regression_mlp.write(x, self.mlp_branch(query))
         if value_frame is not None:
             features = self.attn.output_features(norm(x), None, (cos, sin), (-1, 0), kv_cache,
                                                  value_frame=value_frame)
@@ -648,6 +657,19 @@ class ConnectionModel(nn.Module):
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
         self.prediction_sum = future_prediction_sum
+        if config.depth_regression:
+            from nanochat.depth_regression import DepthRead, DepthSite
+            groups = 2*config.heads
+            sites = 2*config.depth
+            # Allocate after all shared parameters, on a separate random stream.
+            generator = torch.Generator(device=self.wte.weight.device)
+            generator.manual_seed((torch.initial_seed()+1) % (1 << 64))
+            weight = torch.empty_like(self.wte.weight).normal_(std=.4, generator=generator)
+            self.depth_slope = nn.Embedding.from_pretrained(weight, freeze=False)
+            for i, block in enumerate(self.blocks):
+                block.regression_attention = DepthSite(config.width, groups, 2*i, sites)
+                block.regression_mlp = DepthSite(config.width, groups, 2*i+1, sites)
+            self.depth_readout = DepthRead(config.width, groups, sites+2)
         if config.lexical_affine_values:
             # Zero is the identity affine frame. This constructor consumes no backbone RNG.
             weight = self.wte.weight.new_zeros((config.vocab_size, 3 * config.width // 4))
@@ -679,6 +701,8 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
+        if self.config.depth_regression:
+            self.depth_slope.to(dtype=dtype)
         if self.config.lexical_affine_values:
             self.lexical_frames.to(dtype=dtype)
         self.value_embeds.to(dtype=dtype)
@@ -711,6 +735,11 @@ class ConnectionModel(nn.Module):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
+        if self.config.depth_regression:
+            from nanochat.depth_regression import lexical_prior
+            if token_ids is None:
+                raise ValueError('Depth regression requires token IDs for its lexical prior')
+            x = lexical_prior(x, self.depth_slope(token_ids), 2*self.config.heads)
         frame = None
         if self.config.lexical_affine_values:
             if token_ids is None:
@@ -738,9 +767,12 @@ class ConnectionModel(nn.Module):
                 x, prediction = x
                 predictions.append(prediction)
             if i in self.residual_grad_hooks:
-                x.register_hook(self.residual_grad_hooks[i])
+                block_total = x[0] if self.config.depth_regression else x
+                block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
-                states.append(x)
+                states.append(x[0] if self.config.depth_regression else x)
+        if self.config.depth_regression:
+            x = self.depth_readout(x)
         if self.stream_head is not None:
             x = self.stream_head(x)
         if predictions is not None:
@@ -817,6 +849,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if c.vanilla_value_embeddings:
         groups.append(dict(groups[1], params=list(model.value_embeds.parameters()),
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
+    if c.depth_regression:
+        groups[1]['params'].append(model.depth_slope.weight)
     if c.lexical_affine_values:
         groups.append(dict(groups[1], params=[model.lexical_frames.weight], lr=.5*groups[1]['lr'],
                            weight_decay=.01, name='lexical_affine_value_frames'))
@@ -833,8 +867,11 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         matrices.append(model.velocity_projection.weight)
     for b in model.blocks:
         for name, p in b.named_parameters():
-            (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
+            (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.',
+                    'regression_attention.', 'regression_mlp.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+    if c.depth_regression:
+        routing.extend(model.depth_readout.parameters())
     if model.stream_head is not None:
         routing.extend(model.stream_head.parameters())
     if c.variant in ('attnres','attnres_scale') or c.chord_attnres:

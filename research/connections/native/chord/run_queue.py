@@ -209,7 +209,11 @@ def preflight(s, directory):
             control_params = read(control/'config.json')['parameters']
             if vanilla_trial:
                 shape = config['model']
-                extra = shape['vocab_size']*3*shape['width']//4
+                d, v = shape['width'], shape['vocab_size']
+                extra = v*3*d//4
+                if vanilla_trial == 'depth_regression':
+                    groups, sites = 2*shape['heads'], 2*shape['depth']
+                    extra = v*d + sites*(2*d+groups) + d + groups
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6

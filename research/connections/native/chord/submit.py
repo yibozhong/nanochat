@@ -27,7 +27,8 @@ CHORD_ARGS = {
 RESIDUAL_STUDY = ('vanilla_baseline', 'native_baseline', 'vanilla_attnres', 'vanilla_mhc', *CHORD_ARGS)
 TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sphere_only.args',
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
-VANILLA_TRIALS = {'vanilla_lexical_affine_values': 'lexical_affine_values'}
+VANILLA_TRIALS = {'vanilla_lexical_affine_values': 'lexical_affine_values',
+                  'vanilla_depth_regression': 'depth_regression'}
 RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'

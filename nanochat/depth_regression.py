@@ -1,0 +1,51 @@
+"""Streaming affine ridge regression over each token's residual writes."""
+import math
+
+import torch
+from torch import nn
+
+
+def lexical_prior(embedding, slope, groups):
+    # Two virtual observations at -1 and +1 with values (embedding ± slope)/2.
+    shape = (*embedding.shape[:-1], groups, 1)
+    k_sum = torch.zeros(shape, device=embedding.device, dtype=torch.float32)
+    return embedding, slope, k_sum, torch.full_like(k_sum, 2.)
+
+
+def score(x, weight):
+    """Bound the derivative near a zero-initialized residual update."""
+    grouped = x.float().unflatten(-1, weight.shape)
+    scale = torch.rsqrt(grouped.square().mean(-1, keepdim=True) + .25)
+    return (grouped * weight).sum(-1, keepdim=True) * (scale / math.sqrt(weight.size(1)))
+
+
+class DepthRead(nn.Module):
+    def __init__(self, width, groups, count):
+        super().__init__()
+        self.weight = nn.Parameter(torch.zeros(groups, width//groups))
+        self.bias = nn.Parameter(torch.zeros(groups, 1))
+        self.register_buffer('inv_count', torch.tensor(1./count), persistent=False)
+
+    def forward(self, state):
+        total, moment, k_sum, k2_sum = state
+        mean = k_sum*self.inv_count
+        variance = k2_sum*self.inv_count - mean.square()
+        offset = torch.tanh(score(total, self.weight) + self.bias)
+        base = total.float().unflatten(-1, self.weight.shape)
+        centered = moment.float().view_as(base) - mean*base
+        return (base + offset * centered / (variance + .25)).flatten(-2).to(total.dtype)
+
+
+class DepthSite(nn.Module):
+    def __init__(self, width, groups, index, sites):
+        super().__init__()
+        self.read = DepthRead(width, groups, count=index+2)
+        self.key_weight = nn.Parameter(torch.zeros(groups, width//groups))
+        self.register_buffer('anchor', torch.tensor(.75*(2*(index+1)/sites - 1)), persistent=False)
+
+    def write(self, state, update):
+        total, moment, k_sum, k2_sum = state
+        key = self.anchor + .25 * torch.tanh(score(update, self.key_weight))
+        u = update.float().unflatten(-1, self.key_weight.shape)
+        next_moment = (moment.float().view_as(u) + key*u).flatten(-2).to(moment.dtype)
+        return total + update, next_moment, k_sum + key, k2_sum + key.square()

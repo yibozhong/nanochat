@@ -200,6 +200,18 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             estimated_evaluation_flops=c.feedback_eval_passes*backbone+head+(c.feedback_eval_passes-1)*fusion,
             additional_parameters=d*d, expected_training_passes=p,
             accounting='FMA=2; only final backbone pass and head have backward. Final fusion has weight gradient only (detached input); earlier fusion passes have no backward. Default averages 15% P1 / 85% P2. Excludes elementwise work, optimizer and checkpoint recomputation.')
+    if getattr(c, 'depth_regression', False):
+        sites, groups = 2*depth, 2*c.heads
+        # Group projections/norms, moment updates, and final affine prediction.
+        per_read = 11*d + 12*groups
+        per_write = 8*d + 5*groups
+        extra = batch*t*((sites+1)*per_read + sites*per_write)
+        parameters = c.vocab_size*d + sites*(2*d+groups) + d+groups
+        return dict(estimated_forward_flops=forward+extra, estimated_training_flops=3*(forward+extra),
+                    components_forward=dict(backbone_projections=projections, vocab_head=head, attention=attention,
+                                            depth_regression=extra), additional_parameters=parameters,
+                    accounting='FMA=2. Includes estimated grouped routing and moment arithmetic, backward '
+                               'approximated as 2x forward; excludes table gathers, optimizer and copies.')
     if getattr(c, 'lexical_affine_values', False):
         planes = batch*t * (d//4) * ((depth+1)//2)
         arithmetic = 8 * planes  # four operations each to pack and unpack a 2D point
