@@ -292,7 +292,7 @@ class ConnectionConfig:
                 raise ValueError('NVIDIA AttnRes supports at most16 completed history entries')
         if self.compact_routing and self.variant != 'mhc_channel_no_sinkhorn':
             raise ValueError('Compact routing applies only to the8-coefficient channel connector')
-        if self.attention_kernel not in ('original','fla_triton','channel_normalized'):
+        if self.attention_kernel not in ('original','fla_triton','channel_normalized','query_channel'):
             raise ValueError('Unknown attention kernel')
         if self.attention_kernel == 'fla_triton' and (self.architecture != 'vanilla' or self.variant != 'baseline'):
             raise ValueError('Initial FLA port supports vanilla baseline backbone only')
@@ -627,10 +627,10 @@ class ConnectionModel(nn.Module):
                     Linear(bottleneck, config.width, bias=False))
         self.prediction_sum = future_prediction_sum
         self.compiled_steps = None
-        if config.attention_kernel == 'channel_normalized':
+        if config.attention_kernel in ('channel_normalized', 'query_channel'):
             # Initialize after the backbone so seed-matched vanilla weights are identical.
             for block in self.blocks:
-                block.attn.enable_channel_gate()
+                block.attn.enable_channel_gate(query_dependent=config.attention_kernel == 'query_channel')
         if config.attention_kernel == 'fla_triton':
             from nanochat.fla_attention import FlaAttention
             for block in self.blocks:
@@ -795,7 +795,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
-                or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+                or name in ('attn_skip_scale', 'mlp_skip_scale', 'attn.query_gate_bias') else matrices).append(p)
     if model.stream_head is not None:
         routing.extend(model.stream_head.parameters())
     if c.variant in ('attnres','attnres_scale') or c.chord_attnres:

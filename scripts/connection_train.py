@@ -92,7 +92,7 @@ def main():
     p.add_argument('--residual-grad-every', type=int, default=0,
                    help='Sample block-output NTP gradients on the first microbatch at this interval')
     p.add_argument('--sequence-length', type=int, default=2048)
-    p.add_argument('--attention-kernel', choices=('original','fla_triton','channel_normalized'), default=None)
+    p.add_argument('--attention-kernel', choices=('original','fla_triton','channel_normalized','query_channel'), default=None)
     p.add_argument('--architecture', choices=('vanilla', 'native'), default='vanilla')
     p.add_argument('--vanilla-value-embeddings', action='store_true', default=None)
     p.add_argument('--future-latent-lambda', type=float, default=None,
@@ -247,7 +247,7 @@ def main():
             a.chord_state_dtype = state['config'].get('chord_state_dtype', 'float32')
     if a.attention_kernel is None:
         a.attention_kernel = state['config'].get('attention_kernel', 'original') if a.resume else 'original'
-    if a.attention_kernel == 'channel_normalized' and warm_steps:
+    if a.attention_kernel in ('channel_normalized', 'query_channel') and warm_steps:
         p.error('Channel-normalized attention uses the packed NTP mask')
     previous_prediction = state['protocol'].get('future_latent', {}) if a.resume else {}
     if previous_prediction and previous_prediction.get('target') != 'final_block_output':
@@ -360,8 +360,10 @@ def main():
             (predict_future and (source.get('future_latent_target') != 'final_block_output' or
                                  source.get('future_latent_horizon') != a.future_latent_horizon))):
         p.error('Future latent objective differs from the submission manifest')
-    if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
+    if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel in ('channel_normalized', 'query_channel'))):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and bool(source.get('query_channel_attention')) != (a.attention_kernel == 'query_channel'):
+        p.error('Query channel selection differs from the submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
     if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:
@@ -487,7 +489,7 @@ def main():
             method='exit85 plus scheduler transfer; local save alone is not durable'),
         gpu=torch.cuda.get_device_name(),torch=torch.__version__,cuda=torch.version.cuda,
         gpu_capability=list(torch.cuda.get_device_capability()),
-        actual_attention_backend='channel_normalized_triton' if a.attention_kernel=='channel_normalized' else actual_attention_backend,
+        actual_attention_backend=(a.attention_kernel+'_triton' if a.attention_kernel in ('channel_normalized','query_channel') else actual_attention_backend),
         explicit_portability_gate=os.environ.get('NANOCHAT_MHC_TEST_PORTABILITY')=='1',
         parameters=sum(p.numel() for p in model.parameters()),
         residual_mixing=(c.residual_mode if c.residual_mode != 'vanilla' else
@@ -667,9 +669,10 @@ def main():
         nonlocal procedural_val_ce
         metrics={'dev/ce':dev, **token_counts()}
         if step*BATCH_TOKENS in baseline_ce:
-            vanilla_ce = baseline_ce[step*BATCH_TOKENS]
-            metrics.update({'dev/vanilla_ce':vanilla_ce, 'dev/ce_minus_vanilla':dev-vanilla_ce})
-            print(f'PAIRED_DEV step={step} ce={dev:.8f} vanilla={vanilla_ce:.8f} delta={dev-vanilla_ce:+.8f}', flush=True)
+            control_ce = baseline_ce[step*BATCH_TOKENS]
+            control = 'key_only' if source.get('query_channel_attention') else 'vanilla'
+            metrics.update({f'dev/{control}_ce':control_ce, f'dev/ce_minus_{control}':dev-control_ce})
+            print(f'PAIRED_DEV step={step} ce={dev:.8f} {control}={control_ce:.8f} delta={dev-control_ce:+.8f}', flush=True)
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:

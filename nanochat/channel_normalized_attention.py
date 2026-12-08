@@ -1,8 +1,8 @@
 """Channel-normalized causal attention on B,T,H,D tensors.
 
 For each row, P = exp(score - row_max), Z = P @ G, Y = (P @ (G*V)) / Z.
-The ordinary softmax row sum cancels. Only Y, the row pivot and 1/Z are
-saved besides the inputs; each backward program owns its output tile.
+A query gate mixes the vanilla and key-gated unnormalized moments before
+division. Backward saves one extra per-query slope for its channel-wise VJP.
 """
 
 import torch
@@ -38,9 +38,11 @@ def _forward_kernel(
     K,
     V,
     G,
+    U,
     Y,
     MAX,
     INV,
+    SLOPE,
     NQ: tl.constexpr,
     NK: tl.constexpr,
     HQ: tl.constexpr,
@@ -50,6 +52,8 @@ def _forward_kernel(
     SK: tl.constexpr,
     SV: tl.constexpr,
     SG: tl.constexpr,
+    SU: tl.constexpr,
+    QUERY_GATE: tl.constexpr,
     WINDOW: tl.constexpr,
     SCALE: tl.constexpr,
     SAVE: tl.constexpr,
@@ -66,6 +70,9 @@ def _forward_kernel(
     pivot = tl.full((M,), -float('inf'), tl.float32)
     num = tl.full((M, BD), 0, tl.float32)
     den = tl.full((M, BD), 0, tl.float32)
+    if QUERY_GATE:
+        base = tl.full((M, BD), 0, tl.float32)
+        mass = tl.full((M,), 0, tl.float32)
     lo = 0
     if WINDOW >= 0:
         lo = tl.maximum(0, (block * M + NK - NQ - WINDOW) // N * N)
@@ -83,9 +90,23 @@ def _forward_kernel(
         gv = (g.to(tl.float32) * v.to(tl.float32)).to(q.dtype)
         num = tl.dot(p, gv, num * alpha[:, None])
         den = tl.dot(p, g.to(q.dtype), den * alpha[:, None])
+        if QUERY_GATE:
+            base = tl.dot(p, v, base * alpha[:, None])
+            mass = mass * alpha + tl.sum(p.to(tl.float32), 1)
         pivot = new_pivot
     dst = (b * NQ * HQ + h) * D
-    _store(Y + dst, i, c, num / den, NQ, HQ, D)
+    if QUERY_GATE:
+        select = _load(U + b * SU + h * D, i, c, NQ, HQ, D).to(tl.float32)
+        # P is unnormalized. Both moments mix with the same per-query coefficient.
+        z = (1.0 - select) * mass[:, None] + select * den
+        y = ((1.0 - select) * base + select * num) / z
+        if SAVE:
+            slope = ((num - base) - y * (den - mass[:, None])) / z
+            _store(SLOPE + dst, i, c, slope, NQ, HQ, D)
+        den = z
+    else:
+        y = num / den
+    _store(Y + dst, i, c, y, NQ, HQ, D)
     if SAVE:
         tl.store(MAX + bh * NQ + i, pivot, i < NQ)
         _store(INV + dst, i, c, 1.0 / den, NQ, HQ, D)
@@ -99,10 +120,9 @@ def _adjoints(DY, Y, INV, i, c, NQ: tl.constexpr, HQ: tl.constexpr, D: tl.conste
 
 
 @triton.jit
-def _score_grad(p, u, w, gv, g):
+def _score_grad(u, w, gv, g):
     # Quotient rule. The row shift has zero total derivative.
-    dp = tl.dot(u, tl.trans(gv)) + tl.dot(w, tl.trans(g))
-    return p * dp
+    return tl.dot(u, tl.trans(gv)) + tl.dot(w, tl.trans(g))
 
 
 @triton.jit
@@ -111,11 +131,14 @@ def _dq_kernel(
     K,
     V,
     G,
+    U,
     Y,
     MAX,
     INV,
     DY,
     DQ,
+    SLOPE,
+    DU,
     NQ: tl.constexpr,
     NK: tl.constexpr,
     HQ: tl.constexpr,
@@ -125,6 +148,8 @@ def _dq_kernel(
     SK: tl.constexpr,
     SV: tl.constexpr,
     SG: tl.constexpr,
+    SU: tl.constexpr,
+    QUERY_GATE: tl.constexpr,
     WINDOW: tl.constexpr,
     SCALE: tl.constexpr,
     M: tl.constexpr,
@@ -139,6 +164,13 @@ def _dq_kernel(
     dst = (b * NQ * HQ + h) * D
     q = _load(Q + b * SQ + h * D, i, c, NQ, HQ, D)
     u, w = _adjoints(DY + dst, Y + dst, INV + dst, i, c, NQ, HQ, D)
+    if QUERY_GATE:
+        select = _load(U + b * SU + h * D, i, c, NQ, HQ, D).to(tl.float32)
+        base_u = (u * (1.0 - select)).to(q.dtype)
+        base_w = tl.sum(w * (1.0 - select), 1)
+        u, w = u * select, w * select
+        du = _load(DY + dst, i, c, NQ, HQ, D).to(tl.float32) * _load(SLOPE + dst, i, c, NQ, HQ, D)
+        _store(DU + dst, i, c, du, NQ, HQ, D)
     pivot = tl.load(MAX + bh * NQ + i, i < NQ, other=0.0)
     dq = tl.full((M, BD), 0, tl.float32)
     lo = 0
@@ -151,7 +183,10 @@ def _dq_kernel(
         v = _load(V + b * SV + kh * D, j, c, NK, HK, D)
         p = tl.exp2(_scores(q, k, i, j, NK - NQ, NK, WINDOW, SCALE * 1.4426950408889634) - pivot[:, None])
         gv = (g.to(tl.float32) * v.to(tl.float32)).to(q.dtype)
-        ds = _score_grad(p, u.to(q.dtype), w.to(q.dtype), gv, g.to(q.dtype))
+        dp = _score_grad(u.to(q.dtype), w.to(q.dtype), gv, g.to(q.dtype))
+        if QUERY_GATE:
+            dp += tl.dot(base_u, tl.trans(v)) + base_w[:, None]
+        ds = p * dp
         dq = tl.dot(ds.to(q.dtype), k, dq)
     _store(DQ + dst, i, c, dq * SCALE, NQ, HQ, D)
 
@@ -162,6 +197,7 @@ def _dkvg_kernel(
     K,
     V,
     G,
+    U,
     Y,
     MAX,
     INV,
@@ -178,6 +214,8 @@ def _dkvg_kernel(
     SK: tl.constexpr,
     SV: tl.constexpr,
     SG: tl.constexpr,
+    SU: tl.constexpr,
+    QUERY_GATE: tl.constexpr,
     WINDOW: tl.constexpr,
     SCALE: tl.constexpr,
     M: tl.constexpr,
@@ -195,6 +233,8 @@ def _dkvg_kernel(
     dk = tl.full((N, BD), 0, tl.float32)
     d_num = tl.full((N, BD), 0, tl.float32)
     d_den = tl.full((N, BD), 0, tl.float32)
+    if QUERY_GATE:
+        d_base = tl.full((N, BD), 0, tl.float32)
     lo = tl.maximum(0, (block * N - (NK - NQ)) // M * M)
     hi = NQ
     if WINDOW >= 0:
@@ -209,18 +249,30 @@ def _dkvg_kernel(
             pivot = tl.load(MAX + (b * HQ + h) * NQ + i, i < NQ, other=0.0)
             scores = _scores(q, k, i, j, NK - NQ, NK, WINDOW, SCALE * 1.4426950408889634)
             p = tl.where(i[:, None] < NQ, tl.exp2(scores - pivot[:, None]), 0.0)
-            ds = _score_grad(p, u.to(k.dtype), w.to(k.dtype), gv, g.to(k.dtype))
+            if QUERY_GATE:
+                select = _load(U + b * SU + h * D, i, c, NQ, HQ, D).to(tl.float32)
+                base_u = (u * (1.0 - select)).to(k.dtype)
+                base_w = tl.sum(w * (1.0 - select), 1)
+                u, w = u * select, w * select
+            dp = _score_grad(u.to(k.dtype), w.to(k.dtype), gv, g.to(k.dtype))
+            if QUERY_GATE:
+                dp += tl.dot(base_u, tl.trans(v)) + base_w[:, None]
+                d_base = tl.dot(tl.trans(p.to(k.dtype)), base_u, d_base)
+            ds = p * dp
             dk = tl.dot(tl.trans(ds.to(k.dtype)), q, dk)
             pt = tl.trans(p.to(k.dtype))
             d_num = tl.dot(pt, u.to(k.dtype), d_num)
             d_den = tl.dot(pt, w.to(k.dtype), d_den)
     dst = (b * NK * HK + kh) * D
     _store(DK + dst, j, c, dk * SCALE, NK, HK, D)
-    _store(DV + dst, j, c, d_num * g.to(tl.float32), NK, HK, D)
+    dv = d_num * g.to(tl.float32)
+    if QUERY_GATE:
+        dv += d_base
+    _store(DV + dst, j, c, dv, NK, HK, D)
     _store(DG + dst, j, c, d_num * v.to(tl.float32) + d_den, NK, HK, D)
 
 
-def _launch_args(q, k, v, g, window):
+def _launch_args(q, k, v, g, u, window):
     return dict(
         NQ=q.size(1),
         NK=k.size(1),
@@ -231,57 +283,65 @@ def _launch_args(q, k, v, g, window):
         SK=k.stride(0),
         SV=v.stride(0),
         SG=g.stride(0),
+        SU=u.stride(0) if u is not None else 0,
+        QUERY_GATE=u is not None,
         WINDOW=window,
         SCALE=q.size(3) ** -0.5,
         BD=max(16, triton.next_power_of_2(q.size(3))),
     )
 
 
-def _forward(q, k, v, g, window, save):
+def _forward(q, k, v, g, u, window, save):
     b, t, h, d = q.shape
     y = torch.empty((b, t, h, d), device=q.device, dtype=q.dtype)
     pivot = torch.empty((b, h, t), device=q.device, dtype=torch.float32) if save else y
     inv = torch.empty_like(y, dtype=torch.float32) if save else y
+    slope = torch.empty_like(inv) if save and u is not None else y
     _forward_kernel[(triton.cdiv(t, 64), b * h)](
         q,
         k,
         v,
         g,
+        u if u is not None else q,
         y,
         pivot,
         inv,
-        **_launch_args(q, k, v, g, window),
+        slope,
+        **_launch_args(q, k, v, g, u, window),
         SAVE=save,
         M=64,
         N=32,
         num_warps=4,
         num_stages=2,
     )
-    return y, pivot, inv
+    return y, pivot, inv, slope
 
 
 class _ChannelAttention(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, q, k, v, g, window):
-        y, pivot, inv = _forward(q, k, v, g, window, True)
-        ctx.save_for_backward(q, k, v, g, y, pivot, inv)
+    def forward(ctx, q, k, v, g, u, window):
+        y, pivot, inv, slope = _forward(q, k, v, g, u, window, True)
+        ctx.save_for_backward(q, k, v, g, u, y, pivot, inv, slope)
         ctx.window = window
         return y
 
     @staticmethod
     def backward(ctx, dy):
-        q, k, v, g, y, pivot, inv = ctx.saved_tensors
+        q, k, v, g, u, y, pivot, inv, slope = ctx.saved_tensors
         dy = dy.contiguous()
         dq, dk, dv, dg = [torch.empty_like(x, memory_format=torch.contiguous_format) for x in (q, k, v, g)]
-        args = _launch_args(q, k, v, g, ctx.window)
+        du = torch.empty_like(u, memory_format=torch.contiguous_format) if u is not None else None
+        select = q if u is None else u
+        args = _launch_args(q, k, v, g, u, ctx.window)
         b, t, h, _ = q.shape
         _dq_kernel[(triton.cdiv(t, 32), b * h)](
-            q, k, v, g, y, pivot, inv, dy, dq, **args, M=32, N=32, num_warps=4, num_stages=2
+            q, k, v, g, select, y, pivot, inv, dy, dq, slope, dq if du is None else du,
+            **args, M=32, N=32, num_warps=4, num_stages=2
         )
         _dkvg_kernel[(triton.cdiv(k.size(1), 32), b * k.size(2))](
-            q, k, v, g, y, pivot, inv, dy, dk, dv, dg, **args, M=32, N=32, num_warps=4, num_stages=2
+            q, k, v, g, select, y, pivot, inv, dy, dk, dv, dg, **args, M=32, N=32, num_warps=4, num_stages=2
         )
-        return dq, dk, dv, dg, None
+        return dq, dk, dv, dg, du, None
 
 
 def _bthd(x):
@@ -290,8 +350,8 @@ def _bthd(x):
     return x if x.stride()[1:] == (h * d, d, 1) else x.contiguous()
 
 
-def channel_attention(q, k, v, gate, window=-1):
-    """Causal bottom-right attention. G is a positive key-side B,T,Hkv,D tensor."""
+def channel_attention(q, k, v, gate, window=-1, *, query_gate=None):
+    """Bottom-right causal attention with a key gate and optional B,Tq,Hq,D query selector."""
     if (
         q.ndim != 4
         or k.ndim != 4
@@ -313,7 +373,11 @@ def channel_attention(q, k, v, gate, window=-1):
         or gate.dtype not in (q.dtype, torch.float32)
     ):
         raise ValueError('Channel attention requires CUDA BF16/FP16 Q/K/V and matching or FP32 gates')
+    if query_gate is not None:
+        if query_gate.shape != q.shape or query_gate.device != q.device or query_gate.dtype not in (q.dtype, torch.float32):
+            raise ValueError('The query gate must match the query shape and device, with query or FP32 dtype')
+        query_gate = _bthd(query_gate)
     q, k, v, gate = (_bthd(x) for x in (q, k, v, gate))
-    if torch.is_grad_enabled() and any(x.requires_grad for x in (q, k, v, gate)):
-        return _ChannelAttention.apply(q, k, v, gate, window)
-    return _forward(q, k, v, gate, window, False)[0]
+    if torch.is_grad_enabled() and any(x is not None and x.requires_grad for x in (q, k, v, gate, query_gate)):
+        return _ChannelAttention.apply(q, k, v, gate, query_gate, window)
+    return _forward(q, k, v, gate, query_gate, window, False)[0]

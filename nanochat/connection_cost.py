@@ -230,11 +230,14 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             accounting='FMA=2; causal attention pairs; AttnRes approximated7 operations per entry/channel. Original backward approximated2x forward; extra value gate counts forward multiply, coefficient/gated input-gradient multiplies and deterministic gate-gradient multiply/reduction. Excludes scalar softmax/rsqrt, other norms/activations, optimizer, copies and recomputation; not measured hardware FLOPs.',
             final_history_state_bytes=batch*t*d*history*activation_bytes,
             memory_note='History alone excludes saved intermediate banks, gradients and allocator peak; measure full training peak.')
-    if c.attention_kernel == 'channel_normalized':
+    if c.attention_kernel in ('channel_normalized', 'query_channel'):
         gate_projection = 2*batch*t*depth*d*d
         channel_denominator = attention//2
         forward += gate_projection + channel_denominator
         ve_component.update(channel_gate_projection=gate_projection, channel_denominator=channel_denominator)
+        if c.attention_kernel == 'query_channel':
+            forward += gate_projection + attention//2
+            ve_component.update(query_gate_projection=gate_projection, ungated_value_sum=attention//2)
     if c.future_latent_prediction:
         params = 2 * depth * d * max(1, d // 4)
         predictor_flops = 2 * batch * t * params

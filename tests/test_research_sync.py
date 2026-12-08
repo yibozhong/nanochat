@@ -58,6 +58,18 @@ class ReportsTest(unittest.TestCase):
             self.assertEqual((len(row['curve']), row['curve'][STEPS*BATCH_TOKENS]), (count, final))
             self.assertTrue((root/row['url']).is_file())
 
+    def test_query_channel_pairs_only_matching_key_only_protocol(self):
+        base = record('key', 'self', {100: 4.0})
+        trial = record('query', 'key', {100: 3.9})
+        base['spec']['attention'] = 'channel_normalized_triton'
+        trial['spec']['attention'] = 'query_channel_triton'
+        sync.compare([base, trial])
+        self.assertAlmostEqual(trial['delta_ce'], -.1)
+        trial['spec']['seed'] += 1
+        trial['delta_ce'] = None
+        sync.compare([base, trial])
+        self.assertIsNone(trial['delta_ce'])
+
     def test_archived_tangent_baselines_support_offline_comparisons(self):
         root = launcher.REPO/'research'
         rows = sync.include_archived_runs([], root)
@@ -271,6 +283,13 @@ class ReportsTest(unittest.TestCase):
                                       'channel-normalized-s42-1b', 'a2793a7e', 'commit', data, channel_normalized=True)
         self.assertEqual((source['wandb_project'], source['baseline_project']), ('nanochat-1b', 'nanochat-1b'))
         self.assertEqual(run_queue.manifest_runs(source, source['run_id'], source['recipe']), [source])
+        query = launcher.make_source('vanilla_baseline', 'job', STEPS, 'query-channel-attention',
+                                     'query-channel-s42-1b', '2feb87dd', 'commit', data, query_channel=True)
+        self.assertEqual(run_queue.manifest_runs(query, query['run_id'], query['recipe']), [query])
+        self.assertEqual(query['wandb_project'], PROJECT)
+        self.assertIn('query_channel', run_queue.train_args(query))
+        reference = json.loads((launcher.REPO/query['baseline_curve']).read_text())
+        self.assertEqual((reference['project'], reference['run_id']), (PROJECT, query['baseline_run']))
         old = dict(source, wandb_project='nanochat')
         with tempfile.TemporaryDirectory() as tmp, patch.object(run_queue, 'ROOT', Path(tmp)):
             with self.assertRaisesRegex(ValueError, 'New formal runs use nanochat-1b'):
