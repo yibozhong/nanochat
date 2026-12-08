@@ -35,16 +35,12 @@ class DepthRead(nn.Module):
         base = total.float().unflatten(-1, weight.shape)
         centered = moment.float().view_as(base) - mean*base
         if observation is not None:
-            # The lexical observation constrains the fitted line at mean + 1.
-            # In centered coordinates its design row is [1, 1]. Apply the
-            # rank-one update to the intercept and slope of the parent fit.
+            # The normal equation for the intercept gives a = S + (L - b)/2.
+            # Solve for the slope directly, with one division per channel.
             precision = variance + .25
-            slope = centered / precision
-            innovation = observation.float().view_as(base) - slope
-            adjustment = innovation / (1 + 2*precision)
-            slope = slope + adjustment
-            intercept = base + precision * adjustment
-            read = (intercept + offset * slope).flatten(-2).to(total.dtype)
+            lexical = observation.float().view_as(base)
+            slope = (2*centered + lexical) / (1 + 2*precision)
+            read = (base + .5*lexical + (offset - .5)*slope).flatten(-2).to(total.dtype)
             return (read, slope.flatten(-2)) if return_slope else read
         read = (base + offset * centered / (variance + .25)).flatten(-2).to(total.dtype)
         if return_slope:
