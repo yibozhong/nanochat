@@ -200,6 +200,16 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             estimated_evaluation_flops=c.feedback_eval_passes*backbone+head+(c.feedback_eval_passes-1)*fusion,
             additional_parameters=d*d, expected_training_passes=p,
             accounting='FMA=2; only final backbone pass and head have backward. Final fusion has weight gradient only (detached input); earlier fusion passes have no backward. Default averages 15% P1 / 85% P2. Excludes elementwise work, optimizer and checkpoint recomputation.')
+    if getattr(c, 'lexical_residual_rotation', False):
+        # Six multiplies/adds per Cayley pair, once per token, and six per pair per write.
+        pairs = batch*t*(d//2)
+        rotation = 6*pairs*(1 + 2*depth)
+        return dict(estimated_forward_flops=forward+rotation, estimated_training_flops=3*(forward+rotation),
+            components_forward=dict(backbone_projections=projections, vocab_head=head,
+                                    attention=attention, lexical_rotation=rotation),
+            additional_parameters=c.vocab_size*(d//2),
+            accounting='FMA=2. Includes paired-coordinate rotations and Cayley coefficient arithmetic. '
+                       'Backward estimated at 2x forward. Excludes reciprocals, lookup, optimizer and other elementwise work.')
     if c.variant=='skip_scale':
         # Relative to vanilla's already-present residual adds: one multiply
         # forward; dx multiply plus dscale multiply/reduction in backward.

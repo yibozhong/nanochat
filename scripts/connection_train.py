@@ -202,6 +202,7 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--ffn-depth-memory', action='store_true', default=None)
+    p.add_argument('--lexical-residual-rotation', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
     p.add_argument('--run-id', default=None)
     p.add_argument('--resume', default=None)
@@ -294,8 +295,10 @@ def main():
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
     if a.ffn_depth_memory is None:
         a.ffn_depth_memory = bool(a.resume and state['config'].get('ffn_depth_memory'))
+    if a.lexical_residual_rotation is None:
+        a.lexical_residual_rotation = bool(a.resume and state['config'].get('lexical_residual_rotation'))
     c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
-                       ffn_depth_memory=a.ffn_depth_memory,
+                       ffn_depth_memory=a.ffn_depth_memory, lexical_residual_rotation=a.lexical_residual_rotation,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
@@ -368,6 +371,8 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.ffn_depth_memory != (source.get('model_variant') == 'ffn_depth_memory'):
         p.error('FFN depth memory configuration differs from the submission manifest')
+    if a.formal_training and c.lexical_residual_rotation != (source.get('model_variant') == 'lexical_residual_rotation'):
+        p.error('Token rotation configuration differs from the submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
     if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:
@@ -567,7 +572,7 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
-    if a.formal_training and c.ffn_depth_memory:
+    if a.formal_training and (c.ffn_depth_memory or c.lexical_residual_rotation):
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']

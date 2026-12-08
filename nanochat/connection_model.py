@@ -83,12 +83,15 @@ class ConnectionConfig:
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
     ffn_depth_memory: bool = False
+    lexical_residual_rotation: bool = False
 
     def __post_init__(self):
-        if self.ffn_depth_memory and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.lexical_residual_rotation and (self.width % 2 or self.ffn_depth_memory):
+            raise ValueError('Token rotations require paired channels and the ordinary FFN')
+        if (self.ffn_depth_memory or self.lexical_residual_rotation) and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
-            raise ValueError('The experimental FFN reads require ordinary vanilla attention and residuals')
+            raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
         if type(self.future_latent_horizon) is not int or self.future_latent_horizon < 1:
             raise ValueError('Future latent prediction horizon must be a positive integer')
         if self.future_latent_prediction and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -449,6 +452,22 @@ def future_prediction_sum(prediction, normalized_target, valid):
     return ((predicted - normalized_target).square().mean(-1) * valid).sum()
 
 
+def rotation_coefficients(parameter):
+    """Cayley coordinates give cos(theta), sin(theta) with theta = 2 atan(parameter)."""
+    u = parameter.float()
+    sq = u.square()
+    inv = (1 + sq).reciprocal()
+    return ((1 - sq) * inv).to(parameter.dtype), (2 * u * inv).to(parameter.dtype)
+
+
+def rotated_write(h, update, rotation):
+    cosine, sine = rotation
+    # Combine in FP32, round the rotated branch to the residual precision.
+    a, b = update.float().chunk(2, dim=-1)
+    rotated = torch.cat((cosine * a - sine * b, sine * a + cosine * b), dim=-1)
+    return h + rotated.to(h.dtype)
+
+
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
@@ -520,7 +539,10 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, ffn_memory=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, ffn_memory=None, rotation=None):
+        if rotation is not None:
+            x = rotated_write(x, self.attention_branch(x, cos, sin, kv_cache), rotation)
+            return rotated_write(x, self.mlp(norm(x)), rotation)
         if self.ffn_depth_memory:
             x = x + self.attention_branch(x, cos, sin, kv_cache)
             memory = self.mlp.c_fc(norm(x))
@@ -640,6 +662,11 @@ class ConnectionModel(nn.Module):
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
         self.prediction_sum = future_prediction_sum
+        self.rotation_table = None
+        self.rotation_coefficients = rotation_coefficients
+        if config.lexical_residual_rotation:
+            self.rotation_table = nn.Embedding.from_pretrained(
+                torch.zeros(config.vocab_size, config.width // 2), freeze=False)
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -667,6 +694,10 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
+        if self.config.lexical_residual_rotation:
+            self.rotation_table.to(dtype=dtype)
+            if compile_blocks:
+                self.rotation_coefficients = torch.compile(rotation_coefficients, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -698,8 +729,15 @@ class ConnectionModel(nn.Module):
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         ffn_memory = None
+        rotation = None
+        if self.config.lexical_residual_rotation:
+            if token_ids is None:
+                raise ValueError('Token IDs are required to select the lexical residual rotation')
+            rotation = self.rotation_coefficients(self.rotation_table(token_ids))
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if rotation is not None:
+                ve_args['rotation'] = rotation
             if self.config.ffn_depth_memory:
                 ve_args['ffn_memory'] = ffn_memory
             if prediction_mask is not None:
@@ -797,6 +835,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
              betas=(.8, .96), eps=1e-10, weight_decay=.01),
         dict(kind='adamw', params=[model.wte.weight], lr=.3*batch_scale*width_scale,
              betas=(.8, .995), eps=1e-10, weight_decay=.001)]
+    if c.lexical_residual_rotation:
+        groups[1]['params'].append(model.rotation_table.weight)
     if c.vanilla_value_embeddings:
         groups.append(dict(groups[1], params=list(model.value_embeds.parameters()),
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
