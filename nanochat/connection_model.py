@@ -292,7 +292,7 @@ class ConnectionConfig:
                 raise ValueError('NVIDIA AttnRes supports at most16 completed history entries')
         if self.compact_routing and self.variant != 'mhc_channel_no_sinkhorn':
             raise ValueError('Compact routing applies only to the8-coefficient channel connector')
-        if self.attention_kernel not in ('original','fla_triton'):
+        if self.attention_kernel not in ('original','fla_triton','channel_normalized'):
             raise ValueError('Unknown attention kernel')
         if self.attention_kernel == 'fla_triton' and (self.architecture != 'vanilla' or self.variant != 'baseline'):
             raise ValueError('Initial FLA port supports vanilla baseline backbone only')
@@ -627,6 +627,10 @@ class ConnectionModel(nn.Module):
                     Linear(bottleneck, config.width, bias=False))
         self.prediction_sum = future_prediction_sum
         self.compiled_steps = None
+        if config.attention_kernel == 'channel_normalized':
+            # Initialize after the backbone so seed-matched vanilla weights are identical.
+            for block in self.blocks:
+                block.attn.enable_channel_gate()
         if config.attention_kernel == 'fla_triton':
             from nanochat.fla_attention import FlaAttention
             for block in self.blocks:

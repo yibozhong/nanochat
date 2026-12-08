@@ -98,6 +98,7 @@ class KVCache:
         # Pre-allocate cache tensors: (n_layers, B, T, H, D)
         self.k_cache = torch.zeros(num_layers, batch_size, seq_len, num_heads, head_dim, device=device, dtype=dtype)
         self.v_cache = torch.zeros(num_layers, batch_size, seq_len, num_heads, head_dim, device=device, dtype=dtype)
+        self.gate_cache = None
         # Current sequence length per batch element (FA3 needs int32)
         self.cache_seqlens = torch.zeros(batch_size, dtype=torch.int32, device=device)
         # Previous token's normalized embedding for smear (set by model forward pass)
@@ -116,6 +117,11 @@ class KVCache:
         """Return (k_cache, v_cache) views for a specific layer."""
         return self.k_cache[layer_idx], self.v_cache[layer_idx]
 
+    def get_layer_gate_cache(self, layer_idx):
+        if self.gate_cache is None:
+            self.gate_cache = torch.empty_like(self.v_cache)
+        return self.gate_cache[layer_idx]
+
     def advance(self, num_tokens):
         """Advance the cache position by num_tokens."""
         self.cache_seqlens += num_tokens
@@ -131,6 +137,10 @@ class KVCache:
         other_pos = other.get_pos()
         self.k_cache[:, :, :other_pos, :, :] = other.k_cache[:, :, :other_pos, :, :]
         self.v_cache[:, :, :other_pos, :, :] = other.v_cache[:, :, :other_pos, :, :]
+        if other.gate_cache is not None:
+            if self.gate_cache is None:
+                self.gate_cache = torch.empty_like(self.v_cache)
+            self.gate_cache[:, :, :other_pos] = other.gate_cache[:, :, :other_pos]
         self.cache_seqlens.fill_(other_pos)
         # Copy smear state: expand batch=1 prev_embedding to num_samples
         if other.prev_embedding is not None:

@@ -25,7 +25,8 @@ class NativeConnectionModel(nn.Module):
             n_embd=config.width, window_pattern=config.window_pattern,
             connection_variant=config.variant, connection_backend=config.connection_backend,
             fused_connection_grad=config.fused_connection_grad,
-            activation_checkpoint=config.activation_checkpoint)
+            activation_checkpoint=config.activation_checkpoint,
+            channel_normalized_attention=config.attention_kernel == 'channel_normalized')
         # Match upstream base_train: meta construction, device allocation, then
         # one native initialization. Connector initialization comes last.
         with torch.device('meta'):

@@ -1,0 +1,319 @@
+"""Channel-normalized causal attention on B,T,H,D tensors.
+
+For each row, P = exp(score - row_max), Z = P @ G, Y = (P @ (G*V)) / Z.
+The ordinary softmax row sum cancels. Only Y, the row pivot and 1/Z are
+saved besides the inputs; each backward program owns its output tile.
+"""
+
+import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def _load(ptr, rows, cols, length: tl.constexpr, heads: tl.constexpr, dim: tl.constexpr):
+    index = rows[:, None] * (heads * dim) + cols[None, :]
+    return tl.load(ptr + index, (rows[:, None] < length) & (cols[None, :] < dim), other=0)
+
+
+@triton.jit
+def _store(ptr, rows, cols, value, length: tl.constexpr, heads: tl.constexpr, dim: tl.constexpr):
+    index = rows[:, None] * (heads * dim) + cols[None, :]
+    tl.store(ptr + index, value, (rows[:, None] < length) & (cols[None, :] < dim))
+
+
+@triton.jit
+def _scores(q, k, i, j, shift: tl.constexpr, nk: tl.constexpr, window: tl.constexpr, scale2: tl.constexpr):
+    s = tl.dot(q, tl.trans(k)) * scale2
+    distance = i[:, None] + shift - j[None, :]
+    allowed = (distance >= 0) & (j[None, :] < nk)
+    if window >= 0:
+        allowed = allowed & (distance <= window)
+    return tl.where(allowed, s, -float('inf'))
+
+
+@triton.jit
+def _forward_kernel(
+    Q,
+    K,
+    V,
+    G,
+    Y,
+    MAX,
+    INV,
+    NQ: tl.constexpr,
+    NK: tl.constexpr,
+    HQ: tl.constexpr,
+    HK: tl.constexpr,
+    D: tl.constexpr,
+    SQ: tl.constexpr,
+    SK: tl.constexpr,
+    SV: tl.constexpr,
+    SG: tl.constexpr,
+    WINDOW: tl.constexpr,
+    SCALE: tl.constexpr,
+    SAVE: tl.constexpr,
+    M: tl.constexpr,
+    N: tl.constexpr,
+    BD: tl.constexpr,
+):
+    block, bh = tl.program_id(0), tl.program_id(1)
+    b, h = bh // HQ, bh % HQ
+    kh = h // (HQ // HK)
+    i = block * M + tl.arange(0, M)
+    c = tl.arange(0, BD)
+    q = _load(Q + b * SQ + h * D, i, c, NQ, HQ, D)
+    pivot = tl.full((M,), -float('inf'), tl.float32)
+    num = tl.full((M, BD), 0, tl.float32)
+    den = tl.full((M, BD), 0, tl.float32)
+    lo = 0
+    if WINDOW >= 0:
+        lo = tl.maximum(0, (block * M + NK - NQ - WINDOW) // N * N)
+    hi = tl.minimum(NK, (block + 1) * M + NK - NQ)
+    for start in range(lo, hi, N):
+        j = start + tl.arange(0, N)
+        k = _load(K + b * SK + kh * D, j, c, NK, HK, D)
+        s = _scores(q, k, i, j, NK - NQ, NK, WINDOW, SCALE * 1.4426950408889634)
+        new_pivot = tl.maximum(pivot, tl.max(s, 1))
+        safe = tl.where(new_pivot == -float('inf'), 0.0, new_pivot)
+        alpha = tl.exp2(pivot - safe)
+        p = tl.exp2(s - safe[:, None]).to(q.dtype)
+        g = _load(G + b * SG + kh * D, j, c, NK, HK, D)
+        v = _load(V + b * SV + kh * D, j, c, NK, HK, D)
+        gv = (g.to(tl.float32) * v.to(tl.float32)).to(q.dtype)
+        num = tl.dot(p, gv, num * alpha[:, None])
+        den = tl.dot(p, g.to(q.dtype), den * alpha[:, None])
+        pivot = new_pivot
+    dst = (b * NQ * HQ + h) * D
+    _store(Y + dst, i, c, num / den, NQ, HQ, D)
+    if SAVE:
+        tl.store(MAX + bh * NQ + i, pivot, i < NQ)
+        _store(INV + dst, i, c, 1.0 / den, NQ, HQ, D)
+
+
+@triton.jit
+def _adjoints(DY, Y, INV, i, c, NQ: tl.constexpr, HQ: tl.constexpr, D: tl.constexpr):
+    u = _load(DY, i, c, NQ, HQ, D).to(tl.float32) * _load(INV, i, c, NQ, HQ, D)
+    w = -u * _load(Y, i, c, NQ, HQ, D).to(tl.float32)
+    return u, w
+
+
+@triton.jit
+def _score_grad(p, u, w, gv, g):
+    # Quotient rule. The row shift has zero total derivative.
+    dp = tl.dot(u, tl.trans(gv)) + tl.dot(w, tl.trans(g))
+    return p * dp
+
+
+@triton.jit
+def _dq_kernel(
+    Q,
+    K,
+    V,
+    G,
+    Y,
+    MAX,
+    INV,
+    DY,
+    DQ,
+    NQ: tl.constexpr,
+    NK: tl.constexpr,
+    HQ: tl.constexpr,
+    HK: tl.constexpr,
+    D: tl.constexpr,
+    SQ: tl.constexpr,
+    SK: tl.constexpr,
+    SV: tl.constexpr,
+    SG: tl.constexpr,
+    WINDOW: tl.constexpr,
+    SCALE: tl.constexpr,
+    M: tl.constexpr,
+    N: tl.constexpr,
+    BD: tl.constexpr,
+):
+    block, bh = tl.program_id(0), tl.program_id(1)
+    b, h = bh // HQ, bh % HQ
+    kh = h // (HQ // HK)
+    i = block * M + tl.arange(0, M)
+    c = tl.arange(0, BD)
+    dst = (b * NQ * HQ + h) * D
+    q = _load(Q + b * SQ + h * D, i, c, NQ, HQ, D)
+    u, w = _adjoints(DY + dst, Y + dst, INV + dst, i, c, NQ, HQ, D)
+    pivot = tl.load(MAX + bh * NQ + i, i < NQ, other=0.0)
+    dq = tl.full((M, BD), 0, tl.float32)
+    lo = 0
+    if WINDOW >= 0:
+        lo = tl.maximum(0, (block * M + NK - NQ - WINDOW) // N * N)
+    for start in range(lo, tl.minimum(NK, (block + 1) * M + NK - NQ), N):
+        j = start + tl.arange(0, N)
+        k = _load(K + b * SK + kh * D, j, c, NK, HK, D)
+        g = _load(G + b * SG + kh * D, j, c, NK, HK, D)
+        v = _load(V + b * SV + kh * D, j, c, NK, HK, D)
+        p = tl.exp2(_scores(q, k, i, j, NK - NQ, NK, WINDOW, SCALE * 1.4426950408889634) - pivot[:, None])
+        gv = (g.to(tl.float32) * v.to(tl.float32)).to(q.dtype)
+        ds = _score_grad(p, u.to(q.dtype), w.to(q.dtype), gv, g.to(q.dtype))
+        dq = tl.dot(ds.to(q.dtype), k, dq)
+    _store(DQ + dst, i, c, dq * SCALE, NQ, HQ, D)
+
+
+@triton.jit
+def _dkvg_kernel(
+    Q,
+    K,
+    V,
+    G,
+    Y,
+    MAX,
+    INV,
+    DY,
+    DK,
+    DV,
+    DG,
+    NQ: tl.constexpr,
+    NK: tl.constexpr,
+    HQ: tl.constexpr,
+    HK: tl.constexpr,
+    D: tl.constexpr,
+    SQ: tl.constexpr,
+    SK: tl.constexpr,
+    SV: tl.constexpr,
+    SG: tl.constexpr,
+    WINDOW: tl.constexpr,
+    SCALE: tl.constexpr,
+    M: tl.constexpr,
+    N: tl.constexpr,
+    BD: tl.constexpr,
+):
+    block, bh = tl.program_id(0), tl.program_id(1)
+    b, kh = bh // HK, bh % HK
+    j = block * N + tl.arange(0, N)
+    c = tl.arange(0, BD)
+    k = _load(K + b * SK + kh * D, j, c, NK, HK, D)
+    v = _load(V + b * SV + kh * D, j, c, NK, HK, D)
+    g = _load(G + b * SG + kh * D, j, c, NK, HK, D)
+    gv = (g.to(tl.float32) * v.to(tl.float32)).to(k.dtype)
+    dk = tl.full((N, BD), 0, tl.float32)
+    d_num = tl.full((N, BD), 0, tl.float32)
+    d_den = tl.full((N, BD), 0, tl.float32)
+    lo = tl.maximum(0, (block * N - (NK - NQ)) // M * M)
+    hi = NQ
+    if WINDOW >= 0:
+        hi = tl.minimum(NQ, (block + 1) * N - (NK - NQ) + WINDOW)
+    for group in range(HQ // HK):
+        h = kh * (HQ // HK) + group
+        dst = (b * NQ * HQ + h) * D
+        for start in range(lo, hi, M):
+            i = start + tl.arange(0, M)
+            q = _load(Q + b * SQ + h * D, i, c, NQ, HQ, D)
+            u, w = _adjoints(DY + dst, Y + dst, INV + dst, i, c, NQ, HQ, D)
+            pivot = tl.load(MAX + (b * HQ + h) * NQ + i, i < NQ, other=0.0)
+            scores = _scores(q, k, i, j, NK - NQ, NK, WINDOW, SCALE * 1.4426950408889634)
+            p = tl.where(i[:, None] < NQ, tl.exp2(scores - pivot[:, None]), 0.0)
+            ds = _score_grad(p, u.to(k.dtype), w.to(k.dtype), gv, g.to(k.dtype))
+            dk = tl.dot(tl.trans(ds.to(k.dtype)), q, dk)
+            pt = tl.trans(p.to(k.dtype))
+            d_num = tl.dot(pt, u.to(k.dtype), d_num)
+            d_den = tl.dot(pt, w.to(k.dtype), d_den)
+    dst = (b * NK * HK + kh) * D
+    _store(DK + dst, j, c, dk * SCALE, NK, HK, D)
+    _store(DV + dst, j, c, d_num * g.to(tl.float32), NK, HK, D)
+    _store(DG + dst, j, c, d_num * v.to(tl.float32) + d_den, NK, HK, D)
+
+
+def _launch_args(q, k, v, g, window):
+    return dict(
+        NQ=q.size(1),
+        NK=k.size(1),
+        HQ=q.size(2),
+        HK=k.size(2),
+        D=q.size(3),
+        SQ=q.stride(0),
+        SK=k.stride(0),
+        SV=v.stride(0),
+        SG=g.stride(0),
+        WINDOW=window,
+        SCALE=q.size(3) ** -0.5,
+        BD=max(16, triton.next_power_of_2(q.size(3))),
+    )
+
+
+def _forward(q, k, v, g, window, save):
+    b, t, h, d = q.shape
+    y = torch.empty((b, t, h, d), device=q.device, dtype=q.dtype)
+    pivot = torch.empty((b, h, t), device=q.device, dtype=torch.float32) if save else y
+    inv = torch.empty_like(y, dtype=torch.float32) if save else y
+    _forward_kernel[(triton.cdiv(t, 64), b * h)](
+        q,
+        k,
+        v,
+        g,
+        y,
+        pivot,
+        inv,
+        **_launch_args(q, k, v, g, window),
+        SAVE=save,
+        M=64,
+        N=32,
+        num_warps=4,
+        num_stages=2,
+    )
+    return y, pivot, inv
+
+
+class _ChannelAttention(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, q, k, v, g, window):
+        y, pivot, inv = _forward(q, k, v, g, window, True)
+        ctx.save_for_backward(q, k, v, g, y, pivot, inv)
+        ctx.window = window
+        return y
+
+    @staticmethod
+    def backward(ctx, dy):
+        q, k, v, g, y, pivot, inv = ctx.saved_tensors
+        dy = dy.contiguous()
+        dq, dk, dv, dg = [torch.empty_like(x, memory_format=torch.contiguous_format) for x in (q, k, v, g)]
+        args = _launch_args(q, k, v, g, ctx.window)
+        b, t, h, _ = q.shape
+        _dq_kernel[(triton.cdiv(t, 32), b * h)](
+            q, k, v, g, y, pivot, inv, dy, dq, **args, M=32, N=32, num_warps=4, num_stages=2
+        )
+        _dkvg_kernel[(triton.cdiv(k.size(1), 32), b * k.size(2))](
+            q, k, v, g, y, pivot, inv, dy, dk, dv, dg, **args, M=32, N=32, num_warps=4, num_stages=2
+        )
+        return dq, dk, dv, dg, None
+
+
+def _bthd(x):
+    # A cache prefix can have padding between batches. Preserve that stride.
+    _, _, h, d = x.shape
+    return x if x.stride()[1:] == (h * d, d, 1) else x.contiguous()
+
+
+def channel_attention(q, k, v, gate, window=-1):
+    """Causal bottom-right attention. G is a positive key-side B,T,Hkv,D tensor."""
+    if (
+        q.ndim != 4
+        or k.ndim != 4
+        or k.shape != v.shape
+        or k.shape != gate.shape
+        or q.size(0) != k.size(0)
+        or q.size(3) != k.size(3)
+        or q.size(2) % k.size(2)
+        or not 0 < q.size(1) <= k.size(1)
+        or not 0 < q.size(3) <= 256
+        or window < -1
+    ):
+        raise ValueError('Expected compatible BTHD causal Q/K/V/G tensors and a left window >= -1')
+    if (
+        not q.is_cuda
+        or q.dtype not in (torch.float16, torch.bfloat16)
+        or any(x.device != q.device or x.dtype != q.dtype for x in (k, v))
+        or gate.device != q.device
+        or gate.dtype not in (q.dtype, torch.float32)
+    ):
+        raise ValueError('Channel attention requires CUDA BF16/FP16 Q/K/V and matching or FP32 gates')
+    q, k, v, gate = (_bthd(x) for x in (q, k, v, gate))
+    if torch.is_grad_enabled() and any(x.requires_grad for x in (q, k, v, gate)):
+        return _ChannelAttention.apply(q, k, v, gate, window)
+    return _forward(q, k, v, gate, window, False)[0]

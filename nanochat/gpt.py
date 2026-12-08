@@ -43,6 +43,7 @@ class GPTConfig:
     connection_backend: str = "nvidia"
     fused_connection_grad: bool = False
     activation_checkpoint: bool = False
+    channel_normalized_attention: bool = False
 
     def __post_init__(self):
         if self.connection_variant not in ("baseline", "mhc", "mhc_no_sinkhorn"):
@@ -95,6 +96,10 @@ class CausalSelfAttention(nn.Module):
         self.ve_gate_channels = 12
         self.ve_gate = Linear(self.ve_gate_channels, self.n_kv_head, bias=False) if has_ve(layer_idx, config.n_layer) else None
 
+    def enable_channel_gate(self):
+        self.channel_gate = Linear(self.n_embd, self.n_kv_head*self.head_dim, bias=False)
+        nn.init.zeros_(self.channel_gate.weight)
+
     def forward(self, x, ve, cos_sin, window_size, kv_cache):
         return self.c_proj(self.output_features(x, ve, cos_sin, window_size, kv_cache))
 
@@ -123,7 +128,24 @@ class CausalSelfAttention(nn.Module):
 
         # Flash Attention (FA3 or SDPA fallback)
         # window_size is (left, right) tuple: (N, 0) for causal, (-1, 0) for full context
-        if getattr(self, 'procedural_bias', None) is not None:
+        if hasattr(self, 'channel_gate'):
+            from nanochat.channel_normalized_attention import channel_attention
+            gate = (2 * self.channel_gate(kv_input).float().sigmoid()).to(v.dtype).view_as(v)
+            if getattr(self, 'procedural_bias', None) is not None:
+                raise ValueError('Channel-normalized attention expects the packed causal NTP mask')
+            if kv_cache is not None:
+                pos = kv_cache.get_pos()
+                end = pos + T
+                k_cache, v_cache = kv_cache.get_layer_cache(self.layer_idx)
+                gate_cache = kv_cache.get_layer_gate_cache(self.layer_idx)
+                k_cache[:, pos:end] = k
+                v_cache[:, pos:end] = v
+                gate_cache[:, pos:end] = gate
+                k, v, gate = k_cache[:, :end], v_cache[:, :end], gate_cache[:, :end]
+                if self.layer_idx == kv_cache.n_layers - 1:
+                    kv_cache.advance(T)
+            y = channel_attention(q, k, v, gate, window_size[0])
+        elif getattr(self, 'procedural_bias', None) is not None:
             y = document_attention(q, k, v, self.procedural_bias, window_size)
         elif kv_cache is None:
             # Training: causal attention with optional sliding window
@@ -240,6 +262,9 @@ class GPT(nn.Module):
         self.register_buffer("sin", sin, persistent=False)
         self.stream_head = None
         self.compiled_blocks = None
+        if config.channel_normalized_attention:
+            for block in self.transformer.h:
+                block.attn.enable_channel_gate()
         if config.connection_variant != "baseline":
             from nanochat.nvidia_connections import NvidiaHyperHead
             self.stream_head = NvidiaHyperHead(config.n_embd, 4, use_tf32=config.connection_backend == "nvidia")
@@ -272,6 +297,8 @@ class GPT(nn.Module):
             torch.nn.init.uniform_(block.attn.c_k.weight, -s, s)
             torch.nn.init.uniform_(block.attn.c_v.weight, -s, s)
             torch.nn.init.zeros_(block.attn.c_proj.weight) # projections are zero
+            if self.config.channel_normalized_attention:
+                torch.nn.init.zeros_(block.attn.channel_gate.weight)
             torch.nn.init.uniform_(block.mlp.c_fc.weight, -s * 0.4, s * 0.4)  # 0.4x init scale for c_fc
             torch.nn.init.zeros_(block.mlp.c_proj.weight)
 
@@ -411,7 +438,7 @@ class GPT(nn.Module):
         for window_size in self.window_sizes:
             window = window_size[0]  # (left, right) tuple, we use left
             effective_seq = t if window < 0 else min(window, t)
-            attn_flops += 12 * h * q * effective_seq
+            attn_flops += (18 if self.config.channel_normalized_attention else 12) * h * q * effective_seq
         num_flops_per_token = 6 * self.num_matmul_params() + attn_flops
         return num_flops_per_token
 

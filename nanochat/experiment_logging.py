@@ -51,14 +51,16 @@ def diagnostic_run(**kwargs):
     return LocalRun(**kwargs)
 
 
-def training_run(*, formal_training=False, **kwargs):
+def training_run(*, formal_training=False, manifest_project=None, **kwargs):
     if not formal_training:
         return diagnostic_run(**kwargs)
     import wandb
     kwargs.pop('local_dir', None)
-    # Only a resumed, archived training checkpoint may use the historical project.
     legacy = kwargs.pop('legacy_resume', False)
-    kwargs.update(project='nanochat' if legacy else PROJECT, entity=ENTITY)
+    project = 'nanochat' if legacy else (manifest_project or PROJECT)
+    if project not in (PROJECT, 'nanochat'):
+        raise ValueError('Unknown NanoChat training project')
+    kwargs.update(project=project, entity=ENTITY)
     try:
         return wandb.init(**kwargs, settings=wandb.Settings(init_timeout=60))
     except wandb.errors.CommError:
