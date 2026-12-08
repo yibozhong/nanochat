@@ -183,6 +183,35 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual((r['group'],r['status']),('unassigned','失败'))
         self.assertFalse(r['protocol_id'])
 
+    def test_contrast_early_stop_is_terminal_only_for_its_own_run(self):
+        data = dict(data_uri='test', manifest=dict(dataset_revision='v', tokenizer={}))
+        s = launcher.make_source(launcher.CONTRAST, 'key', STEPS, 'ffn-attention-contrast',
+                                 'test', 'a2793a7e', 'fixture', data)
+        rid = s['run_id']
+        gate = dict(step=7750, tokens=7750*BATCH_TOKENS, run_id=rid, passed=False,
+                    validation_ce=3.71, baseline_ce=3.7279356122016907)
+        summary = dict(early_stop=gate, stop_reason='quarter-budget CE threshold')
+        record = sync.make_record(rid, 'test', s['group'], 'finished', {'source': s},
+                                  summary, {gate['tokens']: gate['validation_ce']}, {})
+        self.assertEqual(record['status'], '主动终止')
+        self.assertIsNone(record['final_ce'])
+        self.assertEqual(record['stop_reason'], summary['stop_reason'])
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            ckpt = directory/'checkpoints'
+            ckpt.mkdir()
+            for name in ('latest.pt', 'best.pt'):
+                (ckpt/name).touch()
+            for run_id in ('another-run', rid):
+                (directory/'STOPPED.json').write_text(json.dumps(dict(gate, source=s, run_id=run_id)))
+                if run_id == rid:
+                    self.assertTrue(run_queue.finished(s, directory, ckpt))
+                    self.assertFalse(list(ckpt.iterdir()))
+                else:
+                    with self.assertRaises(AssertionError):
+                        run_queue.finished(s, directory, ckpt)
+                    self.assertTrue((ckpt/'latest.pt').is_file())
+
     def test_only_queries_new_project_and_caches_complete_curves(self):
         target = STEPS*BATCH_TOKENS
         summary = dict(complete=True, training_tokens=target, final_dev_ce=3.1, _step=10)
@@ -226,6 +255,7 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
+            'vanilla_ffn_attention_contrast',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()
@@ -394,10 +424,14 @@ class ReportsTest(unittest.TestCase):
                     root.mkdir()
                     with self.assertRaises(StopBeforeSubmit):
                         launcher.submit(recipe,root,STEPS,'velocity',recipe,
-                                            'a2793a7e' if recipe == launcher.ABLATION_SUITE else 'self')
+                                            'a2793a7e' if recipe in (launcher.ABLATION_SUITE, launcher.CONTRAST) else 'self')
                     manifest=(root/'bundles/source.json').read_text()
                     s=json.loads(manifest)
                     runs = run_queue.manifest_runs(s, s['run_id'], recipe)
+                    if recipe == launcher.CONTRAST:
+                        self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.03))
+                        for smoke in (True, False):
+                            self.assertIn('--ffn-attention-contrast', run_queue.train_args(s, smoke=smoke))
                     for member in runs:
                         self.assertEqual(member['checkpoint_seconds'], 3600)
                         self.assertEqual((member['schedule_steps'], member['steps'], member['wandb_project']),

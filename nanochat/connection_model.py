@@ -82,8 +82,13 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
+    ffn_attention_contrast: bool = False
 
     def __post_init__(self):
+        if self.ffn_attention_contrast and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
+                or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
+            raise ValueError('FFN attention contrast requires the ordinary vanilla attention and residual path')
         if type(self.future_latent_horizon) is not int or self.future_latent_horizon < 1:
             raise ValueError('Future latent prediction horizon must be a positive integer')
         if self.future_latent_prediction and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -448,6 +453,7 @@ class ConnectionBlock(Block):
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
+        self.ffn_attention_contrast = config.ffn_attention_contrast
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
         self.recompute_chord_force = config.recompute_chord_force
@@ -513,6 +519,16 @@ class ConnectionBlock(Block):
         return (mlp_update or self.mlp_residual)(h, v, force)
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
+        if self.ffn_attention_contrast:
+            attention = self.attention_branch(x, cos, sin, kv_cache)
+            updated = x + attention
+            # Keep a single master weight and Muon update. Both halves together
+            # have the same GEMM dimensions in aggregate as the vanilla FFN.
+            w_sum, w_diff = self.mlp.c_fc.weight.to(x.dtype).chunk(2, dim=0)
+            z_sum = F.linear(norm(updated), w_sum)
+            z_diff = F.linear(norm(x - attention), w_diff)
+            features = F.relu(torch.cat((z_sum, z_diff), dim=-1)).square()
+            return updated + self.mlp.c_proj(features)
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)

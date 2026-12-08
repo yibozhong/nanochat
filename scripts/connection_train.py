@@ -201,6 +201,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--ffn-attention-contrast', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
     p.add_argument('--run-id', default=None)
     p.add_argument('--resume', default=None)
@@ -291,7 +292,10 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.vanilla_value_embeddings is None:
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
+    if a.ffn_attention_contrast is None:
+        a.ffn_attention_contrast = bool(a.resume and state['config'].get('ffn_attention_contrast'))
     c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
+                       ffn_attention_contrast=a.ffn_attention_contrast,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
@@ -362,6 +366,8 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.ffn_attention_contrast != (source.get('model_variant') == 'ffn_attention_contrast'):
+        p.error('FFN contrast configuration differs from the submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
     if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:
@@ -560,6 +566,13 @@ def main():
         from nanochat.research_protocol import validate_attention_baseline
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
+    ce_gate = None
+    if a.formal_training and c.ffn_attention_contrast:
+        ce_gate = source['ce_gate']
+        assert config['actual_attention_backend'] == reference['protocol']['attention']
+        gate_step = ce_gate['step']
+        assert gate_step == 7750 and gate_step < a.steps and ce_gate['min_improvement'] == 0.03
+        gate_reference = baseline_ce[gate_step * BATCH_TOKENS]
     if c.match_velocity_table_with_ffn and 'parameter_match' in source:
         match = source['parameter_match']
         assert config['parameters'] == match['total_parameters']
@@ -730,6 +743,11 @@ def main():
                         warm_supervised += int(batch[2].sum())
                 torch.cuda.synchronize();duration=time.perf_counter()-start
                 durations.append(duration);training_seconds+=duration;step+=1
+                if ce_gate and step in (start_step + 100, gate_step + 1):
+                    per_step = sum(durations[-80:]) / len(durations[-80:])
+                    print('FORMAL_ETA', json.dumps(dict(step=step,
+                        seconds_to_gate=max(0, gate_step-step)*per_step,
+                        seconds_to_end=(a.steps-step)*per_step)), flush=True)
                 row=dict(step=step,tokens=step*32768,loss=loss,seconds=duration,lr_multiplier=lr)
                 if prediction_train is not None:
                     row.update(prediction_train)
@@ -814,6 +832,19 @@ def main():
                     if dev<best or transfer:
                         best=dev;save_best(dev)
                     run.log(dict(step=step,tokens=step*32768,**dev_metrics(dev, final_procedural_score),**{'dev/tokens':dev_tokens}))
+                    if ce_gate and step == gate_step:
+                        passed = dev <= gate_reference - ce_gate['min_improvement']
+                        decision = dict(run_id=run_id, step=step, tokens=step*BATCH_TOKENS,
+                            validation_ce=dev, baseline_run=source['baseline_run'], baseline_ce=gate_reference,
+                            delta=dev-gate_reference, min_improvement=ce_gate['min_improvement'], passed=passed)
+                        json_write(out/'ce-gate.json', decision)
+                        print('FORMAL_CE_GATE', json.dumps(decision), flush=True)
+                        if not passed:
+                            reason = 'Quarter-budget clean dev CE improvement below the registered minimum'
+                            run.summary.update(dict(complete=False, early_stop=decision, stop_reason=reason))
+                            run.finish()
+                            json_write(out/'STOPPED.json', dict(decision, source=source, reason=reason))
+                            return 0
                 if transfer or step==50 or step%500==0 or step==a.steps or stop:save()
                 if step<a.steps and (stop or time.perf_counter()-begin>=a.segment_seconds
                                       or a.segment_steps and step-start_step>=a.segment_steps):

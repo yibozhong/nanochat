@@ -165,8 +165,12 @@ def make_record(rid, name, group, wb, cfg, summary, curve, job):
         raise ValueError(f'{rid}: final evaluation is missing or inconsistent with the W&B history')
     ad = job.get('ad', {})
     state = ad.get('JobStatus')
+    gate = summary.get('early_stop')
+    stopped_at_gate = isinstance(gate, dict) and gate.get('run_id') == rid and gate.get('passed') is False
     if complete:
         status = '已完成'
+    elif stopped_at_gate:
+        status = '主动终止'
     elif job.get('stopped') or wb == 'killed' or state == 3:
         status = '主动终止' if job.get('stopped') else '已中断'
     elif job.get('suite_wait') and not wb and state in (1, 2, 5):
@@ -190,7 +194,7 @@ def make_record(rid, name, group, wb, cfg, summary, curve, job):
     if not complete:
         speed = summary.get('perf/mean_tokens_per_second')
     return dict(group=group,name=name,run_id=rid,status=status,wandb_state=wb,baseline_run=baseline,
-                stop_reason=job.get('stop_reason'),
+                stop_reason=job.get('stop_reason') or (summary.get('stop_reason') if stopped_at_gate else None),
                 protocol_id=cohort,target_tokens=target,trained_tokens=trained,validation_tokens=end,
                 validation_ce=curve.get(end),final_ce=final if complete else None,best_ce=min(curve.values(),default=None),
                 comparison='',delta_ce=None,parameters=cfg.get('parameters'),gpu=cfg.get('gpu'),

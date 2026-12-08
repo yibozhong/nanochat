@@ -27,7 +27,8 @@ CHORD_ARGS = {
 RESIDUAL_STUDY = ('vanilla_baseline', 'native_baseline', 'vanilla_attnres', 'vanilla_mhc', *CHORD_ARGS)
 TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sphere_only.args',
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
-RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', *TOKEN_COMPONENTS)
+CONTRAST = 'vanilla_ffn_attention_contrast'
+RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', CONTRAST, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -85,6 +86,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(channel_normalized_attention=True, baseline_project=PROJECT)
         if baseline == 'a2793a7e':
             source['baseline_curve'] = 'research/channel-normalized-attention/vanilla-1b.json'
+    if recipe == CONTRAST:
+        if baseline != 'a2793a7e':
+            raise ValueError('The contrast experiment uses the registered vanilla baseline a2793a7e')
+        source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
+                      ce_gate=dict(step=7750, min_improvement=0.03), max_paired_step_time_ratio=1.15)
     if future_latent_lambda is not None:
         source.update(future_latent_lambda=future_latent_lambda, future_latent_horizon=future_latent_horizon,
                       future_latent_target='final_block_output')
@@ -144,12 +150,16 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if recipe == 'mhc':
             flags = (HERE/'mhc.args').read_text().splitlines()
         source.update(model_args=flags, model_variant='channel_normalized' if channel_normalized else variant)
+        if recipe == CONTRAST:
+            source['model_variant'] = 'ffn_attention_contrast'
     return source
 
 
 def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
+    if recipe == CONTRAST and (baseline != 'a2793a7e' or procedural):
+        raise ValueError('The registered FFN contrast experiment uses vanilla a2793a7e and packed FineWeb')
     if channel_normalized and (recipe != 'vanilla_baseline' or procedural or lookahead_strength or
                                future_latent_lambda is not None or depth_study_layers or vanilla_value_embeddings):
         raise ValueError('The channel-normalized attention comparison uses vanilla packed NTP')

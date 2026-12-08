@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, save
+from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, CONTRAST, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, save
 from nanochat.experiment_logging import PROJECT
 
 ROOT = Path('..')
@@ -74,6 +74,8 @@ def train_args(s, *, smoke=False):
         '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
     if s.get('channel_normalized_attention'):
         flags += ['--attention-kernel', 'channel_normalized']
+    if s['recipe'] == CONTRAST:
+        flags.append('--ffn-attention-contrast')
     if s.get('future_latent_lambda') is not None:
         if s.get('future_latent_target') != 'final_block_output':
             raise ValueError('Replay the same-layer objective with its pinned source commit')
@@ -108,6 +110,10 @@ def preflight(s, directory):
     env = dict(environment(s), WANDB_MODE='disabled')
     future_prediction = s.get('future_latent_lambda') is not None
     channel_normalized = bool(s.get('channel_normalized_attention'))
+    contrast = s['recipe'] == CONTRAST
+    if contrast:
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_ffn_attention_contrast.py'],
+                       env=env, check=True, timeout=900)
     if channel_normalized:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_channel_normalized_attention.py'],
                        env=env, check=True, timeout=1200)
@@ -144,7 +150,7 @@ def preflight(s, directory):
     # Diagnostic checkpoints and optimizer state live only in scratch.
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='residual-smoke-') as tmp:
         out = Path(tmp)
-        paired_run = bool(lookahead_strength) or future_prediction or channel_normalized
+        paired_run = bool(lookahead_strength) or future_prediction or channel_normalized or contrast
         nsteps = 40 if paired_run else 4
         args = [*train_args(s, smoke=True), '--output-dir', tmp, '--steps', str(nsteps), '--run-id', 'smoke-'+s['run_id']]
         first_stop = 1 if s.get('procedural') else 2
@@ -185,16 +191,28 @@ def preflight(s, directory):
                       step_losses=[r['loss'] for r in rows], resumed_at=2, final_dev_ce=summary['final_dev_ce'])
         if paired_run:
             control = out/'vanilla'
-            subprocess.run([*train_args(dict(s, lookahead_strength=0., future_latent_lambda=None, channel_normalized_attention=False), smoke=True), '--steps', str(nsteps),
+            control_source = dict(s, lookahead_strength=0., future_latent_lambda=None, channel_normalized_attention=False)
+            if contrast:
+                control_source.update(recipe='vanilla_baseline', model_variant='baseline')
+                control_source.pop('ce_gate')
+                save(Path('source.json'), control_source)
+            subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
                            env=env, check=True, timeout=2400)
+            if contrast:
+                save(Path('source.json'), s)
             control_rows = [json.loads(line) for line in (control/'steps.jsonl').read_text().splitlines()]
             baseline = read(control/'summary.json')
             # Fused CE reduces each batch in FP32. The final Python mean can
             # preserve sub-ULP differences between two clean GPU evaluations.
             assert len(control_rows) == nsteps and all(math.isfinite(r['loss']) for r in control_rows)
             control_params = read(control/'config.json')['parameters']
-            if future_prediction:
+            if contrast:
+                assert config['parameters'] == control_params
+                assert config['model']['ffn_attention_contrast'] and not read(control/'config.json')['model']['ffn_attention_contrast']
+                assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
+                report.update(parameters=config['parameters'], vanilla_parameters=control_params)
+            elif future_prediction:
                 objective = config['protocol']['future_latent']
                 assert objective['target'] == s['future_latent_target'] and objective['horizon'] == s['future_latent_horizon']
                 params = 2 * config['model']['depth'] * config['model']['width'] * config['protocol']['future_latent']['bottleneck']
@@ -218,12 +236,20 @@ def preflight(s, directory):
                 assert config['parameters'] == control_params
             paired = {}
             label = 'channel_normalized' if channel_normalized else ('future_latent' if future_prediction else 'lookahead')
+            if contrast:
+                label = 'ffn_attention_contrast'
             for name, steps, stats in [('vanilla', control_rows, baseline), (label, rows, summary)]:
                 timed = steps[10:-1]
                 paired[name] = dict(tokens_per_second=len(timed)*BATCH_TOKENS / sum(r['seconds'] for r in timed),
                                     peak_allocated_bytes=stats['peak_allocated_bytes'], clean_dev_ce=stats['final_dev_ce'])
             report.update(paired=paired, timing_steps=[11, nsteps-1], clean_dev_tokens_trained=nsteps*BATCH_TOKENS)
             print(label.upper() + '_PAIRED_PREFLIGHT', json.dumps(paired), flush=True)
+            if contrast:
+                ratio = paired['vanilla']['tokens_per_second'] / paired[label]['tokens_per_second']
+                save(directory/'speed-comparison.json', dict(paired=paired, step_time_ratio=ratio,
+                                                           max_ratio=s['max_paired_step_time_ratio']))
+                if not ratio <= s['max_paired_step_time_ratio']:
+                    raise RuntimeError(f'FFN contrast paired step time exceeds budget: {ratio:.3f}x')
         if s.get('vanilla_value_embeddings'):
             m = config['model']
             assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'
@@ -246,6 +272,17 @@ def preflight(s, directory):
 
 
 def finished(s, out, ckpt):
+    stop = out/'STOPPED.json'
+    if stop.exists():
+        record = read(stop)
+        assert s['recipe'] == CONTRAST and record['run_id'] == s['run_id'] and record['source'] == s
+        assert record['step'] == s['ce_gate']['step'] and record['passed'] is False
+        assert record['validation_ce'] > record['baseline_ce'] - s['ce_gate']['min_improvement']
+        # This individual run has finished its registered early-stop decision.
+        # Transfer the decision and measured curve, with no model weights.
+        for name in ('latest.pt', 'best.pt'):
+            (ckpt/name).unlink(missing_ok=True)
+        return True
     if (out/'summary.json').exists():
         summary = read(out/'summary.json')
         assert summary['complete'] and summary['source'] == s and summary['run_id'] == s['run_id']
