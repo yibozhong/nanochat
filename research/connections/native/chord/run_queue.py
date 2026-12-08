@@ -234,13 +234,7 @@ def preflight(s, directory):
             elif channel_normalized:
                 m = config['model']
                 assert config['parameters'] == control_params + m['depth']*m['width']**2
-                if vanilla_trial == 'suffix_expert_evidence':
-                    # The registered suffix prior changes the initial output distribution.
-                    # The GPU test independently verifies equal backbone weights and base logits.
-                    assert math.isfinite(summary['initial_dev_ce'])
-                    report['initial_clean_dev_ce'] = [baseline['initial_dev_ce'], summary['initial_dev_ce']]
-                else:
-                    assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
+                assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params, kernel_benchmark='kernel-benchmark.json')
             else:
                 initial_ce = baseline['initial_dev_ce']
