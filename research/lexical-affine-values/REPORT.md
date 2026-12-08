@@ -17,4 +17,11 @@ GTA 在多视角视觉中用已知相机几何对齐注意力的源与接收坐�
 配对 vanilla a2793a7e，同一 seed 42、8 层 × 512、FineWeb-Edu packed 2K、全词表 NTP、FA2、30,518 步和 1,000,013,824 tokens。GPU 测试用逐对坐标显式展开检验前向与反向、恒等初始化、因果遮蔽、KV cache 和优化器分组。同一 GPU 先做 2→40 步断点恢复及匹配吞吐，时间开销上限为 15%。正式第 7,750 步需 dev CE ≤ 3.6979356122 才继续。1B 终点 CE ≤ 3.2626530242 达到 0.03 改善，≤ 3.2089092016 达到约定的 Chord 量级。
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-lexical-affine-values-s42-1b](configs/b5077fd6.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->

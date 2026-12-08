@@ -18,12 +18,30 @@ Allauzen 与 Riley 已在语音识别 n-gram LM 中用 Bayesian interpolation �
 
 基线 `a2793a7e`，同一 vanilla 主干与初始化、seed 42、FineWeb-Edu packed 2K、30,518 × 32,768 tokens。两臂完整词表概率都归一化，验证和测试使用实际下一词的平均负 log 概率。预检用按位置枚举的独立参考检验后缀及证据，用完整词表计算检验生产损失和梯度，覆盖因果、任意标签、KV 缓存、模型/优化器恢复。H100/H200 同卡 40 步对照的第 11–39 步，实验单步耗时至多比 vanilla 多 15%。第 7,750 步 clean dev CE 需 ≤ 3.6979356122 才继续；1B 时 ≤ 3.2626530242 为明确改善，≤ 3.2089092016 达到约定的 Chord 量级。门槛按基线原始精度计算。[基线协议及曲线](../channel-normalized-attention/vanilla-1b.json)
 
+## 实测结果
+
+第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.722740650，同点 vanilla 为 3.727935612。NVIDIA H100 80GB HBM3 同卡短测中，实验为 460,975 tokens/s，vanilla 为 488,265 tokens/s，单步耗时增加 5.92%。作业按预登记门槛停止并正常回传。已清理该组 checkpoint，结果与配置保留。[配对数据](comparison.json) · [W&B](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/534e9270)
+
 <!-- sync:begin -->
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [vanilla-local-suffix-evidence-s42-1b](configs/534e9270.json) | 排队 | — | — | — | a2793a7e |
+| [vanilla-local-suffix-evidence-s42-1b](configs/534e9270.json) | 主动终止 | 253952000 | 3.72274 | -0.00519 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
 
 [完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: 534e9270@主动终止@253952000@3.72274@-0.00519 -->
+
+**实测结论** 32 个训练后的共同验证点中，有 32 个低于 vanilla。最小 ΔCE 为 -0.44927（第 50 步），停止点 ΔCE 为 -0.00519。
+
+**分析** 从零初始化时，给已出现过的后继分配额外概率可立即降低 CE。第 500 步还领先 0.23057，到第 1,000 步只剩 0.01413，到判定点剩 0.00519。在本配方中，这项局部统计先验对早期预测帮助很大，随着主干学习，其净收益迅速收窄。
+
+**待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
+
+<!-- agent:end -->

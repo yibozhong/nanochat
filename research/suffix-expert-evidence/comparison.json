@@ -1,0 +1,41 @@
+{
+  "run_id": "534e9270",
+  "baseline_run": "a2793a7e",
+  "job": "9321465.0",
+  "group": "suffix-expert-evidence",
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "ce_gate": {
+    "run_id": "534e9270",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.722740650177002,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": -0.005194962024688721,
+    "min_improvement": 0.03,
+    "passed": false
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 488265.0676739226,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.669376254081726
+      },
+      "suffix_expert_evidence": {
+        "tokens_per_second": 460975.4609984737,
+        "peak_allocated_bytes": 5805019136,
+        "clean_dev_ce": 6.193225860595703
+      }
+    },
+    "step_time_ratio": 1.0591996949606375,
+    "max_ratio": 1.15
+  },
+  "complete": false,
+  "step": 7750,
+  "tokens": 253952000,
+  "validation_ce": 3.722740650177002,
+  "reason": "Quarter-budget clean dev CE improvement below the registered minimum",
+  "baseline_ce": 3.7279356122016907,
+  "delta": -0.005194962024688721
+}
