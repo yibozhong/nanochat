@@ -218,9 +218,10 @@ def preflight(s, directory):
                 if vanilla_trial in ('depth_slope_values', 'lexical_depth_observation'):
                     extra += ((shape['depth']+1)//2)*d
                 if vanilla_trial in ('lexical_signature_values', 'writer_expiry'):
-                    extra = ((shape['depth']+1)//2)*(v*d+12*shape['heads'])
-                if vanilla_trial == 'writer_expiry':
-                    extra += sites*2*(d+groups)
+                    assert shape['vanilla_value_embeddings'] == s['vanilla_value_embeddings']
+                    extra = ((shape['depth']+1)//2)*(v*d+12*shape['heads']) if s['vanilla_value_embeddings'] else 0
+                    if vanilla_trial == 'writer_expiry':
+                        extra += sites*2*(d+groups)
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6

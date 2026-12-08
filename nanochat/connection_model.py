@@ -89,9 +89,11 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
-        if self.writer_expiry and (not self.vanilla_value_embeddings or self.lexical_signature_values
-                                   or self.residual_mode != 'vanilla' or self.width % (2*self.heads)):
-            raise ValueError('Writer expiry requires native VE on vanilla with even head width')
+        if self.writer_expiry and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.width % (2*self.heads)
+                or self.attention_kernel != 'original' or self.depth_regression or self.lexical_signature_values
+                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Writer expiry requires the ordinary vanilla backbone with even head width')
         if self.lexical_signature_values and (not self.vanilla_value_embeddings or self.width % 8
                                               or self.residual_mode != 'vanilla'):
             raise ValueError('Lexical signatures require vanilla value embeddings and width divisible by eight')

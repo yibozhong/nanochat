@@ -595,7 +595,7 @@ def main():
         assert gate_step == 7750 and gate_step < a.steps and ce_gate['min_improvement'] == 0.03
         gate_reference = baseline_ce[gate_step * BATCH_TOKENS]
         gate_baseline = source['baseline_run']
-        if c.lexical_signature_values or c.writer_expiry:
+        if c.vanilla_value_embeddings:
             target = json.loads(Path(source['gate_curve']).read_text())
             assert target['project'] == source['baseline_project'] and target['run_id'] == source['gate_baseline_run'] == 'a2793a7e'
             # Compare the identical plain backbone after removing the two VE optimizer anchors.

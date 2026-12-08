@@ -29,6 +29,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
+                  'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_lexical_depth_observation': 'lexical_depth_observation',
                   'vanilla_depth_regression': 'depth_regression',
                   'vanilla_depth_slope_values': 'depth_slope_values'}
@@ -100,8 +101,8 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         vanilla_value_embeddings = True
         source.update(baseline_curve='research/lexical-signature-values/vanilla-ve-1b.json',
                       gate_baseline_run='a2793a7e', gate_curve='research/channel-normalized-attention/vanilla-1b.json')
-    if recipe == 'vanilla_writer_expiry':
-        source.update(expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
+    if VANILLA_TRIALS.get(recipe) == 'writer_expiry':
+        source.update(vanilla_value_embeddings=vanilla_value_embeddings, expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
     if recipe == 'vanilla_lexical_depth_observation':
         source.update(depth_slope_control='5227dfb4', lexical_capacity_control='ff02097b',
                       observation_offset=1., observation_weight=1., observation_blocks_per_stage=2)

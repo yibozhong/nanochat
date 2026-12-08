@@ -1,6 +1,7 @@
 """Check lifetime bookkeeping against all historical writes, and the actual VE decoder."""
 from dataclasses import replace
 
+import pytest
 import torch
 
 from nanochat.connection_cost import model_cost
@@ -48,9 +49,10 @@ def test_every_read_and_gradient_match_literal_lifetime_sums(gpu):
         torch.testing.assert_close(left,right,rtol=5e-5,atol=5e-6)
 
 
-def test_ve_pair_initialization_causality_cache_and_optimizer(gpu):
+@pytest.mark.parametrize('use_ve', [False, True])
+def test_pair_initialization_causality_cache_and_optimizer(gpu, use_ve):
     cfg = ConnectionConfig(depth=4,width=128,heads=2,sequence_length=32,vocab_size=256,
-                           streams=1,vanilla_value_embeddings=True,residual_projection_init='zero')
+                           streams=1,vanilla_value_embeddings=use_ve,residual_projection_init='zero')
     parent = make(cfg,perturb=False)
     seed_all(42)
     model = make(replace(cfg,writer_expiry=True),perturb=False)
@@ -71,8 +73,10 @@ def test_ve_pair_initialization_causality_cache_and_optimizer(gpu):
                              for lo,hi in ((0,7),(7,8),(8,16))],dim=1)
         assert cache.get_pos()==ids.size(1) and (decoded-active).norm() < .025*active.norm()
     cost = model_cost(model.config); other = model_cost(cfg)
-    assert cost['value_embedding_parameters']==other['value_embedding_parameters']
-    assert cost['additional_parameters']-other['additional_parameters']==model.expiry_controls.numel()
+    assert bool(model.value_embeds) == use_ve
+    assert any(b.attn.ve_gate is not None for b in model.blocks) == use_ve
+    assert cost['value_embedding_parameters']==other.get('value_embedding_parameters', 0)
+    assert cost['additional_parameters']-other.get('additional_parameters', 0)==model.expiry_controls.numel()
     assert sum(p.numel() for p in model.parameters())-sum(p.numel() for p in parent.parameters())==model.expiry_controls.numel()
     opt,_ = optimizer_for(model)
     routing, = [group for group in opt.param_groups if any(p is model.expiry_controls for p in group['params'])]
