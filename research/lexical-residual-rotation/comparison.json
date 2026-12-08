@@ -1,0 +1,41 @@
+{
+  "run_id": "46a2a74d",
+  "baseline_run": "a2793a7e",
+  "job": "9321420.0",
+  "group": "lexical-residual-rotation",
+  "gpu": "NVIDIA H200",
+  "ce_gate": {
+    "run_id": "46a2a74d",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.795800268650055,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": 0.06786465644836426,
+    "min_improvement": 0.03,
+    "passed": false
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 506957.4025163176,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.669386982917786
+      },
+      "lexical_residual_rotation": {
+        "tokens_per_second": 495634.1474867361,
+        "peak_allocated_bytes": 6408464896,
+        "clean_dev_ce": 6.619768023490906
+      }
+    },
+    "step_time_ratio": 1.0228459945445638,
+    "max_ratio": 1.15
+  },
+  "complete": false,
+  "step": 7750,
+  "tokens": 253952000,
+  "validation_ce": 3.795800268650055,
+  "reason": "Quarter-budget clean dev CE improvement below the registered minimum",
+  "baseline_ce": 3.7279356122016907,
+  "delta": 0.06786465644836426
+}

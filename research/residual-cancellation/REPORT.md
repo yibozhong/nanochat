@@ -13,4 +13,11 @@ CReLU 在卷积层内保留相反符号的响应；本实验统计同一特征�
 对照 vanilla `a2793a7e`。FineWeb-Edu packed 2K，seed 42 从零，8 层 × 512、4 头，零初始化 Attention 输出与 FFN down，每步 32,768 tokens，共 30,518 步。同卡预检比较第 11–39 步耗时，最多增加 15%，并核验独立公式、梯度、等价初始化、因果、KV 缓存和断点恢复。第 7,750 步验证 CE 须 ≤ 3.6979356122 才继续。完整 1B 的 CE ≤ 3.2626530242 为明确改善，≤ 3.2089092016 达到 Chord 改善的九成。按基线全精度判定。[参考曲线和协议](../channel-normalized-attention/vanilla-1b.json)
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-cancellation-read-s42-1b](configs/0115337c.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
