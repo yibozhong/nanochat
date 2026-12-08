@@ -201,6 +201,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--suffix-expert-evidence', action='store_true', default=None)
     p.add_argument('--residual-cancellation', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
     p.add_argument('--run-id', default=None)
@@ -292,10 +293,12 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.vanilla_value_embeddings is None:
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
+    if a.suffix_expert_evidence is None:
+        a.suffix_expert_evidence = bool(a.resume and state['config'].get('suffix_expert_evidence'))
     if a.residual_cancellation is None:
         a.residual_cancellation = bool(a.resume and state['config'].get('residual_cancellation'))
     c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
-                       residual_cancellation=a.residual_cancellation,
+                       residual_cancellation=a.residual_cancellation, suffix_expert_evidence=a.suffix_expert_evidence,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
@@ -366,6 +369,8 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.suffix_expert_evidence != (source.get('model_variant') == 'suffix_expert_evidence'):
+        p.error('Suffix evidence readout differs from the submission manifest')
     if a.formal_training and c.residual_cancellation != (source.get('model_variant') == 'residual_cancellation'):
         p.error('Cancellation read configuration differs from the submission manifest')
     if a.formal_training and source.get('historical_strength'):
@@ -513,6 +518,8 @@ def main():
         optimizer_groups=initial_groups,
         loss='full-token full-vocabulary CCE; no gradient filtering',
         references='research/connections/references.json')
+    if c.suffix_expert_evidence:
+        config['output_distribution'] = 'local longest suffix with prequential neural-vs-copy likelihood evidence'
     if a.chord_kernel != 'current':
         config['chord_kernel'] = a.chord_kernel
     from nanochat.connection_cost import model_cost
@@ -567,7 +574,7 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
-    if a.formal_training and c.residual_cancellation:
+    if a.formal_training and (c.residual_cancellation or c.suffix_expert_evidence):
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']

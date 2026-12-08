@@ -83,9 +83,12 @@ class ConnectionConfig:
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
     residual_cancellation: bool = False
+    suffix_expert_evidence: bool = False
 
     def __post_init__(self):
-        if self.residual_cancellation and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.suffix_expert_evidence and self.residual_cancellation:
+            raise ValueError('Select a single registered vanilla trial')
+        if (self.residual_cancellation or self.suffix_expert_evidence) and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -656,6 +659,9 @@ class ConnectionModel(nn.Module):
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
         self.prediction_sum = future_prediction_sum
+        if config.suffix_expert_evidence:
+            from nanochat.suffix_evidence import SuffixEvidenceHead
+            self.suffix_head = SuffixEvidenceHead(config.width, config.vocab_size)
         if config.residual_cancellation:
             self.final_cancellation_gain = nn.Parameter(torch.zeros(config.width))
         self.compiled_steps = None
@@ -685,6 +691,8 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
+        if self.config.suffix_expert_evidence and compile_blocks:
+            self.suffix_head.match = torch.compile(self.suffix_head.match, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -765,6 +773,15 @@ class ConnectionModel(nn.Module):
     def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction="mean", *, input_embeddings=None):
         h = (self.hidden(idx, kv_cache) if input_embeddings is None else
              self.hidden_from_embeddings(input_embeddings, idx, kv_cache))
+        if self.config.suffix_expert_evidence:
+            idx = idx.long()
+            if targets is not None and not dense and kv_cache is None:
+                return self.suffix_head.loss(idx, h, self.lm_head.weight.to(h.dtype), targets, loss_reduction)
+            log_probs = self.suffix_head.log_probs(idx, h, self.readout(h), kv_cache)
+            if targets is None:
+                return log_probs
+            loss = F.nll_loss(log_probs.flatten(0, 1), targets.flatten(), reduction=loss_reduction)
+            return loss.view_as(targets) if loss_reduction == 'none' else loss
         return self.readout(h, targets, dense, loss_reduction)
 
     def readout(self, h, targets=None, dense=False, loss_reduction="mean", *, class_ids=None):
@@ -835,6 +852,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale', 'attn_cancellation_gain', 'mlp_cancellation_gain') else matrices).append(p)
+    if c.suffix_expert_evidence:
+        routing.extend(model.suffix_head.parameters())
     if c.residual_cancellation:
         routing.append(model.final_cancellation_gain)
     if model.stream_head is not None:

@@ -209,10 +209,17 @@ def preflight(s, directory):
             control_params = read(control/'config.json')['parameters']
             if vanilla_trial:
                 shape = config['model']
-                extra = 2*shape['depth']*shape['width'] if vanilla_trial == 'residual_cancellation' else 0
+                extra = {'residual_cancellation': 2*shape['depth']*shape['width'],
+                         'suffix_expert_evidence': shape['width']+3}[vanilla_trial]
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
-                assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
+                if vanilla_trial == 'suffix_expert_evidence':
+                    # The registered suffix prior changes the initial output distribution.
+                    # The GPU test independently verifies equal backbone weights and base logits.
+                    assert math.isfinite(summary['initial_dev_ce'])
+                    report['initial_clean_dev_ce'] = [baseline['initial_dev_ce'], summary['initial_dev_ce']]
+                else:
+                    assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params)
             elif future_prediction:
                 objective = config['protocol']['future_latent']
@@ -227,7 +234,13 @@ def preflight(s, directory):
             elif channel_normalized:
                 m = config['model']
                 assert config['parameters'] == control_params + m['depth']*m['width']**2
-                assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
+                if vanilla_trial == 'suffix_expert_evidence':
+                    # The registered suffix prior changes the initial output distribution.
+                    # The GPU test independently verifies equal backbone weights and base logits.
+                    assert math.isfinite(summary['initial_dev_ce'])
+                    report['initial_clean_dev_ce'] = [baseline['initial_dev_ce'], summary['initial_dev_ce']]
+                else:
+                    assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params, kernel_benchmark='kernel-benchmark.json')
             else:
                 initial_ce = baseline['initial_dev_ce']

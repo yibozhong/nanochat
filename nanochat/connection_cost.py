@@ -200,6 +200,17 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             estimated_evaluation_flops=c.feedback_eval_passes*backbone+head+(c.feedback_eval_passes-1)*fusion,
             additional_parameters=d*d, expected_training_passes=p,
             accounting='FMA=2; only final backbone pass and head have backward. Final fusion has weight gradient only (detached input); earlier fusion passes have no backward. Default averages 15% P1 / 85% P2. Excludes elementwise work, optimizer and checkpoint recomputation.')
+    if getattr(c, 'suffix_expert_evidence', False):
+        gate = 2*batch*t*d
+        observed = 2*batch*(t-1)*d
+        return dict(estimated_forward_flops=forward+gate+observed,
+            estimated_training_flops=3*(forward+gate)+observed,
+            components_forward=dict(backbone_projections=projections, vocab_head=head, attention=attention,
+                                    suffix_prior=gate, observed_token_logits=observed),
+            additional_parameters=d+3,
+            accounting='FMA=2. Includes the context gate projection and the detached observed-token logits. '
+                       'Integer sorting, indexing, softmax/mixture arithmetic and optimizer are excluded. '
+                       'Measure complete step time and allocated memory on the same GPU.')
     if getattr(c, 'residual_cancellation', False):
         # Absolute-value writes add once; each read subtracts, scales twice and adds.
         arithmetic = batch*t*d*(2*depth)*5
