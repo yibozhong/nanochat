@@ -211,15 +211,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             accounting='FMA=2. Includes the context gate projection and the detached observed-token logits. '
                        'Integer sorting, indexing, softmax/mixture arithmetic and optimizer are excluded. '
                        'Measure complete step time and allocated memory on the same GPU.')
-    if getattr(c, 'residual_cancellation', False):
-        # Absolute-value writes add once; each read subtracts, scales twice and adds.
-        arithmetic = batch*t*d*(2*depth)*5
-        return dict(estimated_forward_flops=forward+arithmetic, estimated_training_flops=3*(forward+arithmetic),
-            components_forward=dict(backbone_projections=projections, vocab_head=head,
-                                    attention=attention, cancellation_arithmetic=arithmetic),
-            additional_parameters=2*depth*d, magnitude_state_bytes=batch*t*d*activation_bytes,
-            accounting='FMA=2. Includes the arithmetic for the absolute-value sum and cancellation reads. '
-                       'Backward estimated at 2x forward. Excludes absolute values, comparisons and optimizer.')
     if c.variant=='skip_scale':
         # Relative to vanilla's already-present residual adds: one multiply
         # forward; dx multiply plus dscale multiply/reduction in backward.

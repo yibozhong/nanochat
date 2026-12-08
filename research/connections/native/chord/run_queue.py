@@ -209,18 +209,13 @@ def preflight(s, directory):
             control_params = read(control/'config.json')['parameters']
             if vanilla_trial:
                 shape = config['model']
-                extra = {'residual_cancellation': 2*shape['depth']*shape['width'],
-                         'suffix_expert_evidence': shape['width']+3}[vanilla_trial]
+                extra = shape['width'] + 3
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
-                if vanilla_trial == 'suffix_expert_evidence':
-                    # The registered suffix prior changes the initial output distribution.
-                    # The GPU test independently verifies equal backbone weights and base logits.
-                    assert math.isfinite(summary['initial_dev_ce'])
-                    report['initial_clean_dev_ce'] = [baseline['initial_dev_ce'], summary['initial_dev_ce']]
-                else:
-                    assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
-                report.update(parameters=config['parameters'], vanilla_parameters=control_params)
+                # The suffix prior changes initial probabilities. The GPU test compares the base logits separately.
+                assert math.isfinite(summary['initial_dev_ce'])
+                report.update(parameters=config['parameters'], vanilla_parameters=control_params,
+                              initial_clean_dev_ce=[baseline['initial_dev_ce'], summary['initial_dev_ce']])
             elif future_prediction:
                 objective = config['protocol']['future_latent']
                 assert objective['target'] == s['future_latent_target'] and objective['horizon'] == s['future_latent_horizon']

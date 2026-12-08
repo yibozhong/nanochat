@@ -185,7 +185,7 @@ class ReportsTest(unittest.TestCase):
 
     def test_ce_early_stop_is_terminal_only_for_its_own_run(self):
         data = dict(data_uri='test', manifest=dict(dataset_revision='v', tokenizer={}))
-        s = launcher.make_source('vanilla_residual_cancellation', 'key', STEPS, 'residual-cancellation',
+        s = launcher.make_source('vanilla_suffix_expert_evidence', 'key', STEPS, 'suffix-expert-evidence',
                                  'test', 'a2793a7e', 'fixture', data)
         rid = s['run_id']
         gate = dict(step=7750, tokens=7750*BATCH_TOKENS, run_id=rid, passed=False,
@@ -255,7 +255,7 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
-            'vanilla_residual_cancellation', 'vanilla_suffix_expert_evidence',
+            'vanilla_suffix_expert_evidence',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()

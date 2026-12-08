@@ -82,13 +82,10 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
-    residual_cancellation: bool = False
     suffix_expert_evidence: bool = False
 
     def __post_init__(self):
-        if self.suffix_expert_evidence and self.residual_cancellation:
-            raise ValueError('Select a single registered vanilla trial')
-        if (self.residual_cancellation or self.suffix_expert_evidence) and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.suffix_expert_evidence and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -372,6 +369,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('residual_cancellation', False):
+            raise ValueError('Use the archived residual cancellation revision for this checkpoint')
         if config.pop('lexical_residual_rotation', False):
             raise ValueError('Use the archived lexical residual rotation revision for this checkpoint')
         if config.pop('ffn_depth_memory', False):
@@ -456,22 +455,12 @@ def future_prediction_sum(prediction, normalized_target, valid):
     return ((predicted - normalized_target).square().mean(-1) * valid).sum()
 
 
-def cancellation_read(h, magnitude, gain):
-    # The smaller of the total positive and total negative writes on each coordinate.
-    # Keep the broadcast gain gradient reduction in FP32.
-    cancelled = (magnitude.float() - h.float().abs()).clamp_min(0) * 0.5
-    return (h.float() + gain * cancelled).to(h.dtype)
-
-
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
-        if config.residual_cancellation:
-            self.attn_cancellation_gain = nn.Parameter(torch.zeros(config.width)) if index else None
-            self.mlp_cancellation_gain = nn.Parameter(torch.zeros(config.width))
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
         self.recompute_chord_force = config.recompute_chord_force
@@ -536,17 +525,7 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, magnitude=None):
-        if magnitude is not None:
-            query = x
-            if self.attn_cancellation_gain is not None:
-                query = cancellation_read(x, magnitude, self.attn_cancellation_gain)
-            attn = self.attention_branch(query, cos, sin, kv_cache)
-            x = x + attn
-            magnitude = magnitude + attn.abs()
-            h_read = cancellation_read(x, magnitude, self.mlp_cancellation_gain)
-            mlp = self.mlp_branch(h_read)
-            return x + mlp, magnitude + mlp.abs()
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
@@ -663,8 +642,6 @@ class ConnectionModel(nn.Module):
         if config.suffix_expert_evidence:
             from nanochat.suffix_evidence import SuffixEvidenceHead
             self.suffix_head = SuffixEvidenceHead(config.width, config.vocab_size)
-        if config.residual_cancellation:
-            self.final_cancellation_gain = nn.Parameter(torch.zeros(config.width))
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -724,11 +701,8 @@ class ConnectionModel(nn.Module):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
-        magnitude = x.abs() if self.config.residual_cancellation else None
         for i, b in enumerate(self.blocks):
             ve_args = {}
-            if magnitude is not None:
-                ve_args['magnitude'] = magnitude
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
@@ -742,8 +716,6 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
-            if magnitude is not None:
-                x, magnitude = x
             if predictions is not None:
                 x, prediction = x
                 predictions.append(prediction)
@@ -751,8 +723,6 @@ class ConnectionModel(nn.Module):
                 x.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x)
-        if magnitude is not None:
-            x = cancellation_read(x, magnitude, self.final_cancellation_gain)
         if self.stream_head is not None:
             x = self.stream_head(x)
         if predictions is not None:
@@ -852,11 +822,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
-                or name in ('attn_skip_scale', 'mlp_skip_scale', 'attn_cancellation_gain', 'mlp_cancellation_gain') else matrices).append(p)
+                or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.suffix_expert_evidence:
         routing.extend(model.suffix_head.parameters())
-    if c.residual_cancellation:
-        routing.append(model.final_cancellation_gain)
     if model.stream_head is not None:
         routing.extend(model.stream_head.parameters())
     if c.variant in ('attnres','attnres_scale') or c.chord_attnres:
