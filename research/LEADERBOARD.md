@@ -21,4 +21,5 @@ vanilla · 8 层 × 512 · context 2048 · seed 42
 | vanilla-attnres-zero-s42-1b (d38f2bd0) | [residual-mechanisms](residual-mechanisms/REPORT.md) | 3.20451 | -0.08814 | a2793a7e |
 | chord-token-dependent-v0-zero-parallel-transport-s42-1b (649f80ab) | [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) | 3.20739 | 0.00016 | aa44a2d7 |
 | vanilla-mhc-zero-s42-1b (b4e0525d) | [residual-mechanisms](residual-mechanisms/REPORT.md) | 3.23794 | -0.05472 | a2793a7e |
+| vanilla-depth-regression-s42-1b (51e54c84) | [depth-regression](depth-regression/REPORT.md) | 3.25457 | -0.03808 | a2793a7e |
 | vanilla-baseline-zero-s42-1b (a2793a7e) | [residual-mechanisms](residual-mechanisms/REPORT.md) | 3.29265 | 0.00000 | self |

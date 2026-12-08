@@ -17,4 +17,11 @@ Engram 和 SCONE 已在现代语言模型用过 n-gram 记忆。Chorus 复用短
 同一 vanilla a2793a7e、seed 42、FineWeb-Edu packed 2K、8 层 × 512、FA2、32,768 tokens/步、30,518 步。GPU 预检对照逐位置标量寻址、响应函数导数、初始恒等、因果与 KV cache、全模型参数归组和有限梯度；做 2→40 步恢复和同卡速度对照，容许单步开销最多 15%。正式第 7,750 步验证 CE ≤3.6979356122 才继续。完整 1B 的 CE ≤3.2626530242 为明确改善，≤3.2089092016 达到预注册的 Chord 量级。
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-ngram-response-s42-1b](configs/a8967945.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->

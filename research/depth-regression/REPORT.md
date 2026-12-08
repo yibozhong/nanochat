@@ -16,12 +16,36 @@ AttnRes 在已保存的层输出上做 softmax；Low-Rank Attention Residuals �
 
 基线 vanilla a2793a7e，seed 42，FineWeb-Edu packed 2K，32,768 tokens/步、30,518 步。GPU 预检用显式 2×2 正规方程比对流式解和梯度，并检验初始恒等、因果、KV cache、2→40 步恢复和同卡吞吐。相对耗时上限 1.15 倍。第 7,750 步 dev CE ≤3.6979356122 才继续。完整 1B 达到 CE ≤3.2626530242 视为明确改善，≤3.2089092016 达到预先约定的 Chord 量级。
 
+## 1B 结果
+
+| 指标 | vanilla | 深度回归 | 实验减 vanilla |
+|---|---:|---:|---:|
+| 2.54 亿 tokens 验证 CE | 3.727936 | 3.684173 | −0.043763 |
+| 1B 终点验证 CE | 3.292653 | 3.254570 | −0.038083 |
+| 1B 终点测试 CE | 3.279382 | 3.238169 | −0.041213 |
+
+两臂验证使用同一批 131,072 tokens，测试使用同一批 2,097,152 tokens。第 30,518 步同时为该 run 最佳验证步。H100 同卡短测 vanilla 为 485,710 tokens/s，深度回归为 433,989 tokens/s（单步 +11.92%）；峰值分配显存分别为 5.77 和 6.83 GB。最初的实现单步慢 18.95%。融合末端读出、把等价的 AdamW 小参数合并存储后，通过相同的算力门槛并正式开训。已核验并保留 staging 中的 latest 和 best。[配对数据](comparison.json) · [正式 W&B run](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/51e54c84)
+
 <!-- sync:begin -->
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [vanilla-depth-regression-s42-1b](configs/51e54c84.json) | 准备中 | — | — | — | a2793a7e |
+| [vanilla-depth-regression-s42-1b](configs/51e54c84.json) | 已完成 | 1000013824 | 3.25457 | -0.03808 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
 
 [完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: 51e54c84@已完成@1000013824@3.25457@-0.03808 -->
+
+**实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。保留此方法与权重。
+
+**分析** 中后期曲线持续低于基线，单一末点的波动不足以解释保留判定。读写规则与可学习的初始词元斜率在这一配置中同时启用，结果衡量二者的合计贡献。
+
+**待验证** 可用相同预算分别固定词元斜率或深度坐标，检验收益来源。当前对照使用 seed 42。
+
+<!-- agent:end -->

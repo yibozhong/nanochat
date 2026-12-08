@@ -1,0 +1,83 @@
+{
+  "run_id": "51e54c84",
+  "baseline_run": "a2793a7e",
+  "job": "9321597.0",
+  "group": "depth-regression",
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "ce_gate": {
+    "run_id": "51e54c84",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.684172570705414,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": -0.043763041496276855,
+    "min_improvement": 0.03,
+    "passed": true
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 485710.16195630754,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.669163942337036
+      },
+      "depth_regression": {
+        "tokens_per_second": 433989.37678458536,
+        "peak_allocated_bytes": 6832312320,
+        "clean_dev_ce": 6.654895663261414
+      }
+    },
+    "step_time_ratio": 1.1191752331702678,
+    "max_ratio": 1.15
+  },
+  "complete": true,
+  "step": 30518,
+  "tokens": 1000013824,
+  "validation_ce": 3.254570424556732,
+  "test_ce": 3.2381694205105305,
+  "baseline_ce": 3.2926530241966248,
+  "delta": -0.03808259963989258,
+  "full_budget_comparison": {
+    "validation_ce": 3.254570424556732,
+    "baseline_ce": 3.2926530241966248,
+    "chord_ce": 3.199604332447052,
+    "difference_vs_chord": 0.054966092109680176,
+    "fraction_of_chord_gain": 0.40927603520086503,
+    "last_100m_mean_delta": -0.03829758933612278,
+    "paired_points": 124,
+    "favorable_points": 124,
+    "last100m_points": 14,
+    "gate": {
+      "run_id": "51e54c84",
+      "step": 7750,
+      "tokens": 253952000,
+      "validation_ce": 3.684172570705414,
+      "baseline_run": "a2793a7e",
+      "baseline_ce": 3.7279356122016907,
+      "delta": -0.043763041496276855,
+      "min_improvement": 0.03,
+      "passed": true
+    },
+    "test_ce": 3.2381694205105305,
+    "best_selected_test_ce": 3.2381694242358208,
+    "checkpoints": {
+      "latest.pt": {
+        "bytes": 604425933
+      },
+      "best.pt": {
+        "bytes": 234976153
+      }
+    },
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "step_ratio": 1.1191752331702678,
+    "baseline_test_ce": 3.2793822698295116,
+    "test_delta": -0.04121284931898117,
+    "dev_tokens": 131072,
+    "test_tokens": 2097152,
+    "best_dev_step": 30518,
+    "achieved_chord_scale": false,
+    "training_seconds": 2303.4890254810452,
+    "elapsed_seconds": 2894.1374040581286
+  }
+}
