@@ -247,20 +247,31 @@ def _dkvg_kernel(
             q = _load(Q + b * SQ + h * D, i, c, NQ, HQ, D)
             u, w = _adjoints(DY + dst, Y + dst, INV + dst, i, c, NQ, HQ, D)
             pivot = tl.load(MAX + (b * HQ + h) * NQ + i, i < NQ, other=0.0)
-            scores = _scores(q, k, i, j, NK - NQ, NK, WINDOW, SCALE * 1.4426950408889634)
-            p = tl.where(i[:, None] < NQ, tl.exp2(scores - pivot[:, None]), 0.0)
             if QUERY_GATE:
+                # Keep the tile key-major through the score and gradient GEMMs.
+                # This avoids transposing four live accumulator layouts on Hopper.
+                distance = i[None, :] + NK - NQ - j[:, None]
+                allowed = (distance >= 0) & (i[None, :] < NQ) & (j[:, None] < NK)
+                if WINDOW >= 0:
+                    allowed = allowed & (distance <= WINDOW)
+                scores_t = tl.dot(k, tl.trans(q)) * (SCALE * 1.4426950408889634)
+                p_t = tl.where(allowed, tl.exp2(scores_t - pivot[None, :]), 0.0)
                 select = _load(U + b * SU + h * D, i, c, NQ, HQ, D).to(tl.float32)
                 base_u = (u * (1.0 - select)).to(k.dtype)
                 base_w = tl.sum(w * (1.0 - select), 1)
                 u, w = u * select, w * select
-            dp = _score_grad(u.to(k.dtype), w.to(k.dtype), gv, g.to(k.dtype))
-            if QUERY_GATE:
-                dp += tl.dot(base_u, tl.trans(v)) + base_w[:, None]
-                d_base = tl.dot(tl.trans(p.to(k.dtype)), base_u, d_base)
-            ds = p * dp
-            dk = tl.dot(tl.trans(ds.to(k.dtype)), q, dk)
-            pt = tl.trans(p.to(k.dtype))
+                dp_t = _score_grad(gv, g.to(k.dtype), u.to(k.dtype), w.to(k.dtype))
+                dp_t += tl.dot(v, tl.trans(base_u)) + base_w[None, :]
+                pt = p_t.to(k.dtype)
+                ds_t = (p_t * dp_t).to(k.dtype)
+                d_base = tl.dot(pt, base_u, d_base)
+            else:
+                scores = _scores(q, k, i, j, NK - NQ, NK, WINDOW, SCALE * 1.4426950408889634)
+                p = tl.where(i[:, None] < NQ, tl.exp2(scores - pivot[:, None]), 0.0)
+                dp = _score_grad(u.to(k.dtype), w.to(k.dtype), gv, g.to(k.dtype))
+                pt = tl.trans(p.to(k.dtype))
+                ds_t = tl.trans((p * dp).to(k.dtype))
+            dk = tl.dot(ds_t, q, dk)
             d_num = tl.dot(pt, u.to(k.dtype), d_num)
             d_den = tl.dot(pt, w.to(k.dtype), d_den)
     dst = (b * NK * HK + kh) * D
@@ -333,13 +344,17 @@ class _ChannelAttention(torch.autograd.Function):
         du = torch.empty_like(u, memory_format=torch.contiguous_format) if u is not None else None
         select = q if u is None else u
         args = _launch_args(q, k, v, g, u, ctx.window)
-        b, t, h, _ = q.shape
-        _dq_kernel[(triton.cdiv(t, 32), b * h)](
+        b, t, h, d = q.shape
+        wide_query = u is not None and d == 128
+        block = 64 if wide_query else 32
+        stages = 1 if wide_query else 2
+        _dq_kernel[(triton.cdiv(t, block), b * h)](
             q, k, v, g, select, y, pivot, inv, dy, dq, slope, dq if du is None else du,
-            **args, M=32, N=32, num_warps=4, num_stages=2
+            **args, M=block, N=32, num_warps=4, num_stages=stages
         )
-        _dkvg_kernel[(triton.cdiv(k.size(1), 32), b * k.size(2))](
-            q, k, v, g, select, y, pivot, inv, dy, dk, dv, dg, **args, M=32, N=32, num_warps=4, num_stages=2
+        _dkvg_kernel[(triton.cdiv(k.size(1), block), b * k.size(2))](
+            q, k, v, g, select, y, pivot, inv, dy, dk, dv, dg, **args,
+            M=block, N=block, num_warps=8 if wide_query else 4, num_stages=stages
         )
         return dq, dk, dv, dg, du, None
 
