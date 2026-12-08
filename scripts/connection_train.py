@@ -202,7 +202,6 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--residual-cancellation', action='store_true', default=None)
-    p.add_argument('--lexical-residual-rotation', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
     p.add_argument('--run-id', default=None)
     p.add_argument('--resume', default=None)
@@ -295,10 +294,8 @@ def main():
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
     if a.residual_cancellation is None:
         a.residual_cancellation = bool(a.resume and state['config'].get('residual_cancellation'))
-    if a.lexical_residual_rotation is None:
-        a.lexical_residual_rotation = bool(a.resume and state['config'].get('lexical_residual_rotation'))
     c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
-                       lexical_residual_rotation=a.lexical_residual_rotation, residual_cancellation=a.residual_cancellation,
+                       residual_cancellation=a.residual_cancellation,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
@@ -371,8 +368,6 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.residual_cancellation != (source.get('model_variant') == 'residual_cancellation'):
         p.error('Cancellation read configuration differs from the submission manifest')
-    if a.formal_training and c.lexical_residual_rotation != (source.get('model_variant') == 'lexical_residual_rotation'):
-        p.error('Token rotation configuration differs from the submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
     if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:
@@ -572,7 +567,7 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
-    if a.formal_training and (c.lexical_residual_rotation or c.residual_cancellation):
+    if a.formal_training and c.residual_cancellation:
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']

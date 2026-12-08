@@ -82,15 +82,10 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
-    lexical_residual_rotation: bool = False
     residual_cancellation: bool = False
 
     def __post_init__(self):
-        if self.residual_cancellation and self.lexical_residual_rotation:
-            raise ValueError('Select one vanilla trial per model')
-        if self.lexical_residual_rotation and self.width % 2:
-            raise ValueError('Token rotations require paired channels and the ordinary FFN')
-        if (self.lexical_residual_rotation or self.residual_cancellation) and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.residual_cancellation and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -374,6 +369,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('lexical_residual_rotation', False):
+            raise ValueError('Use the archived lexical residual rotation revision for this checkpoint')
         if config.pop('ffn_depth_memory', False):
             raise ValueError('Use the archived FFN depth memory revision for this checkpoint')
         if config.pop('ffn_attention_contrast', False):
@@ -456,26 +453,10 @@ def future_prediction_sum(prediction, normalized_target, valid):
     return ((predicted - normalized_target).square().mean(-1) * valid).sum()
 
 
-def rotation_coefficients(parameter):
-    """Cayley coordinates give cos(theta), sin(theta) with theta = 2 atan(parameter)."""
-    u = parameter.float()
-    sq = u.square()
-    inv = (1 + sq).reciprocal()
-    return ((1 - sq) * inv).to(parameter.dtype), (2 * u * inv).to(parameter.dtype)
-
-
 def cancellation_read(h, magnitude, gain):
     # The smaller of the total positive and total negative writes on each coordinate.
     cancelled = (magnitude - h.abs()).clamp_min(0) * 0.5
     return h + gain.to(h.dtype) * cancelled
-
-
-def rotated_write(h, update, rotation):
-    cosine, sine = rotation
-    # Combine in FP32, round the rotated branch to the residual precision.
-    a, b = update.float().chunk(2, dim=-1)
-    rotated = torch.cat((cosine * a - sine * b, sine * a + cosine * b), dim=-1)
-    return h + rotated.to(h.dtype)
 
 
 class ConnectionBlock(Block):
@@ -551,7 +532,7 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, rotation=None, magnitude=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, magnitude=None):
         if magnitude is not None:
             query = x
             if self.attn_cancellation_gain is not None:
@@ -562,9 +543,6 @@ class ConnectionBlock(Block):
             h_read = cancellation_read(x, magnitude, self.mlp_cancellation_gain)
             mlp = self.mlp_branch(h_read)
             return x + mlp, magnitude + mlp.abs()
-        if rotation is not None:
-            x = rotated_write(x, self.attention_branch(x, cos, sin, kv_cache), rotation)
-            return rotated_write(x, self.mlp(norm(x)), rotation)
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
@@ -680,11 +658,6 @@ class ConnectionModel(nn.Module):
         self.prediction_sum = future_prediction_sum
         if config.residual_cancellation:
             self.final_cancellation_gain = nn.Parameter(torch.zeros(config.width))
-        self.rotation_table = None
-        self.rotation_coefficients = rotation_coefficients
-        if config.lexical_residual_rotation:
-            self.rotation_table = nn.Embedding.from_pretrained(
-                torch.zeros(config.vocab_size, config.width // 2), freeze=False)
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -712,10 +685,6 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
-        if self.config.lexical_residual_rotation:
-            self.rotation_table.to(dtype=dtype)
-            if compile_blocks:
-                self.rotation_coefficients = torch.compile(rotation_coefficients, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -747,17 +716,10 @@ class ConnectionModel(nn.Module):
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         magnitude = x.abs() if self.config.residual_cancellation else None
-        rotation = None
-        if self.config.lexical_residual_rotation:
-            if token_ids is None:
-                raise ValueError('Token IDs are required to select the lexical residual rotation')
-            rotation = self.rotation_coefficients(self.rotation_table(token_ids))
         for i, b in enumerate(self.blocks):
             ve_args = {}
             if magnitude is not None:
                 ve_args['magnitude'] = magnitude
-            if rotation is not None:
-                ve_args['rotation'] = rotation
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
@@ -855,8 +817,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
              betas=(.8, .96), eps=1e-10, weight_decay=.01),
         dict(kind='adamw', params=[model.wte.weight], lr=.3*batch_scale*width_scale,
              betas=(.8, .995), eps=1e-10, weight_decay=.001)]
-    if c.lexical_residual_rotation:
-        groups[1]['params'].append(model.rotation_table.weight)
     if c.vanilla_value_embeddings:
         groups.append(dict(groups[1], params=list(model.value_embeds.parameters()),
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))

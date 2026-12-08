@@ -209,8 +209,7 @@ def preflight(s, directory):
             control_params = read(control/'config.json')['parameters']
             if vanilla_trial:
                 shape = config['model']
-                extra = {'residual_cancellation': 2*shape['depth']*shape['width'],
-                         'lexical_residual_rotation': shape['vocab_size']*(shape['width']//2)}[vanilla_trial]
+                extra = 2*shape['depth']*shape['width'] if vanilla_trial == 'residual_cancellation' else 0
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
