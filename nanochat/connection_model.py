@@ -455,8 +455,9 @@ def future_prediction_sum(prediction, normalized_target, valid):
 
 def cancellation_read(h, magnitude, gain):
     # The smaller of the total positive and total negative writes on each coordinate.
-    cancelled = (magnitude - h.abs()).clamp_min(0) * 0.5
-    return h + gain.to(h.dtype) * cancelled
+    # Keep the broadcast gain gradient reduction in FP32.
+    cancelled = (magnitude.float() - h.float().abs()).clamp_min(0) * 0.5
+    return (h.float() + gain * cancelled).to(h.dtype)
 
 
 class ConnectionBlock(Block):
