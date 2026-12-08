@@ -20,6 +20,7 @@ vanilla · 8 层 × 512 · context 2048 · seed 42
 | chord-token-dependent-v0-zero-ambient-s42-1b (011078b9) | [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) | 3.20090 | -0.00633 | aa44a2d7 |
 | vanilla-attnres-zero-s42-1b (d38f2bd0) | [residual-mechanisms](residual-mechanisms/REPORT.md) | 3.20451 | -0.08814 | a2793a7e |
 | chord-token-dependent-v0-zero-parallel-transport-s42-1b (649f80ab) | [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) | 3.20739 | 0.00016 | aa44a2d7 |
+| vanilla-lexical-observation-s42-1b (e8597468) | [lexical-depth-observation](lexical-depth-observation/REPORT.md) | 3.22901 | -0.06364 | a2793a7e |
 | vanilla-mhc-zero-s42-1b (b4e0525d) | [residual-mechanisms](residual-mechanisms/REPORT.md) | 3.23794 | -0.05472 | a2793a7e |
 | vanilla-depth-slope-values-s42-1b (5227dfb4) | [depth-slope-values](depth-slope-values/REPORT.md) | 3.25097 | -0.04168 | a2793a7e |
 | vanilla-depth-regression-s42-1b (51e54c84) | [depth-regression](depth-regression/REPORT.md) | 3.25457 | -0.03808 | a2793a7e |

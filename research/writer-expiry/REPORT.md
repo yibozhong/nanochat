@@ -20,4 +20,10 @@ DepthSSD 已在 125M 至 1B 语言模型的预训练中用状态空间方法进�
 
 <!-- sync:begin -->
 
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-ve-writer-expiry-s42-1b](configs/1b27a757.json) | 准备中 | — | — | — | ff02097b |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
