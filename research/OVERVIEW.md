@@ -33,7 +33,10 @@
 - [lexical-affine-values](lexical-affine-values/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 30 个低于 vanilla。最小 ΔCE 为 -0.01545（第 3,500 步），停止点 ΔCE 为 -0.00386。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
-- [lexical-belief-transition](lexical-belief-transition/REPORT.md) · 准备中 1
+- [lexical-belief-transition](lexical-belief-transition/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 32 个训练后的共同验证点中，有 3 个低于 vanilla。最小 ΔCE 为 -0.00740（第 50 步），停止点 ΔCE 为 +0.00347。
+  - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
+- [lexical-depth-observation](lexical-depth-observation/REPORT.md) · 准备中 1
 - [lexical-residual-rotation](lexical-residual-rotation/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 1 个低于 vanilla。最小 ΔCE 为 -0.01329（第 50 步），停止点 ΔCE 为 +0.06786。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。

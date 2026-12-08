@@ -20,4 +20,10 @@ Gemma 3n 向每一层提供词元专属参数，Bank of Values 在深层注意�
 
 <!-- sync:begin -->
 
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-lexical-observation-s42-1b](configs/e8597468.json) | 准备中 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->

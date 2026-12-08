@@ -20,12 +20,30 @@
 
 ## 实验事实
 
+## 实测结果
+
+第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.731405914，同点 vanilla 为 3.727935612。NVIDIA H200 同卡短测中，实验为 455,398 tokens/s，vanilla 为 505,909 tokens/s，单步耗时增加 11.09%。作业按预登记门槛停止并正常回传。已清理该组 checkpoint，结果与配置保留。[配对数据](comparison.json) · [W&B](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/5f3c7bdb)
+
 <!-- sync:begin -->
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [vanilla-lexical-belief-s42-1b](configs/5f3c7bdb.json) | 准备中 | — | — | — | a2793a7e |
+| [vanilla-lexical-belief-s42-1b](configs/5f3c7bdb.json) | 主动终止 | 253952000 | 3.73141 | 0.00347 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
 
 [完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: 5f3c7bdb@主动终止@253952000@3.73141@0.00347 -->
+
+**实测结论** 32 个训练后的共同验证点中，有 3 个低于 vanilla。最小 ΔCE 为 -0.00740（第 50 步），停止点 ΔCE 为 +0.00347。
+
+**分析** 实验仅在第 50、3,000 和 6,750 步领先 vanilla，最大改善为 0.007405。最后四个验证点均落后普通 vanilla，门槛点比相同词表容量的普通 VE 高 0.073831。在本次配方下，二态转移没有带来可保留的 CE 改善。
+
+**待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
+
+<!-- agent:end -->
