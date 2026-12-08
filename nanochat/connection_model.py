@@ -81,11 +81,14 @@ class ConnectionConfig:
     chord_soft_force_tau: float = 0.0
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
+    lexical_signature_values: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
     depth_slope_values: bool = False
 
     def __post_init__(self):
+        if self.lexical_signature_values and (not self.vanilla_value_embeddings or self.width % 8):
+            raise ValueError('Lexical signatures require vanilla value embeddings and width divisible by eight')
         if self.depth_slope_values and not self.depth_regression:
             raise ValueError('Depth-slope values require the streaming regression state')
         if self.depth_regression and self.width % (2*self.heads):
@@ -715,6 +718,9 @@ class ConnectionModel(nn.Module):
             self.depth_slope.to(dtype=dtype)
             if compile_blocks:
                 self.compiled_depth_readout = torch.compile(self.depth_readout.forward, dynamic=False, fullgraph=True)
+        if self.config.lexical_signature_values:
+            from nanochat.lexical_signature import phrase_values
+            self.phrase_values = torch.compile(phrase_values, dynamic=False, fullgraph=True) if compile_blocks else phrase_values
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -751,6 +757,11 @@ class ConnectionModel(nn.Module):
                 raise ValueError('Depth regression requires token IDs for its lexical prior')
             x = lexical_prior(x, self.depth_slope(token_ids), 2*self.config.heads)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
+        value_ids = token_ids
+        if self.config.lexical_signature_values and kv_cache is not None:
+            if kv_cache.phrase_prefix is not None:
+                value_ids = torch.cat((kv_cache.phrase_prefix, token_ids), dim=1)
+            kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
             if self.config.depth_regression:
@@ -760,7 +771,10 @@ class ConnectionModel(nn.Module):
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
-                ve_args['ve'] = self.value_embeds[str(i)](token_ids)
+                value = self.value_embeds[str(i)](value_ids)
+                if self.config.lexical_signature_values:
+                    value = self.phrase_values(value)[:, -x.size(1):]
+                ve_args['ve'] = value
             # Cache positions mutate across calls and stay outside static
             # fullgraph training capture; attention keeps its GPU kernels.
             fn = self.compiled_steps[i] if self.compiled_steps is not None and kv_cache is None else b.forward

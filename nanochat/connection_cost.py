@@ -14,6 +14,12 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     ve_flops = batch*t*ve_layers*(2*12*c.heads + c.heads + 2*d)
     ve_parameters = ve_layers*(c.vocab_size*d + 12*c.heads)
     ve_component = {'value_embedding_gate_and_mix': ve_flops} if ve_layers else {}
+    if getattr(c, 'lexical_signature_values', False):
+        # Per 8 channels, scale the two older steps (16), add three vectors (16),
+        # and form/add four signed areas (40). Excludes loads and stores.
+        composition = batch*t*ve_layers*(d//8)*72
+        ve_flops += composition
+        ve_component['lexical_signature_composition'] = composition
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.

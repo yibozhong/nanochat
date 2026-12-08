@@ -201,6 +201,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--lexical-signature-values', action='store_true', default=None)
     p.add_argument('--depth-slope-values', action='store_true', default=None)
     p.add_argument('--depth-regression', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
@@ -291,6 +292,8 @@ def main():
         shape[key] = saved if value is None else value
     if a.residual_grad_every < 0:
         p.error('--residual-grad-every must be nonnegative')
+    if a.lexical_signature_values is None:
+        a.lexical_signature_values = bool(a.resume and state['config'].get('lexical_signature_values'))
     if a.vanilla_value_embeddings is None:
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
     if a.depth_slope_values is None:
@@ -299,7 +302,7 @@ def main():
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
     c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
-                       vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
+                       lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
                        attention_kernel=a.attention_kernel,
@@ -369,6 +372,8 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.lexical_signature_values != (source.get('model_variant') == 'lexical_signature_values'):
+        p.error('Lexical signature setting differs from submission manifest')
     if a.formal_training and c.depth_slope_values != (source.get('model_variant') == 'depth_slope_values'):
         p.error('Depth-slope value setting differs from submission manifest')
     if a.formal_training and c.depth_regression != (source.get('model_variant') in ('depth_regression','depth_slope_values')):
@@ -572,12 +577,24 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
-    if a.formal_training and c.depth_regression:
+    if a.formal_training and (c.depth_regression or c.lexical_signature_values):
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']
         assert gate_step == 7750 and gate_step < a.steps and ce_gate['min_improvement'] == 0.03
         gate_reference = baseline_ce[gate_step * BATCH_TOKENS]
+        gate_baseline = source['baseline_run']
+        if c.lexical_signature_values:
+            target = json.loads(Path(source['gate_curve']).read_text())
+            assert target['project'] == source['baseline_project'] and target['run_id'] == source['gate_baseline_run'] == 'a2793a7e'
+            # Compare the identical plain backbone after removing the two VE optimizer anchors.
+            shared = dict(reference['protocol'])
+            assert shared.pop('vanilla_value_embeddings') == 'native-alternating-gated'
+            shared['backbone_optimizer_groups'] = {k:v for k,v in shared['backbone_optimizer_groups'].items()
+                                                   if k not in ('attention_value_table','attention_value_gate')}
+            assert shared == target['protocol']
+            gate_baseline = target['run_id']
+            gate_reference = target['ce_by_tokens'][str(gate_step * BATCH_TOKENS)]
     if c.match_velocity_table_with_ffn and 'parameter_match' in source:
         match = source['parameter_match']
         assert config['parameters'] == match['total_parameters']
@@ -844,7 +861,7 @@ def main():
                     if ce_gate and step == gate_step:
                         passed = dev <= gate_reference - ce_gate['min_improvement']
                         decision = dict(run_id=run_id, step=step, tokens=step*BATCH_TOKENS,
-                            validation_ce=dev, baseline_run=source['baseline_run'], baseline_ce=gate_reference,
+                            validation_ce=dev, baseline_run=gate_baseline, baseline_ce=gate_reference,
                             delta=dev-gate_reference, min_improvement=ce_gate['min_improvement'], passed=passed)
                         json_write(out/'ce-gate.json', decision)
                         print('FORMAL_CE_GATE', json.dumps(decision), flush=True)

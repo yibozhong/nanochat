@@ -137,8 +137,9 @@ def preflight(s, directory):
         subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_token_components.py',
                         '-k', s['recipe'].removeprefix('chord_token_')], env=env, check=True, timeout=600)
     if s.get('vanilla_value_embeddings'):
+        ve_recipe = 'vanilla_baseline' if vanilla_trial else s['recipe']
         subprocess.run([sys.executable, '-m', 'pytest', '-q',
-                        f"tests/test_vanilla_value_embeddings.py::test_value_embedding_path[{s['recipe']}]"],
+                        f"tests/test_vanilla_value_embeddings.py::test_value_embedding_path[{ve_recipe}]"],
                        env=env, check=True, timeout=900)
     elif s['recipe'] == 'chord_scalar_bf16':
         subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_chord_soft_scalar.py',
@@ -193,7 +194,7 @@ def preflight(s, directory):
             control = out/'vanilla'
             control_source = dict(s, lookahead_strength=0., future_latent_lambda=None, channel_normalized_attention=False)
             if vanilla_trial:
-                control_source.update(recipe='vanilla_baseline', model_variant='baseline')
+                control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
                 control_source.pop('ce_gate')
                 save(Path('source.json'), control_source)
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
@@ -214,6 +215,8 @@ def preflight(s, directory):
                 extra = v*d + sites*(2*d+groups) + d + groups
                 if vanilla_trial == 'depth_slope_values':
                     extra += ((shape['depth']+1)//2)*d
+                if vanilla_trial == 'lexical_signature_values':
+                    extra = ((shape['depth']+1)//2)*(v*d+12*shape['heads'])
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
