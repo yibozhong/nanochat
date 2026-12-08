@@ -10,6 +10,8 @@
 
 ## 前作
 
+父模型沿用的跨层回归有直接前作 Linear Depth Memory。论文把分组回归记忆对查询的预测加回残差。本组额外取沿标量深度坐标的拟合导数，在源词的注意力 V 中显式提供该方向，供其他位置读取。评价这一新增路径要看它相对父模型的增量。[Depth Memory，§3.2](https://arxiv.org/html/2610.18809v1)
+
 Role-Decoupled AttnRes 允许 Q/K 与 V 对不同层历史使用不同的学习权重，Depth-Attention 研究了跨层 KV 的混合。Value Residual 学习复用浅层 attention value，Bag-of-Values 让词元提供额外的静态 value。本组使用从源词历次残差写入显式拟合的导数，并在空间注意力之前注入它。检索这些邻近工作后，未找到在现代因果 LM 预训练中直接测试该拟合导数作为 value 的实验。[Role-Decoupled AttnRes](https://arxiv.org/abs/2608.01075) · [Depth-Attention](https://arxiv.org/abs/2606.05014) · [Value Residual](https://aclanthology.org/2025.acl-long.1375/) · [Bag-of-Values](https://arxiv.org/abs/2606.02780)
 
 ## 配对与判据
