@@ -200,6 +200,14 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             estimated_evaluation_flops=c.feedback_eval_passes*backbone+head+(c.feedback_eval_passes-1)*fusion,
             additional_parameters=d*d, expected_training_passes=p,
             accounting='FMA=2; only final backbone pass and head have backward. Final fusion has weight gradient only (detached input); earlier fusion passes have no backward. Default averages 15% P1 / 85% P2. Excludes elementwise work, optimizer and checkpoint recomputation.')
+    if getattr(c, 'lexical_affine_values', False):
+        planes = batch*t * (d//4) * ((depth+1)//2)
+        arithmetic = 8 * planes  # four operations each to pack and unpack a 2D point
+        return dict(estimated_forward_flops=forward+arithmetic, estimated_training_flops=3*(forward+arithmetic),
+                    components_forward=dict(backbone_projections=projections, vocab_head=head, attention=attention,
+                                            lexical_affine_values=arithmetic), additional_parameters=c.vocab_size*3*d//4,
+                    accounting='FMA=2. Includes per-plane affine transforms; backward approximated as 2x forward. '
+                               'Excludes table gathers/scatters, the shared tanh, optimizer, and copies.')
     if getattr(c, 'suffix_expert_evidence', False):
         gate = 2*batch*t*d
         observed = 2*batch*(t-1)*d

@@ -103,7 +103,7 @@ class CausalSelfAttention(nn.Module):
     def forward(self, x, ve, cos_sin, window_size, kv_cache):
         return self.c_proj(self.output_features(x, ve, cos_sin, window_size, kv_cache))
 
-    def output_features(self, x, ve, cos_sin, window_size, kv_cache, *, kv_input=None):
+    def output_features(self, x, ve, cos_sin, window_size, kv_cache, *, kv_input=None, value_frame=None):
         B, T, C = x.size()
 
         # Project the input to get queries, keys, and values
@@ -118,6 +118,10 @@ class CausalSelfAttention(nn.Module):
             ve = ve.view(B, T, self.n_kv_head, self.head_dim)
             gate = 3 * torch.sigmoid(self.ve_gate(x[..., :self.ve_gate_channels]))  # (B, T, n_kv_head), range (0, 3)
             v = v + gate.unsqueeze(-1) * ve
+
+        if value_frame is not None:
+            from nanochat.lexical_affine import to_shared_frame, from_shared_frame
+            v = to_shared_frame(v, value_frame)
 
         # Apply Rotary Embeddings to queries and keys to get relative positional encoding
         cos, sin = cos_sin
@@ -164,6 +168,8 @@ class CausalSelfAttention(nn.Module):
             if self.layer_idx == kv_cache.n_layers - 1:
                 kv_cache.advance(T)
 
+        if value_frame is not None:
+            y = from_shared_frame(y, value_frame)
         return y.contiguous().view(B, T, -1)
 
 

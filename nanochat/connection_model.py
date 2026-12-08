@@ -11,7 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from nanochat.gpt import Block, GPTConfig, Linear, norm
+from nanochat.gpt import Block, GPTConfig, Linear, has_ve, norm
 from nanochat.nvidia_connections import NvidiaHyperConnection, NvidiaHyperHead, expand_streams, check_nvidia_device
 from nanochat.optim import MuonAdamW
 
@@ -83,9 +83,12 @@ class ConnectionConfig:
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
     suffix_expert_evidence: bool = False
+    lexical_affine_values: bool = False
 
     def __post_init__(self):
-        if self.suffix_expert_evidence and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.lexical_affine_values and (self.suffix_expert_evidence or self.width % (4*self.heads)):
+            raise ValueError("Lexical affine values need independent quarter-head channel groups")
+        if (self.suffix_expert_evidence or self.lexical_affine_values) and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -525,7 +528,12 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, value_frame=None):
+        if value_frame is not None:
+            features = self.attn.output_features(norm(x), None, (cos, sin), (-1, 0), kv_cache,
+                                                 value_frame=value_frame)
+            x = x + self.attn.c_proj(features)
+            return x + self.mlp(norm(x))
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
@@ -639,6 +647,10 @@ class ConnectionModel(nn.Module):
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
         self.prediction_sum = future_prediction_sum
+        if config.lexical_affine_values:
+            # Zero is the identity affine frame. This constructor consumes no backbone RNG.
+            weight = self.wte.weight.new_zeros((config.vocab_size, 3 * config.width // 4))
+            self.lexical_frames = nn.Embedding.from_pretrained(weight, freeze=False)
         if config.suffix_expert_evidence:
             from nanochat.suffix_evidence import SuffixEvidenceHead
             self.suffix_head = SuffixEvidenceHead(config.width, config.vocab_size)
@@ -671,6 +683,8 @@ class ConnectionModel(nn.Module):
         self.wte.to(dtype=dtype)
         if self.config.suffix_expert_evidence and compile_blocks:
             self.suffix_head.match = torch.compile(self.suffix_head.match, dynamic=False, fullgraph=True)
+        if self.config.lexical_affine_values:
+            self.lexical_frames.to(dtype=dtype)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -701,10 +715,18 @@ class ConnectionModel(nn.Module):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
+        frame = None
+        if self.config.lexical_affine_values:
+            if token_ids is None:
+                raise ValueError('Lexical affine values require token IDs')
+            from nanochat.lexical_affine import unpack_frame
+            frame = unpack_frame(self.lexical_frames(token_ids), self.config.heads)
         for i, b in enumerate(self.blocks):
             ve_args = {}
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
+            if frame is not None and has_ve(i, self.config.depth):
+                ve_args['value_frame'] = frame
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
                 ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             # Cache positions mutate across calls and stay outside static
@@ -808,6 +830,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if c.vanilla_value_embeddings:
         groups.append(dict(groups[1], params=list(model.value_embeds.parameters()),
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
+    if c.lexical_affine_values:
+        groups.append(dict(groups[1], params=[model.lexical_frames.weight], lr=.5*groups[1]['lr'],
+                           weight_decay=.01, name='lexical_affine_value_frames'))
     if velocity_table is not None:
         if velocity_embedding_lr is None:
             groups[1]['params'].append(velocity_table.weight)
