@@ -256,6 +256,7 @@ class ReportsTest(unittest.TestCase):
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
             'vanilla_ffn_attention_contrast',
+            'vanilla_ffn_depth_memory',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()
@@ -424,14 +425,14 @@ class ReportsTest(unittest.TestCase):
                     root.mkdir()
                     with self.assertRaises(StopBeforeSubmit):
                         launcher.submit(recipe,root,STEPS,'velocity',recipe,
-                                            'a2793a7e' if recipe in (launcher.ABLATION_SUITE, launcher.CONTRAST) else 'self')
+                                            'a2793a7e' if recipe in (launcher.ABLATION_SUITE, *launcher.FFN_TRIALS) else 'self')
                     manifest=(root/'bundles/source.json').read_text()
                     s=json.loads(manifest)
                     runs = run_queue.manifest_runs(s, s['run_id'], recipe)
-                    if recipe == launcher.CONTRAST:
+                    if recipe in launcher.FFN_TRIALS:
                         self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.03))
                         for smoke in (True, False):
-                            self.assertIn('--ffn-attention-contrast', run_queue.train_args(s, smoke=smoke))
+                            self.assertIn('--'+launcher.FFN_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
                     for member in runs:
                         self.assertEqual(member['checkpoint_seconds'], 3600)
                         self.assertEqual((member['schedule_steps'], member['steps'], member['wandb_project']),

@@ -83,12 +83,15 @@ class ConnectionConfig:
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
     ffn_attention_contrast: bool = False
+    ffn_depth_memory: bool = False
 
     def __post_init__(self):
-        if self.ffn_attention_contrast and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.ffn_depth_memory and self.ffn_attention_contrast:
+            raise ValueError('Select one experimental FFN read')
+        if (self.ffn_attention_contrast or self.ffn_depth_memory) and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
-            raise ValueError('FFN attention contrast requires the ordinary vanilla attention and residual path')
+            raise ValueError('The experimental FFN reads require ordinary vanilla attention and residuals')
         if type(self.future_latent_horizon) is not int or self.future_latent_horizon < 1:
             raise ValueError('Future latent prediction horizon must be a positive integer')
         if self.future_latent_prediction and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -454,6 +457,7 @@ class ConnectionBlock(Block):
             self.attn.ve_gate = None
         self.variant = config.variant
         self.ffn_attention_contrast = config.ffn_attention_contrast
+        self.ffn_depth_memory = config.ffn_depth_memory
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
         self.recompute_chord_force = config.recompute_chord_force
@@ -518,7 +522,13 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, ffn_memory=None):
+        if self.ffn_depth_memory:
+            x = x + self.attention_branch(x, cos, sin, kv_cache)
+            memory = self.mlp.c_fc(norm(x))
+            if ffn_memory is not None:
+                memory = (memory + ffn_memory) * math.sqrt(0.5)
+            return x + self.mlp.c_proj(F.relu(memory).square()), memory
         if self.ffn_attention_contrast:
             attention = self.attention_branch(x, cos, sin, kv_cache)
             updated = x + attention
@@ -699,8 +709,11 @@ class ConnectionModel(nn.Module):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
+        ffn_memory = None
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if self.config.ffn_depth_memory:
+                ve_args['ffn_memory'] = ffn_memory
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
@@ -714,6 +727,8 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
+            if self.config.ffn_depth_memory:
+                x, ffn_memory = x
             if predictions is not None:
                 x, prediction = x
                 predictions.append(prediction)
