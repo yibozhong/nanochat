@@ -645,6 +645,7 @@ def main():
         run.define_metric('optimizer/*', step_metric='tokens')
     json_write(out/'config.json',config)
     stop=False;begin=time.perf_counter()
+    eta_anchor = None
     def interrupted(signum,frame):
         nonlocal stop
         stop=True
@@ -748,9 +749,12 @@ def main():
                         warm_supervised += int(batch[2].sum())
                 torch.cuda.synchronize();duration=time.perf_counter()-start
                 durations.append(duration);training_seconds+=duration;step+=1
-                if ce_gate and step in (start_step + 100, gate_step + 1):
-                    per_step = sum(durations[-80:]) / len(durations[-80:])
-                    print('FORMAL_ETA', json.dumps(dict(step=step,
+                if ce_gate and step == start_step + 100:
+                    eta_anchor = time.perf_counter()
+                if eta_anchor is not None and step >= start_step + 600 and step in (start_step + 600, gate_step + 1):
+                    # Include validation and checkpoint time over at least one regular save cycle.
+                    per_step = (time.perf_counter() - eta_anchor) / (step - start_step - 100)
+                    print('FORMAL_ETA', json.dumps(dict(step=step, wall_seconds_per_step=per_step,
                         seconds_to_gate=max(0, gate_step-step)*per_step,
                         seconds_to_end=(a.steps-step)*per_step)), flush=True)
                 row=dict(step=step,tokens=step*32768,loss=loss,seconds=duration,lr_multiplier=lr)
