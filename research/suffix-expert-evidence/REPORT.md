@@ -19,4 +19,11 @@ Allauzen 与 Riley 已在语音识别 n-gram LM 中用 Bayesian interpolation �
 基线 `a2793a7e`，同一 vanilla 主干与初始化、seed 42、FineWeb-Edu packed 2K、30,518 × 32,768 tokens。两臂完整词表概率都归一化，验证和测试使用实际下一词的平均负 log 概率。预检用按位置枚举的独立参考检验后缀及证据，用完整词表计算检验生产损失和梯度，覆盖因果、任意标签、KV 缓存、模型/优化器恢复。H100/H200 同卡 40 步对照的第 11–39 步，实验单步耗时至多比 vanilla 多 15%。第 7,750 步 clean dev CE 需 ≤ 3.6979356122 才继续；1B 时 ≤ 3.2626530242 为明确改善，≤ 3.2089092016 达到约定的 Chord 量级。门槛按基线原始精度计算。[基线协议及曲线](../channel-normalized-attention/vanilla-1b.json)
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-local-suffix-evidence-s42-1b](configs/534e9270.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->

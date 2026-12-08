@@ -28,10 +28,13 @@
   - **实测结论** 32 个训练后的共同验证点中，有 1 个低于 vanilla。最小 ΔCE 为 -0.01329（第 50 步），停止点 ΔCE 为 +0.06786。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
 - [procedural-pretraining](procedural-pretraining/REPORT.md) · 主动终止 5，等待同步 1
-- [residual-cancellation](residual-cancellation/REPORT.md) · 排队 1
+- [residual-cancellation](residual-cancellation/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 32 个训练后的共同验证点中，有 17 个低于 vanilla。最小 ΔCE 为 -0.00506（第 3,750 步），停止点 ΔCE 为 +0.00067。
+  - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
 - [residual-mechanisms](residual-mechanisms/REPORT.md) · 已完成 4 · 已复核
   - **实测结论** 5 个配置均以 seed 42 完成 1,000,013,824 tokens。在零输出初始化的 vanilla 主干上，基线最终验证 CE 为 3.29265，Chord Next、AttnRes 和 mHC 分别降至 3.19696、3.20451 和 3.23794，对应 ΔCE 为 −0.09569、−0.08814 和 −0.05472。Native 基线的 CE 为 3.16445，但其主干和注意力协议不同，本组缺少可单独衡量 residual 贡献的 native 配对对照。
   - **待验证** 若给 Chord 和 AttnRes 相同的 H100 训练时长，并用多个随机种子做配对复验，Chord 的最终验证 CE 是否仍稳定更低？
+- [suffix-expert-evidence](suffix-expert-evidence/REPORT.md) · 排队 1
 
 <!-- sync:end -->
 
