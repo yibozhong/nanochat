@@ -86,6 +86,7 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
+    lexical_belief_transition: bool = False
 
     def __post_init__(self):
         if self.lexical_signature_values and (not self.vanilla_value_embeddings or self.width % 8
@@ -97,7 +98,9 @@ class ConnectionConfig:
             raise ValueError('Depth-slope values require the streaming regression state')
         if self.depth_regression and self.width % (2*self.heads):
             raise ValueError('Depth regression requires even per-head width and the plain value path')
-        if self.depth_regression and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.depth_regression and self.lexical_belief_transition:
+            raise ValueError('Select one residual update rule')
+        if (self.depth_regression or self.lexical_belief_transition) and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -544,7 +547,11 @@ class ConnectionBlock(Block):
         return (mlp_update or self.mlp_residual)(h, v, force)
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
-                depth_value_gain=None, depth_observation=None):
+                depth_value_gain=None, depth_observation=None, belief_prior=None, belief_rates=None):
+        if belief_prior is not None:
+            from nanochat.belief_transition import belief_step
+            x = belief_step(x, self.attention_branch(x, cos, sin, kv_cache), belief_prior, belief_rates[0])
+            return belief_step(x, self.mlp_branch(x), belief_prior, belief_rates[1])
         if depth_controls is not None:
             attention_control, mlp_control = depth_controls
             if depth_value_gain is None:
@@ -676,6 +683,13 @@ class ConnectionModel(nn.Module):
             from nanochat.lexical_signature import phrase_values
             self.phrase_values = phrase_values
         self.prediction_sum = future_prediction_sum
+        if config.lexical_belief_transition:
+            stages = (config.depth+1)//2
+            # Zero offsets share the original embedding's odds at initialization.
+            # Supplying the weight explicitly preserves the paired backbone RNG.
+            self.belief_offsets = nn.Embedding.from_pretrained(
+                self.wte.weight.new_zeros(config.vocab_size, stages*config.width), freeze=False)
+            self.belief_rates = nn.Parameter(torch.full((2*config.depth,config.width), -.75))
         if config.depth_regression:
             from nanochat.depth_regression import DepthRead, DepthSite
             groups = 2*config.heads
@@ -735,6 +749,8 @@ class ConnectionModel(nn.Module):
                 self.stage_observations.to(dtype=dtype)
             if compile_blocks:
                 self.compiled_depth_readout = torch.compile(self.depth_readout.forward, dynamic=False, fullgraph=True)
+        if self.config.lexical_belief_transition:
+            self.belief_offsets.to(dtype=dtype)
         if self.config.lexical_signature_values and compile_blocks:
             self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
@@ -779,6 +795,11 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
+        if self.config.lexical_belief_transition:
+            if token_ids is None:
+                raise ValueError('Lexical belief transitions require token IDs')
+            offsets = self.belief_offsets(token_ids).unflatten(-1, (-1, self.config.width))
+            lexical = x
         value_ids = token_ids
         if self.config.lexical_signature_values and kv_cache is not None:
             if kv_cache.phrase_prefix is not None:
@@ -786,6 +807,10 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if self.config.lexical_belief_transition:
+                if i % 2 == 0:
+                    prior = lexical + offsets[..., i//2, :]
+                ve_args.update(belief_prior=prior, belief_rates=self.belief_rates[2*i:2*i+2])
             if self.config.depth_regression:
                 ve_args['depth_controls'] = controls[2*i:2*i+2]
                 if self.config.lexical_depth_observation:
@@ -895,6 +920,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if c.vanilla_value_embeddings:
         groups.append(dict(groups[1], params=list(model.value_embeds.parameters()),
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
+    if c.lexical_belief_transition:
+        groups.append(dict(groups[1], params=[model.belief_offsets.weight], lr=.5*groups[1]['lr'],
+                           weight_decay=.01, name='lexical_transition_priors'))
     if c.depth_regression:
         groups[1]['params'].append(model.depth_slope.weight)
         if hasattr(model, 'stage_observations'):
@@ -915,6 +943,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+    if c.lexical_belief_transition:
+        routing.append(model.belief_rates)
     if c.depth_regression:
         routing.append(model.depth_controls)
         if c.depth_slope_values:

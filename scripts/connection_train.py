@@ -201,6 +201,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--lexical-belief-transition', action='store_true', default=None)
     p.add_argument('--lexical-signature-values', action='store_true', default=None)
     p.add_argument('--lexical-depth-observation', action='store_true', default=None)
     p.add_argument('--depth-slope-values', action='store_true', default=None)
@@ -299,12 +300,15 @@ def main():
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
     if a.lexical_depth_observation is None:
         a.lexical_depth_observation = bool(a.resume and state['config'].get('lexical_depth_observation'))
+    if a.lexical_belief_transition is None:
+        a.lexical_belief_transition = bool(a.resume and state['config'].get('lexical_belief_transition'))
     if a.depth_slope_values is None:
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
     c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
+                       lexical_belief_transition=a.lexical_belief_transition,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
                        lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
@@ -376,6 +380,8 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.lexical_belief_transition != (source.get('model_variant') == 'lexical_belief_transition'):
+        p.error('Lexical belief transition differs from submission manifest')
     if a.formal_training and c.lexical_signature_values != (source.get('model_variant') == 'lexical_signature_values'):
         p.error('Lexical signature setting differs from submission manifest')
     if a.formal_training and c.lexical_depth_observation != (source.get('model_variant') == 'lexical_depth_observation'):
@@ -583,7 +589,7 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
-    if a.formal_training and (c.depth_regression or c.lexical_signature_values):
+    if a.formal_training and (c.depth_regression or c.lexical_signature_values or c.lexical_belief_transition):
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']
