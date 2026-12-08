@@ -36,7 +36,9 @@
 - [lexical-belief-transition](lexical-belief-transition/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 3 个低于 vanilla。最小 ΔCE 为 -0.00740（第 50 步），停止点 ΔCE 为 +0.00347。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
-- [lexical-depth-observation](lexical-depth-observation/REPORT.md) · 准备中 1
+- [lexical-depth-observation](lexical-depth-observation/REPORT.md) · 已完成 1 · 已复核
+  - **实测结论** 在 124 个初始化之后的同 token 验证点中，121 个低于普通 vanilla。对照组（深度斜率 value）共 124 个配对点，实验在其中 118 个点领先。1B 终点对普通 vanilla 的改善为 0.063643，占默认 Chord 对 vanilla 改善的 68.40%。 对同等词表容量的普通 VE，终点验证 CE 低 0.001531，测试 CE 高 0.000776。
+  - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
 - [lexical-residual-rotation](lexical-residual-rotation/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 1 个低于 vanilla。最小 ΔCE 为 -0.01329（第 50 步），停止点 ΔCE 为 +0.06786。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
@@ -56,6 +58,7 @@
 - [suffix-expert-evidence](suffix-expert-evidence/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 32 个低于 vanilla。最小 ΔCE 为 -0.44927（第 50 步），停止点 ΔCE 为 -0.00519。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
+- [writer-expiry](writer-expiry/REPORT.md) · 准备中 1
 
 <!-- sync:end -->
 

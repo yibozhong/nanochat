@@ -1,0 +1,117 @@
+{
+  "run_id": "e8597468",
+  "baseline_run": "a2793a7e",
+  "job": "9323198.0",
+  "group": "lexical-depth-observation",
+  "gpu": "NVIDIA H200",
+  "ce_gate": {
+    "run_id": "e8597468",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.6721209287643433,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": -0.05581468343734741,
+    "min_improvement": 0.03,
+    "passed": true
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 510493.2984660142,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.669377446174622
+      },
+      "lexical_depth_observation": {
+        "tokens_per_second": 447011.57636800763,
+        "peak_allocated_bytes": 7771860992,
+        "clean_dev_ce": 6.657275438308716
+      }
+    },
+    "step_time_ratio": 1.1420135975309609,
+    "max_ratio": 1.15
+  },
+  "complete": true,
+  "step": 30518,
+  "tokens": 1000013824,
+  "validation_ce": 3.2290104031562805,
+  "test_ce": 3.215777326375246,
+  "baseline_ce": 3.2926530241966248,
+  "delta": -0.06364262104034424,
+  "full_budget_comparison": {
+    "validation_ce": 3.2290104031562805,
+    "baseline_ce": 3.2926530241966248,
+    "chord_ce": 3.199604332447052,
+    "difference_vs_chord": 0.029406070709228516,
+    "fraction_of_chord_gain": 0.6839711536367352,
+    "last_100m_mean_delta": -0.06245641623224531,
+    "paired_points": 124,
+    "favorable_points": 121,
+    "last100m_points": 14,
+    "gate": {
+      "run_id": "e8597468",
+      "step": 7750,
+      "tokens": 253952000,
+      "validation_ce": 3.6721209287643433,
+      "baseline_run": "a2793a7e",
+      "baseline_ce": 3.7279356122016907,
+      "delta": -0.05581468343734741,
+      "min_improvement": 0.03,
+      "passed": true
+    },
+    "test_ce": 3.215777326375246,
+    "best_selected_test_ce": 3.215777326375246,
+    "checkpoints": {
+      "latest.pt": {
+        "bytes": 906442357
+      },
+      "best.pt": {
+        "bytes": 335648525
+      }
+    },
+    "gpu": "NVIDIA H200",
+    "step_ratio": 1.1420135975309609,
+    "baseline_test_ce": 3.2793822698295116,
+    "test_delta": -0.0636049434542656,
+    "dev_tokens": 131072,
+    "test_tokens": 2097152,
+    "best_dev_step": 30518,
+    "achieved_chord_scale": false,
+    "training_seconds": 2248.8601016495377,
+    "elapsed_seconds": 2717.2119632232934
+  },
+  "matched_parent_comparison": {
+    "run_id": "e8597468",
+    "parent_run": "5227dfb4",
+    "group": "lexical-depth-observation",
+    "parent_group": "depth-slope-values",
+    "tokens": 1000013824,
+    "validation_ce": 3.2290104031562805,
+    "parent_ce": 3.2509689927101135,
+    "delta_vs_parent": -0.021958589553833008,
+    "paired_post_init": 124,
+    "paired_favorable": 118,
+    "last100m_mean_delta": -0.020804473331996372,
+    "quarter_delta": -0.01353597640991211,
+    "test_ce": 3.215777326375246,
+    "parent_test_ce": 3.2370409220457077,
+    "test_delta_vs_parent": -0.021263595670461655
+  },
+  "equal_lexical_capacity_comparison": {
+    "run_id": "e8597468",
+    "parent_run": "ff02097b",
+    "group": "lexical-depth-observation",
+    "parent_group": "chord-value-embeddings",
+    "tokens": 1000013824,
+    "validation_ce": 3.2290104031562805,
+    "parent_ce": 3.2305413484573364,
+    "delta_vs_parent": -0.0015309453010559082,
+    "paired_post_init": 124,
+    "paired_favorable": 33,
+    "last100m_mean_delta": -0.0012198005403791154,
+    "quarter_delta": 0.014545619487762451,
+    "test_ce": 3.215777326375246,
+    "parent_test_ce": 3.2150015272200108,
+    "test_delta_vs_parent": 0.0007757991552352905
+  }
+}
