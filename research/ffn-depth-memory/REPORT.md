@@ -16,5 +16,30 @@ AltUp 将更宽的 token 表示拆分，在层间对各块做预测和校正。L
 
 正式预算为 30,518 步、1,000,013,824 tokens。第 7,750 步两臂均已训练 253,952,000 tokens，实验 CE 须 ≤ 3.6979356122 才继续。终点 CE ≤ 3.2626530242 记为明确正结果，≤ 3.2089092016 达到本会话的 Chord 量级目标。决策使用基线完整精度。[Vanilla 同 token 曲线](../channel-normalized-attention/vanilla-1b.json)
 
+## 实测结果
+
+第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.749550939，vanilla 为 3.727935612。H200 同卡短测中，实验为 502,493 tokens/s，vanilla 为 507,029 tokens/s，单步耗时增加 0.90%。作业按预登记的质量门槛停止并完成回传，已清理实验 checkpoint 并撤回该配置。[配对数据](comparison.json) · [W&B](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/a9919b79)
+
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-preactivation-carry-s42-1b](configs/a9919b79.json) | 主动终止 | 253952000 | 3.74955 | 0.02162 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: a9919b79@主动终止@253952000@3.74955@0.02162 -->
+
+**实测结论** 32 个训练后共同验证点中，仅第 50 步低于 vanilla，改善 0.00156。其余 31 个点的 CE 均更高，到停止点高 0.02162。
+
+**分析** 在 40 步配对短测中，跨层记忆的验证 CE 略低；进入正式训练后，这一优势只延续到首次验证。末五个验证点均比基线高 0.0191 至 0.0217。这组数据支持在当前配置下停止。
+
+**待验证** 本实验在 25.4% 预算结束，完整 1B 结果留空。
+
+<!-- agent:end -->

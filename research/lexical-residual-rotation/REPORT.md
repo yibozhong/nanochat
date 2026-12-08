@@ -15,4 +15,11 @@
 对照 vanilla `a2793a7e`，从零 seed 42，FineWeb-Edu packed 2K，8 层 × 512、4 头，每步 32,768 tokens，共 30,518 步。GPU 预检覆盖正交性与解析梯度、恒等时的 vanilla 等价、实际 NTP 对相位表的梯度、因果前缀、KV 缓存、恢复及 40 步配对测速；第 11–39 步累计耗时允许至多增加 15%。第 7,750 步实验 CE 须 ≤ 3.6979356122 才继续。完整预算 CE ≤ 3.2626530242 为明确正结果，≤ 3.2089092016 达到接近 Chord 的目标。最终决策用基线原值计算。[配对协议与曲线](../channel-normalized-attention/vanilla-1b.json)
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-token-rotation-s42-1b](configs/46a2a74d.json) | 准备中 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
