@@ -200,6 +200,15 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             estimated_evaluation_flops=c.feedback_eval_passes*backbone+head+(c.feedback_eval_passes-1)*fusion,
             additional_parameters=d*d, expected_training_passes=p,
             accounting='FMA=2; only final backbone pass and head have backward. Final fusion has weight gradient only (detached input); earlier fusion passes have no backward. Default averages 15% P1 / 85% P2. Excludes elementwise work, optimizer and checkpoint recomputation.')
+    if getattr(c, 'residual_cancellation', False):
+        # Absolute-value writes add once; each read subtracts, scales twice and adds.
+        arithmetic = batch*t*d*(2*depth)*5
+        return dict(estimated_forward_flops=forward+arithmetic, estimated_training_flops=3*(forward+arithmetic),
+            components_forward=dict(backbone_projections=projections, vocab_head=head,
+                                    attention=attention, cancellation_arithmetic=arithmetic),
+            additional_parameters=2*depth*d, magnitude_state_bytes=batch*t*d*activation_bytes,
+            accounting='FMA=2. Includes the arithmetic for the absolute-value sum and cancellation reads. '
+                       'Backward estimated at 2x forward. Excludes absolute values, comparisons and optimizer.')
     if getattr(c, 'lexical_residual_rotation', False):
         # Six multiplies/adds per Cayley pair, once per token, and six per pair per write.
         pairs = batch*t*(d//2)
