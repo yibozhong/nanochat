@@ -214,6 +214,8 @@ def preflight(s, directory):
                 extra = v*d + sites*(2*d+groups) + d + groups
                 if vanilla_trial == 'depth_slope_values':
                     extra += ((shape['depth']+1)//2)*d
+                if vanilla_trial == 'lexical_belief_transition':
+                    extra = d*(((shape['depth']+1)//2)*v + 2*shape['depth'])
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
