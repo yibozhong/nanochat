@@ -51,7 +51,6 @@ parser.add_argument("--depth", type=int, default=20, help="depth of the Transfor
 parser.add_argument("--aspect-ratio", type=int, default=64, help="model_dim = depth * aspect_ratio")
 parser.add_argument("--head-dim", type=int, default=128, help="target head dimension for attention")
 parser.add_argument("--max-seq-len", type=int, default=2048, help="max context length")
-parser.add_argument("--query-channel-attention", action="store_true", help="Use query selection with channel-normalized attention")
 parser.add_argument("--channel-normalized-attention", action="store_true", help="Use key-dependent, channel-normalized causal attention")
 parser.add_argument("--window-pattern", type=str, default="SSSL", help="sliding window pattern tiled across layers: L=full, S=half context (e.g. 'SSL')")
 parser.add_argument("--connection-variant", choices=("baseline", "mhc", "mhc_no_sinkhorn"), default="baseline",
@@ -143,7 +142,6 @@ def build_model_meta(depth):
         sequence_len=args.max_seq_len, vocab_size=vocab_size,
         n_layer=depth, n_head=num_heads, n_kv_head=num_heads, n_embd=model_dim,
         window_pattern=args.window_pattern, channel_normalized_attention=args.channel_normalized_attention,
-        query_channel_attention=args.query_channel_attention,
         connection_variant=args.connection_variant,
     )
     with torch.device("meta"):

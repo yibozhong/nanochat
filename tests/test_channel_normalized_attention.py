@@ -13,7 +13,7 @@ from nanochat.connection_model import ConnectionConfig, ConnectionModel, optimiz
 from nanochat.engine import KVCache
 
 
-def reference(q, k, v, g, u=None):
+def reference(q, k, v, g):
     def flash(value):
         with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
             return F.scaled_dot_product_attention(
@@ -26,9 +26,6 @@ def reference(q, k, v, g, u=None):
 
     numerator = flash((g.float() * v.float()).to(v.dtype))
     denominator = flash(g.to(v.dtype))
-    if u is not None:
-        base = flash(v).float()
-        return ((base + u * (numerator.float() - base)) / (1 + u * (denominator.float() - 1))).to(v.dtype)
     return (numerator.float() / denominator.float()).to(v.dtype)
 
 
@@ -40,8 +37,7 @@ def relative(x, y):
     'length,heads,kv_heads,dim,dtype',
     [(19, 2, 2, 32, torch.float16), (135, 4, 2, 64, torch.bfloat16), (2048, 4, 4, 128, torch.bfloat16)],
 )
-@pytest.mark.parametrize('select', [False, True])
-def test_flash_reference(length, heads, kv_heads, dim, dtype, select):
+def test_flash_reference(length, heads, kv_heads, dim, dtype):
     torch.manual_seed(42)
 
     def sample(h):
@@ -50,13 +46,8 @@ def test_flash_reference(length, heads, kv_heads, dim, dtype, select):
     q, k, v, logits = sample(heads), sample(kv_heads), sample(kv_heads), sample(kv_heads)
     inputs = (q, k, v, logits)
     g = (2 * logits.float().sigmoid()).to(dtype)
-    u = None
-    if select:
-        query_logits = sample(heads)
-        u = query_logits.float().tanh()
-        inputs += (query_logits,)
-    out = channel_attention(q, k, v, g, query_gate=u)
-    ref = reference(q, k, v, g, u)
+    out = channel_attention(q, k, v, g)
+    ref = reference(q, k, v, g)
     dy = torch.randn_like(out)
     actual = torch.autograd.grad(out, inputs, dy, retain_graph=True)
     wanted = torch.autograd.grad(ref, inputs, dy)
@@ -67,14 +58,10 @@ def test_flash_reference(length, heads, kv_heads, dim, dtype, select):
     with torch.no_grad():
         ones = torch.ones_like(g)
         vanilla = reference(q, k, v, ones)
-        assert relative(channel_attention(q, k, v, ones, query_gate=u), vanilla) < tol
-        if select:
-            assert relative(channel_attention(q, k, v, g, query_gate=torch.zeros_like(u)), vanilla) < tol
-            assert relative(channel_attention(q, k, v, g, query_gate=torch.ones_like(u)), reference(q, k, v, g)) < tol
+        assert relative(channel_attention(q, k, v, ones), vanilla) < tol
 
 
-@pytest.mark.parametrize('select', [False, True])
-def test_window_and_cache_offset(select):
+def test_window_and_cache_offset():
     torch.manual_seed(319)
     q = torch.randn(2, 5, 4, 32, device='cuda', dtype=torch.float16, requires_grad=True)
     k, v, g = (torch.randn(2, 13, 2, 32, device='cuda', dtype=q.dtype, requires_grad=True) for _ in range(3))
@@ -84,23 +71,16 @@ def test_window_and_cache_offset(select):
     ks, vs, gs = (x.float().repeat_interleave(2, 2).transpose(1, 2) for x in (k, v, g))
     dist = torch.arange(5, device='cuda')[:, None] + 8 - torch.arange(13, device='cuda')
     a = ((qs @ ks.transpose(-1, -2)) * 32**-0.5).masked_fill((dist < 0) | (dist > 2), -torch.inf).softmax(-1)
-    u = torch.randn_like(q, dtype=torch.float32).tanh().requires_grad_() if select else None
-    num, den = a @ (vs * gs), a @ gs
-    if select:
-        weight = u.transpose(1, 2)
-        base = a @ vs
-        num, den = base + weight * (num - base), 1 + weight * (den - 1)
-    ref = (num / den).transpose(1, 2)
-    out = channel_attention(q, k, v, g, 2, query_gate=u)
+    ref = ((a @ (vs * gs)) / (a @ gs)).transpose(1, 2)
+    out = channel_attention(q, k, v, g, 2)
     dy = torch.randn_like(out)
-    inputs = (q, k, v, g, u) if select else (q, k, v, g)
+    inputs = (q, k, v, g)
     exact = torch.autograd.grad(ref, inputs, dy.float(), retain_graph=True)
     grads = torch.autograd.grad(out, inputs, dy)
     assert max(relative(x, y) for x, y in zip((out, *grads), (ref, *exact))) < 0.006
 
 
-@pytest.mark.parametrize('kernel', ['channel_normalized', 'query_channel'])
-def test_integrated_ntp_and_cached_decode(kernel):
+def test_integrated_ntp_and_cached_decode():
     configure_attention('fa2')
     cfg = ConnectionConfig(
         width=64, heads=1, depth=2, vocab_size=128, sequence_length=64, residual_projection_init='normal'
@@ -108,7 +88,7 @@ def test_integrated_ntp_and_cached_decode(kernel):
     torch.manual_seed(42)
     vanilla = ConnectionModel(cfg).prepare()
     torch.manual_seed(42)
-    model = ConnectionModel(replace(cfg, attention_kernel=kernel)).prepare()
+    model = ConnectionModel(replace(cfg, attention_kernel='channel_normalized')).prepare()
     weights = dict(model.named_parameters())
     for name, param in vanilla.named_parameters():
         assert torch.equal(param, weights[name]), name
@@ -124,19 +104,6 @@ def test_integrated_ntp_and_cached_decode(kernel):
     with torch.no_grad():
         for p in gates:
             p.normal_(std=0.12)
-    if kernel == 'query_channel':
-        opt.zero_grad(set_to_none=True)
-        for block in model.blocks:
-            assert block.attn.query_gate.weight.count_nonzero() == 0
-            assert torch.all(block.attn.query_gate_bias == 2)
-            assert id(block.attn.query_gate.weight) in muon and id(block.attn.query_gate_bias) not in muon
-        model(ids, ids.roll(-1, 1)).backward()
-        for block in model.blocks:
-            for p in (block.attn.query_gate.weight, block.attn.query_gate_bias):
-                assert torch.isfinite(p.grad).all() and p.grad.norm() > 0
-            with torch.no_grad():
-                block.attn.query_gate.weight.normal_(std=.25)
-    with torch.no_grad():
         expected = model(ids)
         altered = ids.clone()
         altered[:, 23:] = (altered[:, 23:] + 9) % 128

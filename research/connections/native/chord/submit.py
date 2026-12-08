@@ -71,8 +71,7 @@ def chord_args(recipe, velocity_init=None, geometry=None, zero_mu=False):
     return flags
 
 
-def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False, query_channel=False):
-    channel_normalized = channel_normalized or query_channel
+def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False):
     run_id = uuid.uuid4().hex[:8]
     source = dict(commit=commit, run_id=run_id, plan=key, formal_training=bool(steps), seed=42,
         wandb_project=PROJECT, group=group, run_name=name, baseline_run=baseline, recipe=recipe,
@@ -84,11 +83,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         runtime='mhc-official-runtime-7546767.tar.gz + frozen uv.lock', checkpoint_seconds=CHECKPOINT_INTERVAL_SECONDS)
     if channel_normalized:
         source.update(channel_normalized_attention=True, baseline_project=PROJECT)
-        if query_channel:
-            source['query_channel_attention'] = True
-            if baseline == '2feb87dd':
-                source['baseline_curve'] = 'research/query-channel-attention/key-only-1b.json'
-        elif baseline == 'a2793a7e':
+        if baseline == 'a2793a7e':
             source['baseline_curve'] = 'research/channel-normalized-attention/vanilla-1b.json'
     if future_latent_lambda is not None:
         source.update(future_latent_lambda=future_latent_lambda, future_latent_horizon=future_latent_horizon,
@@ -148,12 +143,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             flags += ['--connection-backend=nvidia', '--sinkhorn-iterations=20']
         if recipe == 'mhc':
             flags = (HERE/'mhc.args').read_text().splitlines()
-        source.update(model_args=flags, model_variant='query_channel' if query_channel else 'channel_normalized' if channel_normalized else variant)
+        source.update(model_args=flags, model_variant='channel_normalized' if channel_normalized else variant)
     return source
 
 
-def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False, query_channel=False):
-    channel_normalized = channel_normalized or query_channel
+def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
     if channel_normalized and (recipe != 'vanilla_baseline' or procedural or lookahead_strength or
@@ -190,8 +184,6 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
             raise ValueError('This job directory has different Chord controls or initial velocity; choose a distinct --name')
         if pinned.get('model_shape', {}).get('depth') != depth_study_layers:
             raise ValueError('This job directory belongs to another model depth')
-        if bool(pinned.get('query_channel_attention')) != query_channel:
-            raise ValueError('This job directory has different query channel selection')
         if bool(pinned.get('channel_normalized_attention')) != channel_normalized:
             raise ValueError('This job directory has a different attention kernel')
         if bool(pinned.get('vanilla_value_embeddings')) != vanilla_value_embeddings:
@@ -236,7 +228,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         source = dict(recipe=recipe, run_id=run_id, group=group, run_name=name, baseline_run=baseline, runs=sources)
     else:
         source = make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init,
-                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, lookahead_strength, future_latent_lambda, future_latent_horizon, channel_normalized, query_channel)
+                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, lookahead_strength, future_latent_lambda, future_latent_horizon, channel_normalized)
         if procedural:
             source['procedural'] = procedural
         run_id = source['run_id']
@@ -323,7 +315,6 @@ def main(argv=None):
     ablation.add_argument('--parallel-transport', dest='geometry', action='store_const', const='parallel_transport', help='Carry the old velocity along the short great-circle arc before splitting the chord')
     ablation.add_argument('--ambient-velocity', dest='geometry', action='store_const', const='ambient', help='Write velocity in ambient space')
     ablation.add_argument('--project-only', dest='geometry', action='store_const', const='project_only', help='Project the velocity into the new tangent plane (default for six-control Chord)')
-    parser.add_argument('--query-channel-attention', action='store_true', help='Select key-side channel features from each query')
     parser.add_argument('--channel-normalized-attention', action='store_true')
     parser.add_argument('--future-latent-horizon', type=int, default=1, help='Positive token offset for the final-layer target')
     parser.add_argument('--future-latent-lambda', type=float, help='Layer-wise future prediction auxiliary weight')
@@ -383,9 +374,7 @@ def main(argv=None):
         suffix += '-six-' + velocity.replace('_', '-') + '-' + geometry.replace('_', '-')
         if args.chord_zero_mu:
             suffix += '-mu0'
-    if args.query_channel_attention:
-        suffix += '-query-channel'
-    elif args.channel_normalized_attention:
+    if args.channel_normalized_attention:
         suffix += '-channel-normalized'
     if args.future_latent_lambda is not None:
         suffix += f'-final-latent-k{args.future_latent_horizon}-{args.future_latent_lambda:g}'
@@ -409,7 +398,7 @@ def main(argv=None):
                geometry=args.geometry, zero_mu=args.chord_zero_mu, depth_study_layers=args.depth_study_layers,
                vanilla_value_embeddings=args.vanilla_value_embeddings, lookahead_strength=args.lookahead_strength,
                future_latent_lambda=args.future_latent_lambda, future_latent_horizon=args.future_latent_horizon,
-               channel_normalized=args.channel_normalized_attention, query_channel=args.query_channel_attention)
+               channel_normalized=args.channel_normalized_attention)
 
 
 if __name__ == '__main__':

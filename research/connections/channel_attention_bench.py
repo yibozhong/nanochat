@@ -11,7 +11,7 @@ from nanochat.connection_experiment import configure_attention
 from nanochat.flash_attention import flash_attn
 
 
-def benchmark(path, query_channel=False):
+def benchmark(path):
     configure_attention('fa2')
     torch.manual_seed(42)
     shape = (16, 2048, 4, 128)
@@ -30,9 +30,6 @@ def benchmark(path, query_channel=False):
         ('two_flash', twice, (q, k, v, g)),
         ('channel_normalized', lambda: channel_attention(q, k, v, g), (q, k, v, g)),
     ]
-    if query_channel:
-        u = torch.randn_like(q, dtype=torch.float32).tanh().requires_grad_()
-        methods = [methods[-1], ('query_channel', lambda: channel_attention(q, k, v, g, query_gate=u), (q, k, v, g, u))]
     stats = dict(
         gpu=torch.cuda.get_device_name(), dtype=str(v.dtype), shape=shape, warmups=5, repeats=15, methods={}
     )
@@ -75,6 +72,4 @@ def benchmark(path, query_channel=False):
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--query-channel', action='store_true')
-    args = p.parse_args()
-    benchmark(args.output, args.query_channel)
+    benchmark(p.parse_args().output)

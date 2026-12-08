@@ -206,20 +206,15 @@ def compare(records):
     by_id = {r['run_id']:r for r in records}
     for r in records:
         b = by_id.get(r['baseline_run']) if r['baseline_run'] != 'self' else r
-        expected = b['spec'] if b else None
-        query_pair = (expected and r['spec'] and expected.get('attention') == 'channel_normalized_triton'
-                      and r['spec'].get('attention') == 'query_channel_triton')
-        if query_pair:
-            expected = dict(expected, attention='query_channel_triton')
         if not b:
             reason = '等待基线'
-        elif not r['spec'] or r['spec'] != expected:
+        elif not r['spec'] or r['spec'] != b['spec']:
             reason = '协议不匹配或未知'
         elif r['validation_tokens'] not in b['curve']:
             reason = '无同 token 验证点'
         else:
             r['delta_ce'] = r['validation_ce'] - b['curve'][r['validation_tokens']]
-            reason = '同 tokens 对照 key-only' if query_pair else '同协议同 tokens'
+            reason = '同协议同 tokens'
         r['comparison'] = reason
 
 

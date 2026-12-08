@@ -44,7 +44,6 @@ class GPTConfig:
     fused_connection_grad: bool = False
     activation_checkpoint: bool = False
     channel_normalized_attention: bool = False
-    query_channel_attention: bool = False
 
     def __post_init__(self):
         if self.connection_variant not in ("baseline", "mhc", "mhc_no_sinkhorn"):
@@ -97,13 +96,9 @@ class CausalSelfAttention(nn.Module):
         self.ve_gate_channels = 12
         self.ve_gate = Linear(self.ve_gate_channels, self.n_kv_head, bias=False) if has_ve(layer_idx, config.n_layer) else None
 
-    def enable_channel_gate(self, query_dependent=False):
+    def enable_channel_gate(self):
         self.channel_gate = Linear(self.n_embd, self.n_kv_head*self.head_dim, bias=False)
         nn.init.zeros_(self.channel_gate.weight)
-        if query_dependent:
-            self.query_gate = Linear(self.n_embd, self.n_embd, bias=False)
-            nn.init.zeros_(self.query_gate.weight)
-            self.query_gate_bias = nn.Parameter(torch.full((self.n_embd,), 2.0))
 
     def forward(self, x, ve, cos_sin, window_size, kv_cache):
         return self.c_proj(self.output_features(x, ve, cos_sin, window_size, kv_cache))
@@ -149,10 +144,7 @@ class CausalSelfAttention(nn.Module):
                 k, v, gate = k_cache[:, :end], v_cache[:, :end], gate_cache[:, :end]
                 if self.layer_idx == kv_cache.n_layers - 1:
                     kv_cache.advance(T)
-            select = None
-            if hasattr(self, 'query_gate'):
-                select = (self.query_gate(x).float() + self.query_gate_bias.float()).tanh().view_as(q)
-            y = channel_attention(q, k, v, gate, window_size[0], query_gate=select)
+            y = channel_attention(q, k, v, gate, window_size[0])
         elif getattr(self, 'procedural_bias', None) is not None:
             y = document_attention(q, k, v, self.procedural_bias, window_size)
         elif kv_cache is None:
@@ -270,9 +262,9 @@ class GPT(nn.Module):
         self.register_buffer("sin", sin, persistent=False)
         self.stream_head = None
         self.compiled_blocks = None
-        if config.channel_normalized_attention or config.query_channel_attention:
+        if config.channel_normalized_attention:
             for block in self.transformer.h:
-                block.attn.enable_channel_gate(config.query_channel_attention)
+                block.attn.enable_channel_gate()
         if config.connection_variant != "baseline":
             from nanochat.nvidia_connections import NvidiaHyperHead
             self.stream_head = NvidiaHyperHead(config.n_embd, 4, use_tf32=config.connection_backend == "nvidia")
@@ -305,11 +297,8 @@ class GPT(nn.Module):
             torch.nn.init.uniform_(block.attn.c_k.weight, -s, s)
             torch.nn.init.uniform_(block.attn.c_v.weight, -s, s)
             torch.nn.init.zeros_(block.attn.c_proj.weight) # projections are zero
-            if hasattr(block.attn, 'channel_gate'):
+            if self.config.channel_normalized_attention:
                 torch.nn.init.zeros_(block.attn.channel_gate.weight)
-            if self.config.query_channel_attention:
-                nn.init.zeros_(block.attn.query_gate.weight)
-                nn.init.constant_(block.attn.query_gate_bias, 2.0)
             torch.nn.init.uniform_(block.mlp.c_fc.weight, -s * 0.4, s * 0.4)  # 0.4x init scale for c_fc
             torch.nn.init.zeros_(block.mlp.c_proj.weight)
 
@@ -449,7 +438,7 @@ class GPT(nn.Module):
         for window_size in self.window_sizes:
             window = window_size[0]  # (left, right) tuple, we use left
             effective_seq = t if window < 0 else min(window, t)
-            attn_flops += (24 if self.config.query_channel_attention else 18 if self.config.channel_normalized_attention else 12) * h * q * effective_seq
+            attn_flops += (18 if self.config.channel_normalized_attention else 12) * h * q * effective_seq
         num_flops_per_token = 6 * self.num_matmul_params() + attn_flops
         return num_flops_per_token
 
@@ -476,8 +465,7 @@ class GPT(nn.Module):
         """
         h = self.config.n_head
         q = self.config.n_embd // self.config.n_head
-        factor = 8 if self.config.query_channel_attention else 6 if self.config.channel_normalized_attention else 4
-        attn_flops = sum(factor * h * q * min(context_len, window) for window, _ in self.window_sizes)
+        attn_flops = sum(4 * h * q * min(context_len, window) for window, _ in self.window_sizes)
         decode_flops = 2 * self.num_matmul_params() + attn_flops
         return decode_flops
 
@@ -489,8 +477,7 @@ class GPT(nn.Module):
         for window, _ in self.window_sizes:
             w = min(window, num_tokens)
             attended_tokens = w * (w + 1) // 2 + (num_tokens - w) * w # ramp up to w, then flat
-            factor = 8 if self.config.query_channel_attention else 6 if self.config.channel_normalized_attention else 4
-            attn_flops += factor * h * q * attended_tokens
+            attn_flops += 4 * h * q * attended_tokens
         prefill_flops = 2 * self.num_matmul_params() * num_tokens + attn_flops
         return prefill_flops
 
@@ -531,10 +518,6 @@ class GPT(nn.Module):
         if self.stream_head is not None:
             transformer_matrices -= connections - sum(p.numel() for p in self.stream_head.parameters())
         scalars = self.resid_lambdas.numel() + self.x0_lambdas.numel() + self.smear_gate.weight.numel() + self.smear_lambda.numel() + self.backout_lambda.numel()
-        if self.config.query_channel_attention:
-            bias_params = sum(b.attn.query_gate_bias.numel() for b in self.transformer.h)
-            transformer_matrices -= bias_params
-            scalars += bias_params
         total = wte + value_embeds + lm_head + transformer_matrices + scalars + connections
         assert total == sum(p.numel() for p in self.parameters()), "Parameter count mismatch"
         counts = {
@@ -554,7 +537,6 @@ class GPT(nn.Module):
 
         # Separate out all parameters into groups
         connection_params = list(self.connection_parameters())
-        connection_params.extend(b.attn.query_gate_bias for b in self.transformer.h if hasattr(b.attn, 'query_gate_bias'))
         connection_ids = {id(p) for p in connection_params}
         matrix_params = [p for p in self.transformer.h.parameters() if id(p) not in connection_ids]
         value_embeds_params = list(self.value_embeds.parameters())
