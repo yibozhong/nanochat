@@ -54,12 +54,12 @@ def diagnostic_run(**kwargs):
 def training_run(*, formal_training=False, manifest_project=None, **kwargs):
     if not formal_training:
         return diagnostic_run(**kwargs)
-    import wandb
     kwargs.pop('local_dir', None)
     legacy = kwargs.pop('legacy_resume', False)
-    project = 'nanochat' if legacy else (manifest_project or PROJECT)
-    if project not in (PROJECT, 'nanochat'):
-        raise ValueError('Unknown NanoChat training project')
+    project = 'nanochat' if legacy else PROJECT
+    if manifest_project is not None and manifest_project != project:
+        raise ValueError(f'Expected W&B project {project}, got {manifest_project}')
+    import wandb
     kwargs.update(project=project, entity=ENTITY)
     try:
         return wandb.init(**kwargs, settings=wandb.Settings(init_timeout=60))

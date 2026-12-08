@@ -37,5 +37,13 @@ class LoggingPolicyTest(unittest.TestCase):
         self.assertEqual(calls[1]['mode'], 'offline')
         self.assertTrue(all(c['project']=='nanochat-1b' and c['entity']=='yibozhong657-none' and c['id']=='mock-only' for c in calls))
 
+    def test_archived_project_only_on_resume(self):
+        with self.assertRaisesRegex(ValueError, 'Expected W&B project nanochat-1b'):
+            training_run(formal_training=True, manifest_project='nanochat')
+        wb = types.SimpleNamespace(init=lambda **kw: kw, Settings=lambda **kw: kw)
+        with patch.dict(sys.modules, wandb=wb):
+            run = training_run(formal_training=True, legacy_resume=True, manifest_project='nanochat', id='old-run')
+        self.assertEqual((run['project'], run['id']), ('nanochat', 'old-run'))
+
 
 if __name__=='__main__':unittest.main()

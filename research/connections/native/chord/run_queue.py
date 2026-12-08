@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, save
+from nanochat.experiment_logging import PROJECT
 
 ROOT = Path('..')
 RESULTS = Path('results')
@@ -35,8 +36,11 @@ def manifest_runs(manifest, run_id, recipe):
         assert s['recipe'] in (*RECIPES, *ABLATION_ARGS)
         assert s['schedule_steps'] == STEPS and s['steps'] in (0, STEPS)
         assert s['seed'] == 42 and s['formal_training'] == bool(s['steps']) and s['initialization'] == 'fresh'
-        project = 'nanochat' if s.get('channel_normalized_attention') else 'nanochat-1b'
-        assert s['wandb_project'] == project and s['matched_backbone_init'] and s['residual_projection_init'] == 'zero'
+        if s['wandb_project'] != PROJECT:
+            latest = ROOT/'checkpoints'/(s['run_id'] if recipe in SUITES else '')/'latest.pt'
+            if s['wandb_project'] != 'nanochat' or not latest.is_file():
+                raise ValueError(f'New formal runs use {PROJECT}')
+        assert s['matched_backbone_init'] and s['residual_projection_init'] == 'zero'
         args = dict(option[2:].split('=', 1) for option in s['model_args'] if '=' in option)
         assert args['residual-projection-init'] == 'zero' and args['variant'] == s['connection_variant']
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])

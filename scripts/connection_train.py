@@ -355,6 +355,7 @@ def main():
     if a.residual_grad_every and (a.architecture != 'vanilla' or a.variant != 'baseline' or a.latent_feedback or warm_steps):
         p.error('Block gradient sampling requires the vanilla backbone and packed NTP')
     legacy_resume = bool(a.formal_training and a.resume and 'wandb_project' not in state['source'])
+    project = state['source'].get('wandb_project', 'nanochat') if a.formal_training and a.resume else PROJECT
     if a.formal_training and (source.get('future_latent_lambda') != a.future_latent_lambda or
             (predict_future and (source.get('future_latent_target') != 'final_block_output' or
                                  source.get('future_latent_horizon') != a.future_latent_horizon))):
@@ -372,9 +373,6 @@ def main():
                 a.run_name or source.get('run_name'), a.baseline_run or source.get('baseline_run'))
         except ValueError as error:
             p.error(str(error))
-        project = source.get('wandb_project', PROJECT)
-        if project not in (PROJECT, 'nanochat'):
-            p.error('Unknown NanoChat training project')
         identity = dict(wandb_project=project, group=group, run_name=name, baseline_run=baseline)
         for key, value in dict(identity, steps=a.steps, schedule_steps=a.schedule_steps, seed=a.seed).items():
             if key in source and source[key] != value:
@@ -614,7 +612,7 @@ def main():
                     f'-{c.sequence_length}ctx-{a.steps}steps',id=run_id,resume='allow',config=config)
     if a.formal_training and not legacy_resume:
         kwargs.update(name=source['run_name'], group=source['group'])
-    run=training_run(legacy_resume=legacy_resume, manifest_project=source.get('wandb_project'), formal_training=a.formal_training, local_dir=out/"diagnostics", **kwargs)
+    run=training_run(legacy_resume=(project == 'nanochat'), manifest_project=source.get('wandb_project'), formal_training=a.formal_training, local_dir=out/"diagnostics", **kwargs)
     if a.formal_training and resuming_parent:
         run.config.update({'source':source, 'protocol':protocol}, allow_val_change=True)
         run.name=kwargs['name']

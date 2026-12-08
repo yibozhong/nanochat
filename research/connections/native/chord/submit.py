@@ -82,7 +82,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         dataset_revision=data['manifest']['dataset_revision'], tokenizer=data['manifest']['tokenizer'],
         runtime='mhc-official-runtime-7546767.tar.gz + frozen uv.lock', checkpoint_seconds=CHECKPOINT_INTERVAL_SECONDS)
     if channel_normalized:
-        source.update(channel_normalized_attention=True, wandb_project='nanochat', baseline_project=PROJECT)
+        source.update(channel_normalized_attention=True, baseline_project=PROJECT)
         if baseline == 'a2793a7e':
             source['baseline_curve'] = 'research/channel-normalized-attention/vanilla-1b.json'
     if future_latent_lambda is not None:

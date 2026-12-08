@@ -265,6 +265,20 @@ class ReportsTest(unittest.TestCase):
                 for smoke in (True, False):
                     self.assertEqual('--vanilla-value-embeddings' in run_queue.train_args(s, smoke=smoke), enabled)
 
+    def test_channel_attention_logs_to_its_baseline_project(self):
+        data = dict(data_uri='test', manifest=dict(dataset_revision='v', tokenizer={}))
+        source = launcher.make_source('vanilla_baseline', 'job', STEPS, 'channel-normalized-attention',
+                                      'channel-normalized-s42-1b', 'a2793a7e', 'commit', data, channel_normalized=True)
+        self.assertEqual((source['wandb_project'], source['baseline_project']), ('nanochat-1b', 'nanochat-1b'))
+        self.assertEqual(run_queue.manifest_runs(source, source['run_id'], source['recipe']), [source])
+        old = dict(source, wandb_project='nanochat')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run_queue, 'ROOT', Path(tmp)):
+            with self.assertRaisesRegex(ValueError, 'New formal runs use nanochat-1b'):
+                run_queue.manifest_runs(old, old['run_id'], old['recipe'])
+            (Path(tmp)/'checkpoints').mkdir()
+            (Path(tmp)/'checkpoints/latest.pt').touch()
+            self.assertEqual(run_queue.manifest_runs(old, old['run_id'], old['recipe']), [old])
+
     def test_depth_study_geometry_reaches_both_entry_points(self):
         data = dict(data_uri='test', manifest=dict(dataset_revision='v', tokenizer={}))
         for depth in (32, 64, 128):
