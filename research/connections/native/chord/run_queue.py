@@ -67,8 +67,6 @@ def train_args(s, *, smoke=False):
     flags = [] if not warm else [
         '--procedural-task', warm['task'], '--procedural-input-length', str(warm['length']),
         '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
-    if s.get('routing_width') is not None:
-        flags += ['--routing-width', str(s['routing_width'])]
     if s.get('future_latent_lambda') is not None:
         if s.get('future_latent_target') != 'final_block_output':
             raise ValueError('Replay the same-layer objective with its pinned source commit')
@@ -102,10 +100,6 @@ def preflight(s, directory):
     directory.mkdir(parents=True, exist_ok=True)
     env = dict(environment(s), WANDB_MODE='disabled')
     future_prediction = s.get('future_latent_lambda') is not None
-    separated = s.get('routing_width') is not None
-    if separated:
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_routing_content.py'],
-                       env=env, check=True, timeout=1200)
     if future_prediction:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_future_latent.py'],
                        env=env, check=True, timeout=1200)
@@ -137,8 +131,7 @@ def preflight(s, directory):
     # Diagnostic checkpoints and optimizer state live only in scratch.
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='residual-smoke-') as tmp:
         out = Path(tmp)
-        paired_run = separated or future_prediction or bool(lookahead_strength)
-        nsteps = 40 if paired_run else 4
+        nsteps = 40 if lookahead_strength or future_prediction else 4
         args = [*train_args(s, smoke=True), '--output-dir', tmp, '--steps', str(nsteps), '--run-id', 'smoke-'+s['run_id']]
         first_stop = 1 if s.get('procedural') else 2
         first = subprocess.run([*args, '--check-zero-init-gradients', '--segment-steps', str(first_stop)],
@@ -175,9 +168,9 @@ def preflight(s, directory):
         assert config['logging_backend'] == 'local' and config['actual_attention_backend'] == s['attention_backend']
         report = dict(source=s, first_gradients=read(out/'first-gradients.json'), gpu=config['gpu'],
                       step_losses=[r['loss'] for r in rows], resumed_at=2, final_dev_ce=summary['final_dev_ce'])
-        if paired_run:
+        if lookahead_strength or future_prediction:
             control = out/'vanilla'
-            subprocess.run([*train_args(dict(s, lookahead_strength=0., future_latent_lambda=None, routing_width=None), smoke=True), '--steps', str(nsteps),
+            subprocess.run([*train_args(dict(s, lookahead_strength=0., future_latent_lambda=None), smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
                            env=env, check=True, timeout=2400)
             control_rows = [json.loads(line) for line in (control/'steps.jsonl').read_text().splitlines()]
@@ -185,8 +178,7 @@ def preflight(s, directory):
             # Fused CE reduces each batch in FP32. The final Python mean can
             # preserve sub-ULP differences between two clean GPU evaluations.
             assert len(control_rows) == nsteps and all(math.isfinite(r['loss']) for r in control_rows)
-            control_config = read(control/'config.json')
-            control_params = control_config['parameters']
+            control_params = read(control/'config.json')['parameters']
             if future_prediction:
                 objective = config['protocol']['future_latent']
                 assert objective['target'] == s['future_latent_target'] and objective['horizon'] == s['future_latent_horizon']
@@ -197,13 +189,6 @@ def preflight(s, directory):
                 assert math.isfinite(summary['final_dev_prediction_mse'])
                 report.update(predictor_parameters=params, parameters=config['parameters'], vanilla_parameters=control_params,
                               final_dev_prediction_mse=summary['final_dev_prediction_mse'])
-            elif separated:
-                d, layers = config['model']['width'], config['model']['depth']
-                r = config['model']['routing_width']
-                delta = layers*(3*r*d - 2*d*d)
-                assert r == s['routing_width'] and config['parameters'] == control_params + delta + d*r
-                assert (config['estimated_training_flops_per_step'] - control_config['estimated_training_flops_per_step']
-                        == 6*BATCH_TOKENS*delta)
             else:
                 initial_ce = baseline['initial_dev_ce']
                 ce_ulp = math.ldexp(1., math.frexp(initial_ce)[1] - 24)
@@ -212,16 +197,13 @@ def preflight(s, directory):
                 assert summary['lookahead_reference_tokens'] == (nsteps-1)*BATCH_TOKENS
                 assert config['parameters'] == control_params
             paired = {}
-            label = 'routing_content' if separated else ('future_latent' if future_prediction else 'lookahead')
+            label = 'future_latent' if future_prediction else 'lookahead'
             for name, steps, stats in [('vanilla', control_rows, baseline), (label, rows, summary)]:
-                run_config = control_config if name == 'vanilla' else config
                 timed = steps[10:-1]
-                paired[name] = dict(parameters=run_config['parameters'],
-                                    estimated_training_flops_per_step=run_config['estimated_training_flops_per_step'],
-                                    tokens_per_second=len(timed)*BATCH_TOKENS / sum(r['seconds'] for r in timed),
+                paired[name] = dict(tokens_per_second=len(timed)*BATCH_TOKENS / sum(r['seconds'] for r in timed),
                                     peak_allocated_bytes=stats['peak_allocated_bytes'], clean_dev_ce=stats['final_dev_ce'])
             report.update(paired=paired, timing_steps=[11, nsteps-1], clean_dev_tokens_trained=nsteps*BATCH_TOKENS)
-            print(label.upper() + '_PAIRED_PREFLIGHT', json.dumps(paired), flush=True)
+            print('FUTURE_LATENT_PAIRED_PREFLIGHT' if future_prediction else 'LOOKAHEAD_PAIRED_PREFLIGHT', json.dumps(paired), flush=True)
         if s.get('vanilla_value_embeddings'):
             m = config['model']
             assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'

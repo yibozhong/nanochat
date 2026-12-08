@@ -95,7 +95,6 @@ def main():
     p.add_argument('--attention-kernel', choices=('original','fla_triton'), default='original')
     p.add_argument('--architecture', choices=('vanilla', 'native'), default='vanilla')
     p.add_argument('--vanilla-value-embeddings', action='store_true', default=None)
-    p.add_argument('--routing-width', type=int, help='Enable routing/content separation with this routing residual width')
     p.add_argument('--future-latent-lambda', type=float, default=None,
                    help='Enable layer-wise additive future prediction and weight its auxiliary MSE.')
     p.add_argument('--future-latent-horizon', type=int, help='Predict the final block output this many tokens ahead (default 1).')
@@ -288,14 +287,7 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.vanilla_value_embeddings is None:
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
-    if a.resume:
-        saved_routing_width = state['config'].get('routing_width')
-        if a.routing_width is not None and a.routing_width != saved_routing_width:
-            p.error('Routing width differs from the checkpoint')
-        a.routing_width = saved_routing_width
-    if a.routing_width is not None and (warm_steps or a.lookahead_strength or a.matrix_optimizer != 'muon'):
-        p.error('Routing/content separation uses ordinary packed NTP with MuonAdamW')
-    c=ConnectionConfig(**shape, routing_width=a.routing_width, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
+    c=ConnectionConfig(**shape, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
@@ -363,8 +355,6 @@ def main():
             (predict_future and (source.get('future_latent_target') != 'final_block_output' or
                                  source.get('future_latent_horizon') != a.future_latent_horizon))):
         p.error('Future latent objective differs from the submission manifest')
-    if a.formal_training and source.get('routing_width') != a.routing_width:
-        p.error('Routing width differs from the submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
     if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:

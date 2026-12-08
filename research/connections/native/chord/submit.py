@@ -71,7 +71,7 @@ def chord_args(recipe, velocity_init=None, geometry=None, zero_mu=False):
     return flags
 
 
-def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, routing_width=None):
+def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1):
     run_id = uuid.uuid4().hex[:8]
     source = dict(commit=commit, run_id=run_id, plan=key, formal_training=bool(steps), seed=42,
         wandb_project=PROJECT, group=group, run_name=name, baseline_run=baseline, recipe=recipe,
@@ -81,9 +81,6 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         data_uri=data['data_uri'],
         dataset_revision=data['manifest']['dataset_revision'], tokenizer=data['manifest']['tokenizer'],
         runtime='mhc-official-runtime-7546767.tar.gz + frozen uv.lock', checkpoint_seconds=CHECKPOINT_INTERVAL_SECONDS)
-    if routing_width is not None:
-        source.update(routing_width=routing_width, routing_init='identity_or_scaled_semiorthogonal',
-                      routing_write_init='zero')
     if future_latent_lambda is not None:
         source.update(future_latent_lambda=future_latent_lambda, future_latent_horizon=future_latent_horizon,
                       future_latent_target='final_block_output')
@@ -142,17 +139,13 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             flags += ['--connection-backend=nvidia', '--sinkhorn-iterations=20']
         if recipe == 'mhc':
             flags = (HERE/'mhc.args').read_text().splitlines()
-        source.update(model_args=flags, model_variant='routing_content' if routing_width is not None else variant)
+        source.update(model_args=flags, model_variant=variant)
     return source
 
 
-def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, routing_width=None):
+def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
-    if routing_width is not None and (type(routing_width) is not int or routing_width < 1 or
-            recipe != 'vanilla_baseline' or procedural or lookahead_strength or future_latent_lambda is not None
-            or depth_study_layers or vanilla_value_embeddings):
-        raise ValueError('Routing/content separation needs a positive routing width and vanilla packed NTP')
     if type(future_latent_horizon) is not int or future_latent_horizon < 1 or (future_latent_horizon != 1 and future_latent_lambda is None):
         raise ValueError('Specify a positive integer horizon for the enabled future latent objective')
     if future_latent_lambda is not None and (not math.isfinite(future_latent_lambda) or future_latent_lambda < 0
@@ -184,8 +177,6 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
             raise ValueError('This job directory has different Chord controls or initial velocity; choose a distinct --name')
         if pinned.get('model_shape', {}).get('depth') != depth_study_layers:
             raise ValueError('This job directory belongs to another model depth')
-        if pinned.get('routing_width') != routing_width:
-            raise ValueError('This job directory has a different routing width')
         if bool(pinned.get('vanilla_value_embeddings')) != vanilla_value_embeddings:
             raise ValueError('This job directory has a different VE configuration')
         if (pinned.get('future_latent_lambda') != future_latent_lambda or (future_latent_lambda is not None and
@@ -228,7 +219,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         source = dict(recipe=recipe, run_id=run_id, group=group, run_name=name, baseline_run=baseline, runs=sources)
     else:
         source = make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init,
-                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, lookahead_strength, future_latent_lambda, future_latent_horizon, routing_width)
+                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, lookahead_strength, future_latent_lambda, future_latent_horizon)
         if procedural:
             source['procedural'] = procedural
         run_id = source['run_id']
@@ -315,7 +306,6 @@ def main(argv=None):
     ablation.add_argument('--parallel-transport', dest='geometry', action='store_const', const='parallel_transport', help='Carry the old velocity along the short great-circle arc before splitting the chord')
     ablation.add_argument('--ambient-velocity', dest='geometry', action='store_const', const='ambient', help='Write velocity in ambient space')
     ablation.add_argument('--project-only', dest='geometry', action='store_const', const='project_only', help='Project the velocity into the new tangent plane (default for six-control Chord)')
-    parser.add_argument('--routing-width', type=int, help='Use separate routing and content streams with this routing width')
     parser.add_argument('--future-latent-horizon', type=int, default=1, help='Positive token offset for the final-layer target')
     parser.add_argument('--future-latent-lambda', type=float, help='Layer-wise future prediction auxiliary weight')
     parser.add_argument('--lookahead-strength', type=float, default=0.,
@@ -374,8 +364,6 @@ def main(argv=None):
         suffix += '-six-' + velocity.replace('_', '-') + '-' + geometry.replace('_', '-')
         if args.chord_zero_mu:
             suffix += '-mu0'
-    if args.routing_width is not None:
-        suffix += f'-routing{args.routing_width}'
     if args.future_latent_lambda is not None:
         suffix += f'-final-latent-k{args.future_latent_horizon}-{args.future_latent_lambda:g}'
     if args.lookahead_strength:
@@ -397,8 +385,7 @@ def main(argv=None):
         submit(args.recipe, root, steps, group, name, baseline, procedural, args.velocity_init,
                geometry=args.geometry, zero_mu=args.chord_zero_mu, depth_study_layers=args.depth_study_layers,
                vanilla_value_embeddings=args.vanilla_value_embeddings, lookahead_strength=args.lookahead_strength,
-               future_latent_lambda=args.future_latent_lambda, future_latent_horizon=args.future_latent_horizon,
-               routing_width=args.routing_width)
+               future_latent_lambda=args.future_latent_lambda, future_latent_horizon=args.future_latent_horizon)
 
 
 if __name__ == '__main__':
