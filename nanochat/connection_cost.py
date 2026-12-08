@@ -212,14 +212,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
                                             depth_regression=extra), additional_parameters=parameters,
                     accounting='FMA=2. Includes estimated grouped routing and moment arithmetic, backward '
                                'approximated as 2x forward; excludes table gathers, optimizer and copies.')
-    if getattr(c, 'lexical_affine_values', False):
-        planes = batch*t * (d//4) * ((depth+1)//2)
-        arithmetic = 8 * planes  # four operations each to pack and unpack a 2D point
-        return dict(estimated_forward_flops=forward+arithmetic, estimated_training_flops=3*(forward+arithmetic),
-                    components_forward=dict(backbone_projections=projections, vocab_head=head, attention=attention,
-                                            lexical_affine_values=arithmetic), additional_parameters=c.vocab_size*3*d//4,
-                    accounting='FMA=2. Includes per-plane affine transforms; backward approximated as 2x forward. '
-                               'Excludes table gathers/scatters, the shared tanh, optimizer, and copies.')
     if c.variant=='skip_scale':
         # Relative to vanilla's already-present residual adds: one multiply
         # forward; dx multiply plus dscale multiply/reduction in backward.

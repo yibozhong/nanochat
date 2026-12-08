@@ -11,7 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from nanochat.gpt import Block, GPTConfig, Linear, has_ve, norm
+from nanochat.gpt import Block, GPTConfig, Linear, norm
 from nanochat.nvidia_connections import NvidiaHyperConnection, NvidiaHyperHead, expand_streams, check_nvidia_device
 from nanochat.optim import MuonAdamW
 
@@ -82,15 +82,12 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
-    lexical_affine_values: bool = False
     depth_regression: bool = False
 
     def __post_init__(self):
-        if self.lexical_affine_values and self.width % (4*self.heads):
-            raise ValueError("Lexical affine values need independent quarter-head channel groups")
-        if self.depth_regression and (self.lexical_affine_values or self.width % (2*self.heads)):
+        if self.depth_regression and self.width % (2*self.heads):
             raise ValueError('Depth regression requires even per-head width and the plain value path')
-        if (self.lexical_affine_values or self.depth_regression) and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.depth_regression and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
@@ -374,6 +371,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('lexical_affine_values', False):
+            raise ValueError('Use the archived lexical affine values revision for this checkpoint')
         if config.pop('suffix_expert_evidence', False):
             raise ValueError('Use the archived suffix expert revision for this checkpoint')
         if config.pop('residual_cancellation', False):
@@ -532,18 +531,13 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, value_frame=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False):
         if hasattr(self, 'regression_attention'):
             query = self.regression_attention.read(x)
             update = self.attention_branch(query, cos, sin, kv_cache)
             x = self.regression_attention.write(x, update)
             query = self.regression_mlp.read(x)
             return self.regression_mlp.write(x, self.mlp_branch(query))
-        if value_frame is not None:
-            features = self.attn.output_features(norm(x), None, (cos, sin), (-1, 0), kv_cache,
-                                                 value_frame=value_frame)
-            x = x + self.attn.c_proj(features)
-            return x + self.mlp(norm(x))
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
@@ -670,10 +664,6 @@ class ConnectionModel(nn.Module):
                 block.regression_attention = DepthSite(config.width, groups, 2*i, sites)
                 block.regression_mlp = DepthSite(config.width, groups, 2*i+1, sites)
             self.depth_readout = DepthRead(config.width, groups, sites+2)
-        if config.lexical_affine_values:
-            # Zero is the identity affine frame. This constructor consumes no backbone RNG.
-            weight = self.wte.weight.new_zeros((config.vocab_size, 3 * config.width // 4))
-            self.lexical_frames = nn.Embedding.from_pretrained(weight, freeze=False)
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -703,8 +693,6 @@ class ConnectionModel(nn.Module):
         self.wte.to(dtype=dtype)
         if self.config.depth_regression:
             self.depth_slope.to(dtype=dtype)
-        if self.config.lexical_affine_values:
-            self.lexical_frames.to(dtype=dtype)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -740,18 +728,10 @@ class ConnectionModel(nn.Module):
             if token_ids is None:
                 raise ValueError('Depth regression requires token IDs for its lexical prior')
             x = lexical_prior(x, self.depth_slope(token_ids), 2*self.config.heads)
-        frame = None
-        if self.config.lexical_affine_values:
-            if token_ids is None:
-                raise ValueError('Lexical affine values require token IDs')
-            from nanochat.lexical_affine import unpack_frame
-            frame = unpack_frame(self.lexical_frames(token_ids), self.config.heads)
         for i, b in enumerate(self.blocks):
             ve_args = {}
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
-            if frame is not None and has_ve(i, self.config.depth):
-                ve_args['value_frame'] = frame
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
                 ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             # Cache positions mutate across calls and stay outside static
@@ -851,9 +831,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
     if c.depth_regression:
         groups[1]['params'].append(model.depth_slope.weight)
-    if c.lexical_affine_values:
-        groups.append(dict(groups[1], params=[model.lexical_frames.weight], lr=.5*groups[1]['lr'],
-                           weight_decay=.01, name='lexical_affine_value_frames'))
     if velocity_table is not None:
         if velocity_embedding_lr is None:
             groups[1]['params'].append(velocity_table.weight)
