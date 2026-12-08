@@ -27,8 +27,7 @@ CHORD_ARGS = {
 RESIDUAL_STUDY = ('vanilla_baseline', 'native_baseline', 'vanilla_attnres', 'vanilla_mhc', *CHORD_ARGS)
 TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sphere_only.args',
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
-CONTRAST = 'vanilla_ffn_attention_contrast'
-FFN_TRIALS = {CONTRAST: 'ffn_attention_contrast', 'vanilla_ffn_depth_memory': 'ffn_depth_memory'}
+FFN_TRIALS = {'vanilla_ffn_depth_memory': 'ffn_depth_memory'}
 RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', *FFN_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'

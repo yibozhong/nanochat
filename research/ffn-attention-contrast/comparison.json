@@ -1,0 +1,41 @@
+{
+  "run_id": "029035a1",
+  "baseline_run": "a2793a7e",
+  "job": "9321374.0",
+  "group": "ffn-attention-contrast",
+  "gpu": "NVIDIA H200",
+  "ce_gate": {
+    "run_id": "029035a1",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.7331384420394897,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": 0.005202829837799072,
+    "min_improvement": 0.03,
+    "passed": false
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 504734.1928740024,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.6692214012146
+      },
+      "ffn_attention_contrast": {
+        "tokens_per_second": 498429.82196779514,
+        "peak_allocated_bytes": 6292072960,
+        "clean_dev_ce": 6.669185996055603
+      }
+    },
+    "step_time_ratio": 1.012648462488295,
+    "max_ratio": 1.15
+  },
+  "complete": false,
+  "step": 7750,
+  "tokens": 253952000,
+  "validation_ce": 3.7331384420394897,
+  "reason": "Quarter-budget clean dev CE improvement below the registered minimum",
+  "baseline_ce": 3.7279356122016907,
+  "delta": 0.005202829837799072
+}

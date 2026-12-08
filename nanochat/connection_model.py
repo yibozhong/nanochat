@@ -82,13 +82,10 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     future_latent_horizon: int = 1
-    ffn_attention_contrast: bool = False
     ffn_depth_memory: bool = False
 
     def __post_init__(self):
-        if self.ffn_depth_memory and self.ffn_attention_contrast:
-            raise ValueError('Select one experimental FFN read')
-        if (self.ffn_attention_contrast or self.ffn_depth_memory) and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.ffn_depth_memory and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
                 or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
             raise ValueError('The experimental FFN reads require ordinary vanilla attention and residuals')
@@ -372,6 +369,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('ffn_attention_contrast', False):
+            raise ValueError('Use the archived FFN attention contrast revision for this checkpoint')
         if config.pop('riemannian_momentum', False) or config.get('residual_dynamics') in ('riemannian', 'sphere'):
             raise ValueError('Checkpoint belongs to the retired sphere residual route; use its archived code')
         # Historical checkpoints predating this field used v0=0. Preserve their
@@ -456,7 +455,6 @@ class ConnectionBlock(Block):
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
-        self.ffn_attention_contrast = config.ffn_attention_contrast
         self.ffn_depth_memory = config.ffn_depth_memory
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -529,16 +527,6 @@ class ConnectionBlock(Block):
             if ffn_memory is not None:
                 memory = (memory + ffn_memory) * math.sqrt(0.5)
             return x + self.mlp.c_proj(F.relu(memory).square()), memory
-        if self.ffn_attention_contrast:
-            attention = self.attention_branch(x, cos, sin, kv_cache)
-            updated = x + attention
-            # Keep a single master weight and Muon update. Both halves together
-            # have the same GEMM dimensions in aggregate as the vanilla FFN.
-            w_sum, w_diff = self.mlp.c_fc.weight.to(x.dtype).chunk(2, dim=0)
-            z_sum = F.linear(norm(updated), w_sum)
-            z_diff = F.linear(norm(x - attention), w_diff)
-            features = F.relu(torch.cat((z_sum, z_diff), dim=-1)).square()
-            return updated + self.mlp.c_proj(features)
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)

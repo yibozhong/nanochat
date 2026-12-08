@@ -183,9 +183,9 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual((r['group'],r['status']),('unassigned','失败'))
         self.assertFalse(r['protocol_id'])
 
-    def test_contrast_early_stop_is_terminal_only_for_its_own_run(self):
+    def test_ce_early_stop_is_terminal_only_for_its_own_run(self):
         data = dict(data_uri='test', manifest=dict(dataset_revision='v', tokenizer={}))
-        s = launcher.make_source(launcher.CONTRAST, 'key', STEPS, 'ffn-attention-contrast',
+        s = launcher.make_source('vanilla_ffn_depth_memory', 'key', STEPS, 'ffn-depth-memory',
                                  'test', 'a2793a7e', 'fixture', data)
         rid = s['run_id']
         gate = dict(step=7750, tokens=7750*BATCH_TOKENS, run_id=rid, passed=False,
@@ -255,7 +255,6 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
-            'vanilla_ffn_attention_contrast',
             'vanilla_ffn_depth_memory',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
