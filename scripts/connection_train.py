@@ -747,6 +747,7 @@ def main():
             print(f'PAIRED_DEV step={step} ce={dev:.8f} vanilla={vanilla_ce:.8f} delta={dev-vanilla_ce:+.8f}', flush=True)
         if surface_dev is not None:
             metrics.update({'dev/'+k: v for k,v in surface_dev.items()})
+            print('SURFACE_FORM_DEV', json.dumps(dict(step=step, tokens=step*BATCH_TOKENS, **surface_dev)), flush=True)
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:
