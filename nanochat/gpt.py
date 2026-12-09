@@ -171,6 +171,8 @@ class CausalSelfAttention(nn.Module):
 
 
 class MLP(nn.Module):
+    ffn_evidence_consumption = False
+
     def __init__(self, config):
         super().__init__()
         self.c_fc = Linear(config.n_embd, 4 * config.n_embd, bias=False)
@@ -179,8 +181,19 @@ class MLP(nn.Module):
     def output_features(self, x):
         return F.relu(self.c_fc(x)).square()
 
+    def folded_value_weight(self, activation_dtype):
+        # Match the detector used by the forward GEMM, then reflect in master precision.
+        value = self.c_proj.weight.T
+        key = self.c_fc.weight.to(activation_dtype).to(value.dtype)
+        alignment = (key * value).sum(dim=1, keepdim=True)
+        key_norm_sq = key.square().sum(dim=1, keepdim=True).clamp_min(1e-20)
+        return (value - (2 * alignment.relu() / key_norm_sq) * key).T
+
     def forward(self, x):
-        return self.c_proj(self.output_features(x))
+        features = self.output_features(x)
+        if self.ffn_evidence_consumption:
+            return F.linear(features, self.folded_value_weight(features.dtype).to(features.dtype))
+        return self.c_proj(features)
 
 
 class Block(nn.Module):

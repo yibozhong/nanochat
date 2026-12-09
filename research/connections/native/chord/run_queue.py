@@ -225,6 +225,11 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if vanilla_trial == 'ffn_evidence_consumption':
+                    assert s['ffn_write_constraint'] == 'reflect_positive_detector_component'
+                    assert not shape['vanilla_value_embeddings']
+                    assert dict(shape, ffn_evidence_consumption=False) == read(control/'config.json')['model']
+                    extra = 0
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
