@@ -14,7 +14,7 @@
 
 ## 可以检验的预测
 
-如果上下文对大小写或词首边界的要求在中层已经清楚，末层可以把计算留给词形族的选择。反过来，专名、缩写和词片边界也可能需要深层信息。实验同时记录真实组的负对数概率和组内条件 CE，两者相加应等于原始 token CE。数学对照检查概率归一、各组质量守恒、两个深度相同时与 vanilla 一致，以及分数和共享输出矩阵的梯度。
+如果上下文对大小写或词首边界的要求在中层已经清楚，末层可以把计算留给词形族的选择。反过来，专名、缩写和词片边界也可能需要深层信息。实验同时记录真实组的负对数概率和组内条件 CE，两者相加应等于原始 token CE。每个验证点也记录这套权重仅用末层词表头得到的 `top_only_ce`。两种读出的差值给出同一主干上把组内选择交给第四层的直接影响；与独立训练的 vanilla 比较则衡量整个方法的收益。数学对照检查概率归一、各组质量守恒、两个深度相同时与 vanilla 一致，以及分数和共享输出矩阵的梯度。
 
 分层语言模型按词类逐步预测词项；factored NMT 已把大小写和目标词分开预测。LLM 的深度分析也观察到，词类和任务会影响预测在第几层确定。这次检验的是普通因果预训练中同一输出矩阵跨深度的概率分工，末层的每个词形族边缘概率严格守恒。此前仓库的 BPE 家族实验只对词表参数梯度做共享。已结束的 mHC 随机词表分区为各残差流分配不同输出项，所有项使用一次全局 softmax。检索了 factored casing、class softmax、hierarchical readouts across decoder layers 与 lexical depth 等组合，已核对的现代预训练工作中未见同一配对。[Morin 与 Bengio](https://proceedings.mlr.press/r5/morin05a.html) · [Factored NMT 与大小写](https://xingniu.org/pub/faithful_arxiv21.pdf) · [LLM 的预测深度](https://arxiv.org/abs/2510.18871) · [BPE 家族梯度实验](../merge-family-credit/REPORT.md)
 

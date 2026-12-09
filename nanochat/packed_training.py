@@ -77,7 +77,7 @@ def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metri
     was_training=model.training
     model.eval()
     total=0.; count=0
-    part_sums = {'class_ce': 0., 'form_ce': 0.} if surface_metrics is not None else None
+    part_sums = {'class_ce': 0., 'form_ce': 0., 'top_only_ce': 0.} if surface_metrics is not None else None
     if prediction_metrics is not None:
         mse_sum = torch.zeros((), device='cuda')
         pair_count = torch.zeros((), device='cuda', dtype=torch.long)
@@ -100,7 +100,8 @@ def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metri
     model.train(was_training)
     if part_sums is not None:
         surface_metrics.update({k: v/count for k,v in part_sums.items()})
-        if not math.isclose(sum(surface_metrics.values()), total/count, abs_tol=3e-6):
+        split_ce = surface_metrics['class_ce'] + surface_metrics['form_ce']
+        if not math.isclose(split_ce, total/count, abs_tol=3e-6):
             raise ValueError('Spelling-class and conditional CE do not sum to the evaluated token CE')
     if prediction_metrics is not None:
         prediction_metrics['prediction_mse'] = (mse_sum / pair_count.clamp_min(1)).item()

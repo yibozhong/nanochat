@@ -92,6 +92,12 @@ def test_packed_causal_readout_and_exact_components(gpu):
     dense=model(ids, labels, dense=True)
     torch.testing.assert_close(fused, dense, atol=.002, rtol=0)
     torch.testing.assert_close(fused.detach(), metrics['class_ce']+metrics['form_ce'], atol=2e-6, rtol=0)
+    with torch.no_grad():
+        top, _ = model.hidden(ids).chunk(2, dim=-1)
+        scores = 15*(F.linear(top, model.lm_head.weight.to(top.dtype)).float()/15).tanh()
+        top_only = F.cross_entropy(scores.flatten(0, 1), labels.flatten())
+        torch.testing.assert_close(metrics['top_only_ce'], top_only, atol=.002, rtol=0)
+        assert metrics['top_only_ce'] >= metrics['class_ce']-2e-6
     gf=torch.autograd.grad(fused, (model.wte.weight, model.lm_head.weight))
     gd=torch.autograd.grad(dense, (model.wte.weight, model.lm_head.weight))
     for a,b in zip(gf,gd):

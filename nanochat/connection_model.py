@@ -990,7 +990,7 @@ class ConnectionModel(nn.Module):
         conditional = getattr(self, 'form_conditional_ce', self.surface_forms.conditional_ce)
         top_ce, form_ce = conditional(h, mid, w, targets, loss_reduction)
         if form_metrics is not None:
-            form_metrics.update(class_ce=(base - top_ce).detach(), form_ce=form_ce.detach())
+            form_metrics.update(class_ce=(base - top_ce).detach(), form_ce=form_ce.detach(), top_only_ce=base.detach())
         return base + (form_ce - top_ce)
 
 
