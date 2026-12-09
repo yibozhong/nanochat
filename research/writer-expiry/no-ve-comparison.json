@@ -1,0 +1,125 @@
+{
+  "run_id": "1f957f89",
+  "baseline_run": "a2793a7e",
+  "job": "9323515.0",
+  "group": "writer-expiry",
+  "gpu": "NVIDIA H200",
+  "ce_gate": {
+    "run_id": "1f957f89",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.6799723505973816,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": -0.04796326160430908,
+    "min_improvement": 0.03,
+    "passed": true
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 510347.2052564526,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.669401288032532
+      },
+      "writer_expiry": {
+        "tokens_per_second": 479351.8468849726,
+        "peak_allocated_bytes": 6497519616,
+        "clean_dev_ce": 6.677934288978577
+      }
+    },
+    "step_time_ratio": 1.0646609762179926,
+    "max_ratio": 1.15
+  },
+  "complete": true,
+  "step": 30518,
+  "tokens": 1000013824,
+  "validation_ce": 3.2366626262664795,
+  "test_ce": 3.224336139857769,
+  "baseline_ce": 3.2926530241966248,
+  "delta": -0.055990397930145264,
+  "parameters": 58736896,
+  "protocol_no_ve": "09c92a717b71cb92",
+  "protocol_ve": "7ef4a740d935c6f3",
+  "paired_post_init": 124,
+  "lower_than_plain_points": 121,
+  "quarter_validation": {
+    "plain": 3.7279356122016907,
+    "lifetime": 3.6799723505973816,
+    "ve": 3.657575309276581,
+    "both": 3.615864932537079,
+    "chord": 3.637294828891754
+  },
+  "validation": {
+    "plain": 3.2926530241966248,
+    "lifetime": 3.2366626262664795,
+    "ve": 3.2305413484573364,
+    "both": 3.180988609790802,
+    "chord": 3.199604332447052
+  },
+  "validation_effects": {
+    "lifetime_gain_no_ve": 0.055990397930145264,
+    "lifetime_gain_with_ve": 0.049552738666534424,
+    "ve_gain_no_lifetime": 0.06211167573928833,
+    "ve_gain_with_lifetime": 0.05567401647567749,
+    "extra_lifetime_gain_with_ve": -0.00643765926361084,
+    "delta_vs_chord": 0.03705829381942749
+  },
+  "test": {
+    "plain": 3.2793822698295116,
+    "lifetime": 3.224336139857769,
+    "ve": 3.2150015272200108,
+    "both": 3.1658031046390533,
+    "chord": 3.187748495489359
+  },
+  "test_effects": {
+    "lifetime_gain_no_ve": 0.05504612997174263,
+    "lifetime_gain_with_ve": 0.04919842258095741,
+    "ve_gain_no_lifetime": 0.06438074260950089,
+    "ve_gain_with_lifetime": 0.05853303521871567,
+    "extra_lifetime_gain_with_ve": -0.005847707390785217,
+    "delta_vs_chord": 0.03658764436841011
+  },
+  "full_budget_comparison": {
+    "validation_ce": 3.2366626262664795,
+    "baseline_ce": 3.2926530241966248,
+    "chord_ce": 3.199604332447052,
+    "difference_vs_chord": 0.03705829381942749,
+    "fraction_of_chord_gain": 0.6017322423063767,
+    "last_100m_mean_delta": -0.05639529653957912,
+    "paired_points": 124,
+    "favorable_points": 121,
+    "last100m_points": 14,
+    "gate": {
+      "run_id": "1f957f89",
+      "step": 7750,
+      "tokens": 253952000,
+      "validation_ce": 3.6799723505973816,
+      "baseline_run": "a2793a7e",
+      "baseline_ce": 3.7279356122016907,
+      "delta": -0.04796326160430908,
+      "min_improvement": 0.03,
+      "passed": true
+    },
+    "test_ce": 3.224336139857769,
+    "best_selected_test_ce": 3.224336165934801,
+    "checkpoints": {
+      "latest.pt": {
+        "bytes": 503755673
+      },
+      "best.pt": {
+        "bytes": 201418399
+      }
+    },
+    "gpu": "NVIDIA H200",
+    "step_ratio": 1.0646609762179926,
+    "baseline_test_ce": 3.2793822698295116,
+    "test_delta": -0.05504612997174263,
+    "dev_tokens": 131072,
+    "test_tokens": 2097152,
+    "best_dev_step": 30518,
+    "achieved_chord_scale": false,
+    "training_seconds": 2093.3314653122798,
+    "elapsed_seconds": 2240.687376976013
+  }
+}
