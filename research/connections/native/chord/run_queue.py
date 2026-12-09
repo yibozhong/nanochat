@@ -228,14 +228,6 @@ def preflight(s, directory):
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
-                if vanilla_trial == 'event_age_ffn':
-                    assert not shape['vanilla_value_embeddings'] and control_params == 58_720_256
-                    comparison = read(out/f'event-age-ffn-{nsteps}.json')
-                    assert comparison['run_id'] == 'smoke-' + s['run_id'] and comparison['step'] == nsteps
-                    assert comparison['compiled_ce'] == summary['final_dev_ce']
-                    assert set(comparison['paired_ce']) == {'recent', 'uniform', 'plain', 'reverse'}
-                    report['age_comparison'] = comparison
-                    extra = 3 * (4*d) * shape['depth']
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6

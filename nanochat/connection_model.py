@@ -89,14 +89,8 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
-    event_age_ffn: bool = False
 
     def __post_init__(self):
-        if self.event_age_ffn and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original' or (4*self.width) % 16
-                or self.vanilla_value_embeddings or self.frame_transport or self.writer_expiry or self.depth_regression
-                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Event age FFNs require a plain vanilla FFN divisible into 16 groups')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -519,9 +513,6 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
-        self.event_age_mode = 'recent' if config.event_age_ffn else None
-        if config.event_age_ffn:
-            self.age_gains = nn.Parameter(torch.zeros(3, 16, 4*config.width//16))
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -590,16 +581,6 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
-        if self.event_age_mode is not None:
-            from nanochat.event_age_ffn import modulate
-            h = x + self.attention_branch(x, cos, sin, kv_cache)
-            raw = self.mlp.c_fc(norm(h))
-            if self.event_age_mode != 'plain':
-                history = None if kv_cache is None else kv_cache.event_age_history.get(self.attn.layer_idx)
-                raw, events = modulate(raw, self.age_gains, self.event_age_mode, history)
-                if kv_cache is not None:
-                    kv_cache.event_age_history[self.attn.layer_idx] = events[:, -64:].detach().clone()
-            return h + self.mlp.c_proj(raw.relu().square())
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -1018,7 +999,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
-                or name in ('attn_skip_scale', 'mlp_skip_scale', 'age_gains') else matrices).append(p)
+                or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:

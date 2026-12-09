@@ -38,6 +38,8 @@
 - [depth-slope-values](depth-slope-values/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，124 个低于普通 vanilla。在与原深度回归配对的 124 个点中，69 个低于该对照。1B 终点对普通 vanilla 的改善为 0.041684，占默认 Chord 对 vanilla 改善的 44.80%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
+- [event-age-ffn](event-age-ffn/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 第 7,750 步（253,952,000 tokens）的验证 CE 为 3.724874，同点普通 vanilla 为 3.727936，改善 0.003061，低于继续所需的 0.06，已早停。此前 32 个训练后的同 token 验证点有 30 个领先，最近一亿 tokens 的 13 个配对点平均改善 0.004325。
 - [expiry-horizon-read](expiry-horizon-read/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，121 个低于普通 vanilla。对照组（纯写入寿命）共 124 个配对点，实验在其中 123 个点领先。1B 终点对普通 vanilla 的改善为 0.064204，占默认 Chord 对 vanilla 改善的 69.00%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
