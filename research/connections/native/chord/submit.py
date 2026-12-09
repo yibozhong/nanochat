@@ -29,6 +29,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
+                  'vanilla_residual_admission': 'residual_admission',
                   'vanilla_arc_interval': 'arc_interval',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
@@ -100,6 +101,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
                       ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=1.15)
+    if recipe == 'vanilla_residual_admission':
+        if vanilla_value_embeddings:
+            raise ValueError('Residual admission is registered without extra embeddings')
+        source.update(vanilla_value_embeddings=False, admission_group_width=8, admission_direction_floor=.05,
+                      admission_initial_retention=.75, admission_initial_read=.5, writer_expiry_control='1f957f89')
     if recipe == 'vanilla_arc_interval':
         if vanilla_value_embeddings:
             raise ValueError('Arc interval is a plain vanilla experiment')

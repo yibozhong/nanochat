@@ -225,6 +225,9 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if vanilla_trial == 'residual_admission':
+                    assert not shape['vanilla_value_embeddings'] and d%8 == 0
+                    extra = sites*(4*d+2*(d//8))
                 if vanilla_trial == 'arc_interval':
                     assert not shape['vanilla_value_embeddings']
                     extra = (sites-1)*2*(d+shape['heads'])
