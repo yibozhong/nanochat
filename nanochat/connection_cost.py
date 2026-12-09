@@ -42,17 +42,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         cost = batch*t*sites*(20*d+10*groups)
         ve_flops += cost
         ve_component['residual_admission'] = cost
-    arc_parameters = 0
-    if c.arc_interval:
-        sites, groups = 2*depth, c.heads
-        reads = sites - 1
-        segments = sites*(sites+1)//2 - 1
-        arc_parameters = reads*2*(d + groups)
-        # One length per write; two grouped queries and two interpolated
-        # endpoints per read. Locating the endpoints scans scalar knots.
-        cost = batch*t*(sites*(3*d+2*groups) + reads*(18*d+12*groups) + segments*10*groups)
-        ve_flops += cost
-        ve_component['arc_interval'] = cost
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth
@@ -309,6 +298,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
-        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+arc_parameters+admission_parameters) if ve_layers or expiry_parameters or frame_parameters or arc_parameters or admission_parameters else {}),
+        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+admission_parameters) if ve_layers or expiry_parameters or frame_parameters or admission_parameters else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')
