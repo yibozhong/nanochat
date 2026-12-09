@@ -42,11 +42,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
-    if getattr(c, 'causal_shear_ffn', False):
-        # One multiply-add per half-channel on both sides of each FFN.
-        shear_cost = batch*t*depth*2*d
-        ve_component['causal_shear_ffn'] = shear_cost
-        ve_flops += shear_cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.

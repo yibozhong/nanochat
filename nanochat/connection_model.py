@@ -89,14 +89,8 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
-    causal_shear_ffn: bool = False
 
     def __post_init__(self):
-        if self.causal_shear_ffn and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original' or self.width % 2
-                or self.vanilla_value_embeddings or self.frame_transport or self.writer_expiry or self.depth_regression
-                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Causal shear FFNs require plain vanilla with an even model width')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -519,11 +513,6 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
-        self.shear_mode = 'conjugate' if config.causal_shear_ffn else None
-        if config.causal_shear_ffn:
-            self.shear_logits = nn.Parameter(torch.full((config.width//2,), math.atanh(.5)))
-            self.shear_lag = 1 << (index % 4)
-            self.shear_swap = bool(index % 2)
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -592,12 +581,6 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
-        if self.shear_mode is not None:
-            from nanochat.causal_shear_ffn import transformed_ffn
-            h = x + self.attention_branch(x, cos, sin, kv_cache)
-            if self.shear_mode == 'plain':
-                return h + self.mlp(norm(h))
-            return transformed_ffn(self, h, kv_cache)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -1016,7 +999,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
-                or name in ('attn_skip_scale', 'mlp_skip_scale', 'shear_logits') else matrices).append(p)
+                or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:

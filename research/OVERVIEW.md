@@ -9,6 +9,8 @@
 <!-- sync:begin -->
 
 - [arc-interval](arc-interval/REPORT.md) · 主动终止 1 · 待 Agent 复核结论
+- [causal-shear-ffn](causal-shear-ffn/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论**　H200 上第 7,750 步（253,952,000 tokens）验证 CE 为 3.709281，普通 vanilla 同点为 3.727936，改善 0.018655，低于继续训练要求的 0.06。32 个非零配对点均优于 vanilla，最近 1 亿 tokens 的 13 点平均改善 0.022353。同卡短测单步耗时增加 2.71%。
 - [chord-ambient-ablation](chord-ambient-ablation/REPORT.md) · 运行中 2
 - [chord-initial-velocity](chord-initial-velocity/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在相同协议和 seed 42 下，三种配置均完成了 1,000,013,824 个训练 tokens。从归一化 h₀ 投影生成初速度的基线（2e37a95d）最终验证 CE 最低，为 3.196963，独立速度表为 3.199604（ΔCE +0.002641），零初速为 3.207224（ΔCE +0.010261）。各自的验证曲线保存在研究目录和 Legacy 归档。
