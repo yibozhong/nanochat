@@ -16,6 +16,7 @@
 - [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) · 已完成 2 · 已复核
   - **实测结论** 在零初速、seed 42 的同协议对照中，两项实验均完成 1,000,013,824 tokens。自由速度版最终验证 CE 为 3.200898，比仅做切向投影的基线 aa44a2d7（3.207224）低 0.006326；平行移动版为 3.207386，比基线高 0.000161。
   - **待验证** 若统一前瞻归一化公式，并在多个种子上配对训练，仅改变速度写入时是否保留径向分量，保留它能否稳定降低 1B tokens 终点的验证 CE？
+- [conservative-residual](conservative-residual/REPORT.md) · 失败 1 · 已复核
 - [context-assignment](context-assignment/REPORT.md) · 主动终止 1 · 已复核
 - [depth-area](depth-area/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 训练后的 32 个配对验证点中，路径面积在 24 个点优于普通 vanilla。最后约一亿 tokens 的 13 个点，实验 CE 减去 vanilla 的平均差为 -0.00511。

@@ -24,6 +24,14 @@ MC-LSTM 已将质量守恒用于跨时间建模，mHC 已在语言模型中约�
 
 <!-- sync:begin -->
 
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-conservative-residual-s42-1b](configs/4c210b15.json) | 失败 | 204800000 | 3.88777 | 0.14285 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
 
 ## 正式结果
