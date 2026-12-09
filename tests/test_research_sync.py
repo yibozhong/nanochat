@@ -270,7 +270,6 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual(set(launcher.RECIPES), {
             'vanilla_lexical_depth_observation', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_nested_feature_bounds',
-            'vanilla_readout_inverse_feedback',
             'vanilla_depth_regression', 'vanilla_depth_slope_values', 'vanilla_lexical_signature_values',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
