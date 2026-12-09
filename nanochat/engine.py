@@ -104,12 +104,14 @@ class KVCache:
         # Previous token's normalized embedding for smear (set by model forward pass)
         self.prev_embedding = None
         self.phrase_prefix = None
+        self.key_query_history = {}
 
     def reset(self):
         """Reset cache to empty state."""
         self.cache_seqlens.zero_()
         self.prev_embedding = None
         self.phrase_prefix = None
+        self.key_query_history = {}
 
     def get_pos(self):
         """Get current position (assumes all batch elements at same position)."""
@@ -143,6 +145,8 @@ class KVCache:
             if self.gate_cache is None:
                 self.gate_cache = torch.empty_like(self.v_cache)
             self.gate_cache[:, :, :other_pos] = other.gate_cache[:, :, :other_pos]
+        self.key_query_history = {layer: queries.expand(self.batch_size, -1, -1, -1).clone()
+                                  for layer, queries in other.key_query_history.items()}
         self.cache_seqlens.fill_(other_pos)
         # Copy smear state: expand batch=1 prev_embedding to num_samples
         self.phrase_prefix = (None if other.phrase_prefix is None else
