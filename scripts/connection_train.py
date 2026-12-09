@@ -201,6 +201,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--merge-family-credit', action='store_true', default=None)
     p.add_argument('--context-assignment', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -257,6 +258,11 @@ def main():
         a.attention_kernel = state['config'].get('attention_kernel', 'original') if a.resume else 'original'
     if a.attention_kernel == 'channel_normalized' and warm_steps:
         p.error('Channel-normalized attention uses the packed NTP mask')
+    saved_family = bool(a.resume and state['protocol'].get('merge_family_credit'))
+    if a.resume and a.merge_family_credit is not None and a.merge_family_credit != saved_family:
+        p.error('Merge-family credit differs from checkpoint')
+    if a.merge_family_credit is None:
+        a.merge_family_credit = saved_family
     saved_assignment = bool(a.resume and state['protocol'].get('context_assignment'))
     if a.resume and a.context_assignment is not None and a.context_assignment != saved_assignment:
         p.error('Context assignment differs from checkpoint')
@@ -391,6 +397,16 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and a.merge_family_credit != (source.get('model_variant') == 'merge_family_credit'):
+        p.error('Merge-family credit differs from submission manifest')
+    family_credit = None
+    if a.merge_family_credit:
+        if (a.architecture != 'vanilla' or a.variant != 'baseline' or a.residual_dynamics != 'vanilla'
+                or c.vanilla_value_embeddings or warm_steps or predict_future or a.lookahead_strength
+                or a.context_assignment or a.residual_grad_every):
+            p.error('Merge-family credit requires ordinary packed vanilla training')
+        from nanochat.merge_family_credit import MergeFamilyCredit
+        family_credit = MergeFamilyCredit.from_tokenizer(data.manifest['tokenizer'], c.vocab_size, 'cuda')
     assignment_indices = None
     if a.formal_training and a.context_assignment != (source.get('model_variant') == 'context_assignment'):
         p.error('Context assignment differs from submission manifest')
@@ -455,6 +471,10 @@ def main():
                   microbatch=a.microbatch,grad_accum=rows_per_step//a.microbatch,seed=a.seed,
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
+    if a.merge_family_credit:
+        protocol['merge_family_credit'] = dict(tokenizer_run=data.manifest['tokenizer']['run_id'],
+            groups='same left or right child of final BPE merge', mixing='I+(P_left+P_right)/2',
+            norm='active-row Frobenius, separately per table', stage='after accumulation, before AdamW moments')
     if a.context_assignment:
         protocol['context_assignment'] = dict(group_size=4, backbone='conditional assignment',
                                                output_head='whole-vocabulary NTP', grouping='aligned rows')
@@ -811,7 +831,8 @@ def main():
                                     class_ids=class_ids if warming else None, gradient_stats=gradient_stats,
                                     residual_grads=residual_grads, lookahead=lookahead,
                                     prediction_weight=a.future_latent_lambda, prediction_metrics=prediction_train,
-                                    assignment_indices=assignment_indices, assignment_metrics=assignment_train)
+                                    assignment_indices=assignment_indices, assignment_metrics=assignment_train,
+                                    merge_family_credit=family_credit)
                     if warming:
                         warm_supervised += int(batch[2].sum())
                 torch.cuda.synchronize();duration=time.perf_counter()-start

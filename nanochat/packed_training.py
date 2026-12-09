@@ -132,7 +132,7 @@ def evaluate_procedural(model, batch, microbatch, *, with_accuracy=False, class_
 
 def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,masked_batch=None,
                class_ids=None, gradient_stats=None, residual_grads=None, historical=None, lookahead=None, prediction_weight=None, prediction_metrics=None,
-               assignment_indices=None, assignment_metrics=None):
+               assignment_indices=None, assignment_metrics=None, merge_family_credit=None):
     T=model.config.sequence_length
     rows=batch_tokens//T
     assert rows % microbatch == 0
@@ -231,6 +231,8 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
             assignment_metrics['assignment_nll'] = assignment_total.item()
     if prediction_weight is not None and prediction_metrics is not None:
         prediction_metrics.update(ntp_ce=ce_total.item(), prediction_mse=aux_total.item())
+    if merge_family_credit is not None:
+        merge_family_credit.apply(model)
     # Preserve nanochat's lack of clipping, but stop before a nonfinite update.
     grads=[p.grad for p in model.parameters() if p.grad is not None]
     finite=torch.stack([torch.isfinite(g).all() for g in grads]).all()

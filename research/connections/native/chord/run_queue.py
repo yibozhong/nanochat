@@ -197,6 +197,7 @@ def preflight(s, directory):
                 control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
                 control_source.pop('ce_gate')
                 control_source.pop('assignment_group_size', None)
+                control_source.pop('merge_family_tokenizer', None)
                 save(Path('source.json'), control_source)
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
@@ -226,6 +227,11 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if vanilla_trial == 'merge_family_credit':
+                    extra = 0
+                    assert config['protocol']['merge_family_credit']['tokenizer_run'] == s['merge_family_tokenizer']
+                    assert shape == read(control/'config.json')['model'] and not shape['vanilla_value_embeddings']
+                    assert 'merge_family_credit' not in read(control/'config.json')['protocol']
                 if vanilla_trial == 'context_assignment':
                     extra = 0
                     assert not shape['vanilla_value_embeddings']
@@ -236,7 +242,7 @@ def preflight(s, directory):
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
                 assert config['parameters'] == control_params + extra
-                if vanilla_trial != 'context_assignment':
+                if vanilla_trial not in ('context_assignment', 'merge_family_credit'):
                     assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params,
