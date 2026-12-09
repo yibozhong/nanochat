@@ -24,4 +24,10 @@
 
 <!-- sync:begin -->
 
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-surface-form-depth-s42-1b](configs/819afee2.json) | 准备中 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->

@@ -16,12 +16,26 @@ Vilnis 等使用超矩形表示知识图谱实体，用交集和体积计算事�
 
 普通 vanilla a2793a7e 为主对照，Chord 7337b20d 为收益参照。纯 vanilla 8×512、4 头、2K、FineWeb-Edu packed、seed 42、1,000,013,824 tokens。VE 和 smear 关闭。预检需验证与显式区间端点实现的前向及梯度一致、任意深度嵌套、相反方向连续写入、初始恒等与导数、因果解码及诊断恢复。同卡步时最多增加 15%。第 7,750 步同 token 验证 CE 至少改善 0.06 才继续，完整预算降低 0.03 可保留，dev CE ≤3.2089092016 达到 goal，终点评估测试 CE。[配对曲线](../channel-normalized-attention/vanilla-1b.json)
 
+## 25% 早停
+
+第 7,750 步（253,952,000 tokens）的完整词表验证 CE 为 3.792428，比同点 vanilla 的 3.727936 高 0.064492。未达到改善 0.06 的预登记门槛，作业已停止。同点默认 Chord 为 3.637295。实验与 vanilla 均有 58,720,256 个可训练参数。配对 A100-SXM4-40GB 单步耗时长 5.42%。 [早停简表](../quarter-stops.csv)
+
 <!-- sync:begin -->
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [vanilla-nested-feature-bounds-s42-1b](configs/0247a745.json) | 排队 | — | — | — | a2793a7e |
+| [vanilla-nested-feature-bounds-s42-1b](configs/0247a745.json) | 主动终止 | 253952000 | 3.79243 | 0.06449 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
 
 [完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: 0247a745@主动终止@253952000@3.79243@0.06449 -->
+
+训练后的 32 个共同验证点中，有 0 个优于同 token 的 vanilla。最后一亿 tokens 的 13 个共同点，实验减 vanilla 的平均 CE 为 +0.061880。
+
+<!-- agent:end -->

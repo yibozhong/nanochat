@@ -61,7 +61,7 @@
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
 - [mention-origin](mention-origin/REPORT.md) · 主动终止 1 · 已复核
 - [merge-family-credit](merge-family-credit/REPORT.md) · 主动终止 1 · 已复核
-- [nested-feature-bounds](nested-feature-bounds/REPORT.md) · 排队 1
+- [nested-feature-bounds](nested-feature-bounds/REPORT.md) · 主动终止 1 · 已复核
 - [ngram-activation-response](ngram-activation-response/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 27 个低于 vanilla。最小 ΔCE 为 -0.06841（第 250 步），停止点 ΔCE 为 -0.00549。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
@@ -81,6 +81,7 @@
 - [suffix-expert-evidence](suffix-expert-evidence/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 32 个低于 vanilla。最小 ΔCE 为 -0.44927（第 50 步），停止点 ΔCE 为 -0.00519。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
+- [surface-form-depth](surface-form-depth/REPORT.md) · 准备中 1
 - [writer-expiry](writer-expiry/REPORT.md) · 已完成 2 · 已复核
   - **实测结论** 纯写入寿命在 1B、seed 42 下的验证 / 测试 CE 为 3.236663 / 3.224336，相对普通 vanilla 分别改善 0.055990 / 0.055046。在带 VE 的对照中，加入寿命机制分别改善 0.049553 / 0.049198。
   - **待验证** 两组均使用 seed 42，跨种子的重复性尚待验证。
