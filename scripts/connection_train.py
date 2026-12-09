@@ -201,7 +201,6 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
-    p.add_argument('--surface-form-depth', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
@@ -303,8 +302,6 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
-    if a.surface_form_depth is None:
-        a.surface_form_depth = bool(a.resume and state['config'].get('surface_form_depth'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -319,7 +316,7 @@ def main():
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
-    c=ConnectionConfig(**shape, surface_form_depth=a.surface_form_depth, frame_transport=a.frame_transport,
+    c=ConnectionConfig(**shape, frame_transport=a.frame_transport,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
@@ -393,8 +390,6 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
-    if a.formal_training and c.surface_form_depth != (source.get('model_variant') == 'surface_form_depth'):
-        p.error('Surface-form depth differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
         p.error('Frame transport differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') == 'expiry_horizon_read'):
@@ -730,7 +725,6 @@ def main():
         return evaluate_procedural(model, procedural_dev, a.microbatch, with_accuracy=True, class_ids=class_ids)
 
     prediction_dev = {} if predict_future else None
-    surface_dev = {} if c.surface_form_depth else None
 
     def dev_metrics(dev, final_procedural_score=None):
         nonlocal procedural_val_ce
@@ -739,9 +733,6 @@ def main():
             vanilla_ce = baseline_ce[step*BATCH_TOKENS]
             metrics.update({'dev/vanilla_ce':vanilla_ce, 'dev/ce_minus_vanilla':dev-vanilla_ce})
             print(f'PAIRED_DEV step={step} ce={dev:.8f} vanilla={vanilla_ce:.8f} delta={dev-vanilla_ce:+.8f}', flush=True)
-        if surface_dev is not None:
-            metrics.update({'dev/'+k: v for k,v in surface_dev.items()})
-            print('SURFACE_FORM_DEV', json.dumps(dict(step=step, tokens=step*BATCH_TOKENS, **surface_dev)), flush=True)
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:
@@ -766,7 +757,7 @@ def main():
         return metrics
     try:
         torch.cuda.reset_peak_memory_stats()
-        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev,surface_metrics=surface_dev)
+        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
         if initial_dev is None:initial_dev=dev
         if step==0:
             best=dev;save_best(dev);save()
@@ -889,7 +880,7 @@ def main():
                         del before, after
                     print(f'PROCEDURAL_TRANSFER step={step} fineweb_next_row=0', flush=True)
                 if transfer or step==50 or step%250==0 or step==a.steps:
-                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev,surface_metrics=surface_dev)
+                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
                     assert math.isfinite(dev)
                     if dev<best or transfer:
                         best=dev;save_best(dev)
