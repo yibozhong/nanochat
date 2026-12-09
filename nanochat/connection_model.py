@@ -85,6 +85,7 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     conservative_residual: bool = False
+    conservative_fp32: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -92,6 +93,8 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.conservative_fp32 and not self.conservative_residual:
+            raise ValueError('FP32 mass state requires conservative residual')
         if self.conservative_residual and (
                 self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
                 or self.attention_kernel != 'original' or self.width < 2 or self.vanilla_value_embeddings
@@ -596,9 +599,9 @@ class ConnectionBlock(Block):
                 frame_controls=None):
         if self.exchange_indices is not None:
             from nanochat.conservative_residual import exchange
-            attn = self.attention_branch(x[0], cos, sin, kv_cache)
+            attn = self.attention_branch(x[0].to(cos.dtype), cos, sin, kv_cache)
             x = exchange(x, attn)
-            return exchange(x, self.mlp_branch(x[0]), self.exchange_indices)
+            return exchange(x, self.mlp_branch(x[0].to(cos.dtype)), self.exchange_indices)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -868,7 +871,7 @@ class ConnectionModel(nn.Module):
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
         if self.config.conservative_residual:
             from nanochat.conservative_residual import initial_state
-            x = initial_state(x)
+            x = initial_state(x.float() if self.config.conservative_fp32 else x)
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -919,7 +922,9 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport or self.config.conservative_residual:
+        if self.config.conservative_residual:
+            x = x[0].to(cos.dtype)
+        elif self.config.frame_transport:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)

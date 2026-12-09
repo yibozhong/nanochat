@@ -45,3 +45,15 @@ def exchange(state, proposal, indices=None):
     delta = p * n * bias / (p + n + (p - n) * bias).clamp_min(1e-12)
     incoming = _Permute.apply(delta, inverse, index)
     return (x + (delta + incoming)).to(h.dtype), (t + (delta - incoming)).to(total.dtype)
+
+
+def repair_parent(source):
+    """Reconstruct the only allowed prior manifest for this numerical repair."""
+    assert source['recipe'] == 'vanilla_conservative_residual' and source['mass_state_dtype'] == 'float32'
+    prior = dict(source)
+    record = prior.pop('mass_precision_repair')
+    assert set(record) == {'previous_commit', 'step'} and 0 < record['step'] < source['steps']
+    assert record['previous_commit'] != source['commit']
+    prior.pop('mass_state_dtype')
+    prior['commit'] = record['previous_commit']
+    return prior

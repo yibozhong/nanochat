@@ -103,7 +103,8 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     if recipe == 'vanilla_conservative_residual':
         if vanilla_value_embeddings:
             raise ValueError('Conservative residual uses the original vanilla embeddings')
-        source.update(vanilla_value_embeddings=False, mass_exchange='local_attention_cyclic_ffn', odds_bias_limit=.95)
+        source.update(vanilla_value_embeddings=False, mass_exchange='local_attention_cyclic_ffn', odds_bias_limit=.95,
+                      mass_state_dtype='float32')
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')

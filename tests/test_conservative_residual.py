@@ -49,12 +49,13 @@ def test_mass_after_machine_precision_writes(gpu):
     torch.testing.assert_close(state[1].float().sum(-1),total,rtol=.003,atol=.02)
 
 
-def test_model_cache_causality_and_original_parameters(gpu):
+@pytest.mark.parametrize('fp32', [False, True])
+def test_model_cache_causality_and_original_parameters(gpu, fp32):
     cfg=ConnectionConfig(depth=4,width=128,heads=2,sequence_length=32,vocab_size=256,
                          streams=1,residual_projection_init='zero')
     base=make(cfg,perturb=False)
     seed_all(42)
-    model=make(replace(cfg,conservative_residual=True),perturb=False)
+    model=make(replace(cfg,conservative_residual=True,conservative_fp32=fp32),perturb=False)
     ids,gold=inputs()
     assert dict(base.named_parameters()).keys()==dict(model.named_parameters()).keys()
     assert all(torch.equal(p,model.get_parameter(name)) for name,p in base.named_parameters())
@@ -76,3 +77,29 @@ def test_model_cache_causality_and_original_parameters(gpu):
     for b in model.blocks:
         for p in (b.attn.c_proj.weight,b.mlp.c_proj.weight):
             assert torch.isfinite(p.grad).all() and p.grad.norm()>0
+
+
+def test_mass_margin_near_equal_state(gpu):
+    h = torch.tensor([1 - 2**-13], device='cuda')
+    t = torch.ones_like(h)
+    force = torch.ones_like(h, dtype=torch.bfloat16, requires_grad=True)
+    got, total = exchange((h, t), force)
+    assert h.item() < got.item() < total.item()
+    assert torch.autograd.grad(got.sum(), force)[0].item() > 0
+    legacy, legacy_total = exchange((h.bfloat16(), t.bfloat16()), force)
+    assert torch.equal(legacy, legacy_total)
+
+
+def test_precision_resume_identity():
+    from scripts.connection_train import check_resume_protocol
+    parent = dict(commit='old', run_id='same', recipe='vanilla_conservative_residual', steps=30518, seed=42)
+    source = dict(parent, commit='new', mass_state_dtype='float32',
+                  mass_precision_repair=dict(previous_commit='old', step=50))
+    protocol = dict(steps=30518, seed=42)
+    ckpt = dict(source=parent, run_id='same', step=50, protocol=protocol)
+    assert check_resume_protocol(ckpt, source, protocol, latest=True)
+    assert check_resume_protocol(dict(ckpt, step=0), source, protocol, latest=False)
+    for bad in (dict(ckpt, step=49), dict(ckpt, source=dict(parent, seed=0)),
+                dict(ckpt, protocol=dict(protocol, steps=50)), dict(ckpt, run_id='other')):
+        with pytest.raises(AssertionError):
+            check_resume_protocol(bad, source, protocol, latest=True)

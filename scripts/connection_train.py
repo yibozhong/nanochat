@@ -29,6 +29,14 @@ def check_resume_protocol(state, source, protocol, *, latest):
     if state['source'] == source:
         assert state['protocol'] == protocol
         return False
+    if source.get('mass_precision_repair'):
+        from nanochat.conservative_residual import repair_parent
+        assert state['source'] == repair_parent(source) and state['run_id'] == source['run_id']
+        checkpoint_step = source['mass_precision_repair']['step']
+        assert state['protocol'] == protocol and 0 <= state['step'] <= checkpoint_step
+        if latest:
+            assert state['step'] == checkpoint_step
+        return True
     parent = source.get('continuation')
     assert parent and state['source'] == parent['source']
     assert state['run_id'] == source['run_id'] == parent['source']['run_id']
@@ -201,6 +209,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--conservative-fp32', action='store_true', default=None)
     p.add_argument('--conservative-residual', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -303,6 +312,8 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
+    if a.conservative_fp32 is None:
+        a.conservative_fp32 = bool(a.resume and state['config'].get('conservative_fp32'))
     if a.conservative_residual is None:
         a.conservative_residual = bool(a.resume and state['config'].get('conservative_residual'))
     if a.frame_transport is None:
@@ -320,6 +331,7 @@ def main():
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
     c=ConnectionConfig(**shape, frame_transport=a.frame_transport, conservative_residual=a.conservative_residual,
+                       conservative_fp32=a.conservative_fp32,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
@@ -393,6 +405,8 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.conservative_fp32 != (source.get('mass_state_dtype') == 'float32'):
+        p.error('Mass storage precision differs from the submission manifest')
     if a.formal_training and c.conservative_residual != (source.get('model_variant') == 'conservative_residual'):
         p.error('Conservative residual differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
@@ -510,10 +524,14 @@ def main():
     training_flops = 0
     run_id=a.run_id or uuid.uuid4().hex[:8]
     resuming_parent=False
-    if a.formal_training and 'continuation' in source:
+    if a.formal_training and ('continuation' in source or 'mass_precision_repair' in source):
         assert a.resume, 'The continuation requires its latest checkpoint'
     if a.resume:
-        assert asdict(ConnectionConfig.from_checkpoint(state['config']))==asdict(c)
+        saved_config = asdict(ConnectionConfig.from_checkpoint(state['config']))
+        if source.get('mass_precision_repair') and state['source'] != source:
+            assert c.conservative_fp32 and saved_config['conservative_fp32'] is False
+            saved_config['conservative_fp32'] = True
+        assert saved_config == asdict(c)
         assert state['data_manifest']==data.manifest
         resuming_parent=check_resume_protocol(state,source,protocol,latest=True)
         if a.run_id:assert state['run_id']==a.run_id
@@ -681,7 +699,10 @@ def main():
         kwargs.update(name=source['run_name'], group=source['group'])
     run=training_run(legacy_resume=(project == 'nanochat'), manifest_project=source.get('wandb_project'), formal_training=a.formal_training, local_dir=out/"diagnostics", **kwargs)
     if a.formal_training and resuming_parent:
-        run.config.update({'source':source, 'protocol':protocol}, allow_val_change=True)
+        updates = dict(source=source, protocol=protocol)
+        if source.get('mass_precision_repair'):
+            updates['model'] = config['model']
+        run.config.update(updates, allow_val_change=True)
         run.name=kwargs['name']
         run.summary.update(dict(complete=False, checkpoint_step=step, source=source, test_evaluated=False,
                                 final_dev_ce=None, final_test_ce=None, best_selected_test_ce=None))
@@ -779,7 +800,10 @@ def main():
         if initial_dev is None:initial_dev=dev
         if step==0:
             best=dev;save_best(dev);save()
-        if resuming_parent:
+        if resuming_parent and source.get('mass_precision_repair'):
+            assert math.isfinite(dev)
+            print(f'RESUMED_MASS_PRECISION step={step} dev_ce={dev:.8f}', flush=True)
+        elif resuming_parent:
             expected=source['continuation']['dev_ce']
             assert abs(dev-expected)<1e-3, (step,dev,expected)
             print(f'RESUMED_PARENT step={step} dev_ce={dev:.8f}',flush=True)
