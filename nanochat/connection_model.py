@@ -84,7 +84,6 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
-    ffn_feature_innovation: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -92,12 +91,6 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
-        if self.ffn_feature_innovation and (
-                self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
-                or self.attention_kernel != 'original' or self.vanilla_value_embeddings or self.frame_transport
-                or self.writer_expiry or self.depth_regression or self.latent_feedback
-                or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Feature innovations require the ordinary vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -520,7 +513,6 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
-        self.innovation_mode = 'innovation' if config.ffn_feature_innovation else None
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -589,12 +581,6 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
-        if self.innovation_mode is not None:
-            from nanochat.ffn_feature_innovation import update
-            h = x + self.attention_branch(x, cos, sin, kv_cache)
-            if self.innovation_mode == 'plain':
-                return h + self.mlp_branch(h)
-            return h + update(self.mlp, norm(h), kv_cache, self.attn.layer_idx, self.innovation_mode)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)

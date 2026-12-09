@@ -57,6 +57,8 @@
   - **实测结论**　从零训练的 32 个非零同点均优于普通 vanilla。最大优势出现在第 500 步（CE 降低 0.154871），最近一亿 tokens 的 13 个同点平均降低 0.011540。第 7,750 步候选为 3.718115，普通 vanilla 为 3.727936，改善 0.009821，按 0.06 门槛早停。H100 的同卡步时增加 0.69%，峰值 allocated 显存增加 264 MiB。[早停简表](../quarter-stops.csv)
 - [ffn-evidence-consumption](ffn-evidence-consumption/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 第 7,750 步（253,952,000 tokens），限制 FFN 自我强化的验证 CE 为 3.732864，普通 vanilla 为 3.727936，默认 Chord 为 3.637295。实验比 vanilla 高 0.004928，未达到至少降低 0.06 的门槛，作业已停止。初始化后的 32 个配对点中实验有 4 个领先；最近一亿 tokens 的 13 个点平均比 vanilla 高 0.005604。[早停简表](../quarter-stops.csv)
+- [ffn-feature-innovation](ffn-feature-innovation/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论**　H200 上从零训练到第 7,750 步（253,952,000 tokens）。当前验证 CE 为 3.741359，比同点普通 vanilla 的 3.727936 高 0.013423，未达到改善 0.06 的继续条件。32 个非零配对点中有 6 个优于 vanilla，最近一亿 tokens 平均比 vanilla 高 0.011193。参数量与 vanilla 相等，同卡短测单步耗时增加 1.78%。
 - [ffn-overlap-credit](ffn-overlap-credit/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论**　H200 上第 7,750 步（253,952,000 tokens）的验证 CE 为 3.730273，同点普通 vanilla 为 3.727936。候选高 0.002338，按预登记门槛早停。32 个训练后的同点中有 12 个优于 vanilla，最后一亿 tokens 的 13 个配对点平均高 0.000296。候选与对照同为 58,720,256 个参数，同卡步时增加 0.91%，峰值 allocated 显存均为 5.375 GiB。
 - [ffn-transition-binding](ffn-transition-binding/REPORT.md) · 主动终止 1 · 已复核
