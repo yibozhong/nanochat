@@ -81,6 +81,7 @@
 - [secant-bracket](secant-bracket/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 训练后的 32 个同 token 验证点中，割线修正在 0 个点优于普通 vanilla。最后约一亿 tokens 的 13 个点，本方法减去 vanilla 的平均 CE 差为 +0.01585。
   - **待验证** 学习曲线截至 25.4% 预算，完整 1B 的效果未知。
+- [source-covariance](source-covariance/REPORT.md) · 主动终止 1 · 已复核
 - [suffix-expert-evidence](suffix-expert-evidence/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 32 个低于 vanilla。最小 ΔCE 为 -0.44927（第 50 步），停止点 ΔCE 为 -0.00519。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
