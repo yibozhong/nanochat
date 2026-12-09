@@ -59,6 +59,7 @@
 - [lexical-signature-values](lexical-signature-values/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，123 个低于普通 vanilla。在与普通 VE配对的 124 个点中，1 个低于该对照。1B 终点对普通 vanilla 的改善为 0.047672，占默认 Chord 对 vanilla 改善的 51.23%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
+- [lexical-transition-operators](lexical-transition-operators/REPORT.md) · 主动终止 1 · 待 Agent 复核结论
 - [mention-origin](mention-origin/REPORT.md) · 主动终止 1 · 已复核
 - [merge-family-credit](merge-family-credit/REPORT.md) · 主动终止 1 · 已复核
 - [nested-feature-bounds](nested-feature-bounds/REPORT.md) · 主动终止 1 · 已复核
