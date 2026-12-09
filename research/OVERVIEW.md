@@ -69,6 +69,8 @@
 - [ngram-activation-response](ngram-activation-response/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 27 个低于 vanilla。最小 ΔCE 为 -0.06841（第 250 步），停止点 ΔCE 为 -0.00549。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
+- [observation-residual](observation-residual/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 第 7,750 步（253,952,000 tokens），验证 CE 为 3.759724，同点普通 vanilla 为 3.727936，候选高 0.031788，未达到降低 0.06 的条件。作业已在此步正常停止。在 H200 的同卡恢复与速度预检中，候选为 462,108 tokens/s，vanilla 为 505,252 tokens/s，候选单步慢 9.34%。
 - [prefix-frame-ffn](prefix-frame-ffn/REPORT.md) · 主动终止 1 · 已复核
 - [procedural-pretraining](procedural-pretraining/REPORT.md) · 主动终止 5，等待同步 1
 - [readout-inverse-feedback](readout-inverse-feedback/REPORT.md) · 主动终止 1 · 已复核
