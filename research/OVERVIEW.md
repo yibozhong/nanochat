@@ -15,6 +15,7 @@
 - [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) · 已完成 2 · 已复核
   - **实测结论** 在零初速、seed 42 的同协议对照中，两项实验均完成 1,000,013,824 tokens。自由速度版最终验证 CE 为 3.200898，比仅做切向投影的基线 aa44a2d7（3.207224）低 0.006326；平行移动版为 3.207386，比基线高 0.000161。
   - **待验证** 若统一前瞻归一化公式，并在多个种子上配对训练，仅改变速度写入时是否保留径向分量，保留它能否稳定降低 1B tokens 终点的验证 CE？
+- [depth-coalescence](depth-coalescence/REPORT.md) · 准备中 1
 - [depth-regression](depth-regression/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。按已有 LDM 路线的特化保留此方法与权重。
   - **待验证** 可用相同预算分别固定词元斜率或深度坐标，检验收益来源。当前对照使用 seed 42。
@@ -30,7 +31,9 @@
 - [ffn-depth-memory](ffn-depth-memory/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后共同验证点中，仅第 50 步低于 vanilla，改善 0.00156。其余 31 个点的 CE 均更高，到停止点高 0.02162。
   - **待验证** 本实验在 25.4% 预算结束，完整 1B 结果留空。
-- [frame-transport](frame-transport/REPORT.md) · 准备中 1
+- [frame-transport](frame-transport/REPORT.md) · 已完成 1 · 已复核
+  - **实测结论** 在 124 个初始化之后的同 token 验证点中，123 个低于普通 vanilla。对照组（球面单流）共 124 个配对点，实验在其中 123 个点领先。1B 终点对普通 vanilla 的改善为 0.059228，占默认 Chord 对 vanilla 改善的 63.65%。
+  - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
 - [legacy-chord-1b](legacy-chord-1b/REPORT.md) · 主动终止 2，已完成 7 · 已复核
   - **实测结论** 在 1B、seed 42 的零初速配对中，完整切向 Chord 的 CE 为 3.207224。固定 μ=0 高 0.002750，仅前瞻高 0.060501，仅球面高 0.054617。更早的四标量查表版最终 CE 为 3.197763。
   - **待验证** 在相同零初速下，固定 μ=0 对 ambient 完整 Chord 的验证 CE 有多大影响？
