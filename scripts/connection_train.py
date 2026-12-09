@@ -201,7 +201,6 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
-    p.add_argument('--merge-family-credit', action='store_true', default=None)
     p.add_argument('--mention-origin', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -258,13 +257,10 @@ def main():
         a.attention_kernel = state['config'].get('attention_kernel', 'original') if a.resume else 'original'
     if a.attention_kernel == 'channel_normalized' and warm_steps:
         p.error('Channel-normalized attention uses the packed NTP mask')
+    if a.resume and state['protocol'].get('merge_family_credit'):
+        p.error('Merge-family credit training checkpoints require their archived trainer revision')
     if a.resume and state['protocol'].get('context_assignment'):
         p.error('Context-assignment training checkpoints require their archived trainer revision')
-    saved_family = bool(a.resume and state['protocol'].get('merge_family_credit'))
-    if a.resume and a.merge_family_credit is not None and a.merge_family_credit != saved_family:
-        p.error('Merge-family credit differs from checkpoint')
-    if a.merge_family_credit is None:
-        a.merge_family_credit = saved_family
     previous_prediction = state['protocol'].get('future_latent', {}) if a.resume else {}
     if previous_prediction and previous_prediction.get('target') != 'final_block_output':
         p.error('Resume same-layer prediction with the original checkpoint trainer revision')
@@ -396,16 +392,6 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
-    if a.formal_training and a.merge_family_credit != (source.get('model_variant') == 'merge_family_credit'):
-        p.error('Merge-family credit differs from submission manifest')
-    family_credit = None
-    if a.merge_family_credit:
-        if (a.architecture != 'vanilla' or a.variant != 'baseline' or a.residual_dynamics != 'vanilla'
-                or c.vanilla_value_embeddings or warm_steps or predict_future or a.lookahead_strength
-                or a.residual_grad_every):
-            p.error('Merge-family credit requires ordinary packed vanilla training')
-        from nanochat.merge_family_credit import MergeFamilyCredit
-        family_credit = MergeFamilyCredit.from_tokenizer(data.manifest['tokenizer'], c.vocab_size, 'cuda')
     if a.formal_training and c.mention_origin != (source.get('model_variant') == 'mention_origin'):
         p.error('Mention origins differ from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
@@ -462,10 +448,6 @@ def main():
                   microbatch=a.microbatch,grad_accum=rows_per_step//a.microbatch,seed=a.seed,
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
-    if a.merge_family_credit:
-        protocol['merge_family_credit'] = dict(tokenizer_run=data.manifest['tokenizer']['run_id'],
-            groups='same left or right child of final BPE merge', mixing='I+(P_left+P_right)/2',
-            norm='active-row Frobenius, separately per table', stage='after accumulation, before AdamW moments')
     if predict_future:
         protocol['future_latent'] = {'target': 'final_block_output', 'horizon': a.future_latent_horizon,
                                      'lambda': a.future_latent_lambda, 'bottleneck': max(1, c.width//4),
@@ -810,8 +792,7 @@ def main():
                     loss=train_step(model,opt,data,phase_step,microbatch=a.microbatch,seed=a.seed,masked_batch=batch,
                                     class_ids=class_ids if warming else None, gradient_stats=gradient_stats,
                                     residual_grads=residual_grads, lookahead=lookahead,
-                                    prediction_weight=a.future_latent_lambda, prediction_metrics=prediction_train,
-                                    merge_family_credit=family_credit)
+                                    prediction_weight=a.future_latent_lambda, prediction_metrics=prediction_train)
                     if warming:
                         warm_supervised += int(batch[2].sum())
                 torch.cuda.synchronize();duration=time.perf_counter()-start
