@@ -27,11 +27,12 @@ def test_checkpoint_config_migration_and_removed_options():
     with pytest.raises(TypeError):ConnectionConfig(projection_backend='official')
 
 
-def test_depth_coalescence_checkpoint_metadata():
+@pytest.mark.parametrize(('field', 'label'), [('depth_coalescence', 'Depth coalescence'), ('depth_area', 'Depth area')])
+def test_retired_depth_checkpoint_metadata(field, label):
     config = ConnectionConfig(streams=1)
-    assert ConnectionConfig.from_checkpoint(dict(asdict(config), depth_coalescence=False)) == config
-    with pytest.raises(ValueError, match='Depth coalescence'):
-        ConnectionConfig.from_checkpoint(dict(asdict(config), depth_coalescence=True))
+    assert ConnectionConfig.from_checkpoint({**asdict(config), field: False}) == config
+    with pytest.raises(ValueError, match=label):
+        ConnectionConfig.from_checkpoint({**asdict(config), field: True})
 
 
 def test_retained_checkpoint_metadata_after_chunk_experiment_removal():

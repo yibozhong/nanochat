@@ -30,7 +30,6 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_secant_bracket': 'secant_bracket',
-                  'vanilla_depth_area': 'depth_area',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
@@ -106,11 +105,6 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError('Secant brackets are registered without extra embeddings')
         source.update(vanilla_value_embeddings=False, secant_group_width=8, secant_force_tau=0.05,
                       secant_initial_step=0.1, secant_initial_calibration=2.0, sphere_control='33c7f10a')
-    if recipe == 'vanilla_depth_area':
-        if vanilla_value_embeddings:
-            raise ValueError('Depth area is registered on vanilla without extra embeddings')
-        source.update(vanilla_value_embeddings=False, area_group_width=4, area_query_gain_init=0.5,
-                      area_read_scale=0.5, area_rms_floor=0.05)
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')
