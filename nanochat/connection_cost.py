@@ -21,14 +21,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         ve_flops += composition
         ve_component['lexical_signature_composition'] = composition
     expiry_parameters = 0
-    if getattr(c, 'ffn_transition_binding', False):
-        # Two signed reductions over pairs of 16-channel bundles plus their scaling,
-        # transition products, evidence accumulation and the paired linear interpolation.
-        # Excludes nonlinearities, cache movement, baseline ReLU squared and comparisons.
-        groups = c.ffn_width // 64
-        cost = batch*t*depth*groups*(4*16 + 4*16 + 16)
-        ve_flops += cost
-        ve_component['ffn_transition_binding'] = cost
     if getattr(c, 'writer_expiry', False):
         groups = 2*c.heads
         # Two grouped dot products, RMS, gate arithmetic and two scheduled expirations.

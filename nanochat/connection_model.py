@@ -89,15 +89,8 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
-    ffn_transition_binding: bool = False
 
     def __post_init__(self):
-        if self.ffn_transition_binding and (self.width % 16 or self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
-                or self.vanilla_value_embeddings or self.lexical_signature_values or self.writer_expiry
-                or self.frame_transport or self.depth_regression or self.latent_feedback
-                or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('FFN transition binding requires the plain vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -588,15 +581,6 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
-        if hasattr(self, 'binding_mode'):
-            from nanochat.ffn_transition_binding import bind_activations
-            x = x + self.attention_branch(x, cos, sin, kv_cache)
-            prior = None if kv_cache is None else kv_cache.ffn_binding_history.get(self.attn.layer_idx)
-            acts, history = bind_activations(self.mlp.c_fc(norm(x)), self.binding_mode, prior,
-                                             save_history=kv_cache is not None)
-            if kv_cache is not None:
-                kv_cache.ffn_binding_history[self.attn.layer_idx] = history
-            return x + self.mlp.c_proj(acts)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -685,9 +669,6 @@ class ConnectionModel(nn.Module):
             n_embd=config.width, window_pattern='L')
         self.wte = nn.Embedding(config.vocab_size, config.width)
         self.blocks = nn.ModuleList([ConnectionBlock(native, i, config) for i in range(config.depth)])
-        if config.ffn_transition_binding:
-            for block in self.blocks:
-                block.binding_mode = 'history'
         self.lm_head = Linear(config.width, config.vocab_size, bias=False)
         self.reset_vocabulary_parameters()
         s = math.sqrt(3 / config.width)
