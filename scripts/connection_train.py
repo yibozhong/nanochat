@@ -201,6 +201,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--conservative-residual', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
@@ -302,6 +303,8 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
+    if a.conservative_residual is None:
+        a.conservative_residual = bool(a.resume and state['config'].get('conservative_residual'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -316,7 +319,7 @@ def main():
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
-    c=ConnectionConfig(**shape, frame_transport=a.frame_transport,
+    c=ConnectionConfig(**shape, frame_transport=a.frame_transport, conservative_residual=a.conservative_residual,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
@@ -390,6 +393,8 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.conservative_residual != (source.get('model_variant') == 'conservative_residual'):
+        p.error('Conservative residual differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
         p.error('Frame transport differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') == 'expiry_horizon_read'):
@@ -733,6 +738,18 @@ def main():
             vanilla_ce = baseline_ce[step*BATCH_TOKENS]
             metrics.update({'dev/vanilla_ce':vanilla_ce, 'dev/ce_minus_vanilla':dev-vanilla_ce})
             print(f'PAIRED_DEV step={step} ce={dev:.8f} vanilla={vanilla_ce:.8f} delta={dev-vanilla_ce:+.8f}', flush=True)
+        if c.conservative_residual and a.formal_training and step in (7750, a.steps):
+            with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+                paired = build_connection_model(c).prepare(compile_blocks=False)
+                paired.load_state_dict(model.state_dict(), strict=True)
+                with_transfer, _ = evaluate(paired, data, microbatch=a.microbatch)
+                for block in paired.blocks:
+                    block.exchange_stride = 0
+                within_feature, _ = evaluate(paired, data, microbatch=a.microbatch)
+                assert math.isfinite(within_feature) and abs(with_transfer - dev) < .005
+                del paired
+            json_write(out/f'conservative-residual-{step}.json', dict(step=step, run_id=run_id,
+                       with_transfer=with_transfer, within_feature=within_feature, formal_ce=dev))
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:

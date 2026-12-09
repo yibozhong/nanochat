@@ -1,0 +1,76 @@
+from dataclasses import replace
+
+import pytest
+import torch
+
+from nanochat.conservative_residual import exchange, initial_state
+from nanochat.connection_model import ConnectionConfig
+from nanochat.engine import KVCache
+from nanochat.packed_training import seed_all
+from test_momentum import gpu, inputs, make
+
+
+@pytest.mark.parametrize('shift', [0, 1, 4])
+def test_odds_transfer_and_gradients(gpu, shift):
+    h = torch.randn(4, 16, device='cuda', requires_grad=True)
+    total = (h.detach().abs() + .1 + torch.rand_like(h)).requires_grad_()
+    force = torch.randn_like(h, requires_grad=True)
+    measured = torch.stack(exchange((h,total),force,shift))
+    # Explicitly enumerate nonnegative edge masses, then renormalize tilted odds.
+    x, t, f = h.double(), total.double(), force.double()
+    plus, minus = (t+x)/2, (t-x)/2
+    index = (torch.arange(16,device='cuda')+shift)%16
+    rival = minus[:,index]
+    log_odds = (plus/rival).log() + 2*(.95*f.tanh()).atanh()
+    new_plus = (plus+rival)*log_odds.sigmoid()
+    new_minus = (plus+rival-new_plus)[:,torch.argsort(index)]
+    reference = torch.stack((new_plus-new_minus,new_plus+new_minus))
+    torch.testing.assert_close(measured.double(),reference,rtol=2e-5,atol=1e-6)
+    weight = torch.randn_like(measured)
+    variables = (h,total,force)
+    for got,want in zip(torch.autograd.grad((measured*weight).sum(),variables),
+                        torch.autograd.grad((reference*weight).sum(),variables)):
+        torch.testing.assert_close(got,want,rtol=2e-5,atol=2e-6)
+    no_force = exchange((h,total),torch.zeros_like(force),shift)
+    assert torch.equal(no_force[0],h) and torch.equal(no_force[1],total)
+
+
+def test_mass_after_machine_precision_writes(gpu):
+    h=torch.randn(256,512,device='cuda',dtype=torch.bfloat16)
+    state=initial_state(h)
+    total=state[1].float().sum(-1)
+    for i in range(8):
+        for shift in (0,1<<i):
+            state=exchange(state,3*torch.randn_like(h),shift)
+            assert torch.isfinite(state[0]).all() and torch.isfinite(state[1]).all()
+            assert (state[1]>=state[0].abs()).all()
+    torch.testing.assert_close(state[1].float().sum(-1),total,rtol=.003,atol=.02)
+
+
+def test_model_cache_causality_and_original_parameters(gpu):
+    cfg=ConnectionConfig(depth=4,width=128,heads=2,sequence_length=32,vocab_size=256,
+                         streams=1,residual_projection_init='zero')
+    base=make(cfg,perturb=False)
+    seed_all(42)
+    model=make(replace(cfg,conservative_residual=True),perturb=False)
+    ids,gold=inputs()
+    assert dict(base.named_parameters()).keys()==dict(model.named_parameters()).keys()
+    assert all(torch.equal(p,model.get_parameter(name)) for name,p in base.named_parameters())
+    assert not model.value_embeds and all(b.attn.ve_gate is None for b in model.blocks)
+    with torch.no_grad():
+        assert torch.equal(model(ids),base(ids))
+        for b in model.blocks:
+            b.attn.c_proj.weight.normal_(std=.02)
+            b.mlp.c_proj.weight.normal_(std=.02)
+        full=model(ids)
+        modified=ids.clone()
+        modified[:,8:]=(modified[:,8:]+17)%cfg.vocab_size
+        assert torch.equal(model(modified)[:,:8],full[:,:8])
+        cache=KVCache(2,2,32,64,4,'cuda',torch.bfloat16)
+        decoded=torch.cat([model(ids[:,start:end].contiguous(),kv_cache=cache)
+                           for start,end in ((0,7),(7,8),(8,16))],dim=1)
+        assert cache.get_pos()==16 and (decoded-full).norm()<.025*full.norm()
+    model(ids,gold).backward()
+    for b in model.blocks:
+        for p in (b.attn.c_proj.weight,b.mlp.c_proj.weight):
+            assert torch.isfinite(p.grad).all() and p.grad.norm()>0

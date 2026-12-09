@@ -225,6 +225,11 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if vanilla_trial == 'conservative_residual':
+                    assert s['mass_exchange'] == 'local_attention_cyclic_ffn' and s['odds_bias_limit'] == .95
+                    assert not shape['vanilla_value_embeddings']
+                    assert dict(shape, conservative_residual=False) == read(control/'config.json')['model']
+                    extra = 0
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
