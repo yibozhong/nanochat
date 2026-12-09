@@ -22,12 +22,26 @@
 
 普通 vanilla a2793a7e 为主对照，Chord 7337b20d 为收益参照。8×512、4 头、2K、seed 42、FineWeb-Edu packed、1,000,013,824 tokens。VE 和 smear 关闭。GPU 验证须覆盖完整词表的稠密参考、目标组的精确损失和反传、因果 KV cache、2→40 步恢复及同卡单步耗时增加 ≤15%。25% 的 253,952,000 tokens 同点需要改善至少 0.06 CE，完整 1B 至少改善 0.03 可保留，终点 dev CE ≤3.2089092016 达到 goal，另核验测试 CE。[基线曲线](../channel-normalized-attention/vanilla-1b.json)
 
+## 25% 早停
+
+第 7,750 步（253,952,000 tokens）的完整词表验证 CE 为 3.705905，比同点 vanilla 的 3.727936 低 0.022031。未达到改善 0.06 的预登记门槛，作业已停止。同点默认 Chord 为 3.637295。实验与 vanilla 均有 58,720,256 个可训练参数。配对 H200 单步耗时长 0.76%。在这套权重上，组别 CE 为 3.653961，第四层选择组内形式的 CE 为 0.051944。全部由末层预测时，同一批词的 CE 为 4.172600，分层读出比它低 0.466695。[分项曲线](readout-components.csv) [早停简表](../quarter-stops.csv)
+
 <!-- sync:begin -->
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [vanilla-surface-form-depth-s42-1b](configs/819afee2.json) | 准备中 | — | — | — | a2793a7e |
+| [vanilla-surface-form-depth-s42-1b](configs/819afee2.json) | 主动终止 | 253952000 | 3.70591 | -0.02203 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
 
 [完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: 819afee2@主动终止@253952000@3.70591@-0.02203 -->
+
+训练后的 32 个共同验证点中，有 32 个优于同 token 的 vanilla。最后一亿 tokens 的 13 个共同点，实验减 vanilla 的平均 CE 为 -0.019560。
+
+<!-- agent:end -->
