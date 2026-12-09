@@ -27,7 +27,8 @@ def test_checkpoint_config_migration_and_removed_options():
     with pytest.raises(TypeError):ConnectionConfig(projection_backend='official')
 
 
-@pytest.mark.parametrize(('field', 'label'), [('depth_coalescence', 'Depth coalescence'), ('depth_area', 'Depth area')])
+@pytest.mark.parametrize(('field', 'label'), [('depth_coalescence', 'Depth coalescence'), ('depth_area', 'Depth area'),
+    ('secant_bracket', 'Secant bracket')])
 def test_retired_depth_checkpoint_metadata(field, label):
     config = ConnectionConfig(streams=1)
     assert ConnectionConfig.from_checkpoint({**asdict(config), field: False}) == config

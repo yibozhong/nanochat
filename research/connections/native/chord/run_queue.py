@@ -228,9 +228,6 @@ def preflight(s, directory):
                 if vanilla_trial == 'arc_interval':
                     assert not shape['vanilla_value_embeddings']
                     extra = (sites-1)*2*(d+shape['heads'])
-                if vanilla_trial == 'secant_bracket':
-                    assert not shape['vanilla_value_embeddings'] and d%8 == 0
-                    extra = (2*sites-1)*(d+d//8)
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites

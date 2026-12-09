@@ -86,7 +86,6 @@ class ConnectionConfig:
     expiry_horizon_read: bool = False
     frame_transport: bool = False
     arc_interval: bool = False
-    secant_bracket: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
     depth_slope_values: bool = False
@@ -97,16 +96,10 @@ class ConnectionConfig:
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.arc_interval and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
-                or self.heads < 1 or self.width % self.heads or self.secant_bracket
+                or self.heads < 1 or self.width % self.heads
                 or self.frame_transport or self.writer_expiry or self.vanilla_value_embeddings
                 or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
             raise ValueError('Arc intervals require a plain vanilla residual path')
-        if self.secant_bracket and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
-                or self.width % 8 or self.frame_transport or self.writer_expiry
-                or self.vanilla_value_embeddings or self.depth_regression or self.latent_feedback
-                or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Secant brackets require plain vanilla and a width divisible by eight')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.width % 2 or self.attention_kernel != 'original'
                 or self.vanilla_value_embeddings or self.writer_expiry or self.depth_regression
@@ -410,6 +403,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('secant_bracket', False):
+            raise ValueError('Secant bracket checkpoints require their archived trainer revision')
         if config.pop('depth_area', False):
             raise ValueError('Depth area checkpoints require their archived trainer revision')
         if config.pop('depth_coalescence', False):
@@ -578,17 +573,12 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None, frame_controls=None,
-                secant_controls=None, arc_controls=None):
+                arc_controls=None):
         if arc_controls is not None:
             from nanochat.arc_interval import advance
             attention_read, mlp_read = arc_controls
             x = advance(x, self.attention_branch(x[0], cos, sin, kv_cache), attention_read)
             return advance(x, self.mlp_branch(x[0]), mlp_read)
-        if secant_controls is not None:
-            from nanochat.secant_bracket import advance
-            proposals, attn_review, mlp_review = secant_controls
-            x = advance(x, self.attention_branch(x[0], cos, sin, kv_cache), proposals[0], attn_review)
-            return advance(x, self.mlp_branch(x[0]), proposals[1], mlp_review)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -732,13 +722,6 @@ class ConnectionModel(nn.Module):
             controls = torch.zeros(2*config.depth-1, groups, 2, config.width//groups+1)
             controls[:, :, 0, -1].fill_(math.log(2))
             self.arc_controls = nn.Parameter(controls)
-        if config.secant_bracket:
-            from nanochat.secant_bracket import GROUP_WIDTH
-            sites, groups = 2*config.depth, config.width//GROUP_WIDTH
-            proposals = torch.zeros(sites, groups, GROUP_WIDTH+1)
-            proposals[..., -1].fill_(-math.log(4))
-            self.secant_proposals = nn.Parameter(proposals)
-            self.secant_reviews = nn.Parameter(torch.zeros(sites-1, groups, GROUP_WIDTH+1))
         if config.frame_transport:
             controls = torch.zeros(2*config.depth, 3)
             # Attention and FFN start with different views of the same feature plane.
@@ -857,7 +840,7 @@ class ConnectionModel(nn.Module):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
-                               or self.config.secant_bracket or self.config.arc_interval)
+                               or self.config.arc_interval)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -875,9 +858,6 @@ class ConnectionModel(nn.Module):
         if self.config.arc_interval:
             from nanochat.arc_interval import initial_state
             x = initial_state(x, self.config.heads)
-        if self.config.secant_bracket:
-            from nanochat.secant_bracket import initial_state
-            x = initial_state(x)
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -894,9 +874,6 @@ class ConnectionModel(nn.Module):
             if self.config.arc_interval:
                 attention_read = self.arc_controls[2*i-1] if i else None
                 ve_args['arc_controls'] = (attention_read, self.arc_controls[2*i])
-            if self.config.secant_bracket:
-                attn_review = self.secant_reviews[2*i-1] if i else None
-                ve_args['secant_controls'] = (self.secant_proposals[2*i:2*i+2], attn_review, self.secant_reviews[2*i])
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -934,7 +911,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport or self.config.secant_bracket or self.config.arc_interval:
+        if self.config.frame_transport or self.config.arc_interval:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -1039,8 +1016,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.arc_interval:
         routing.append(model.arc_controls)
-    if c.secant_bracket:
-        routing.extend((model.secant_proposals, model.secant_reviews))
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:
