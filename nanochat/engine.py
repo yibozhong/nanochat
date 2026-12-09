@@ -104,14 +104,12 @@ class KVCache:
         # Previous token's normalized embedding for smear (set by model forward pass)
         self.prev_embedding = None
         self.phrase_prefix = None
-        self.lexical_transitions = None
 
     def reset(self):
         """Reset cache to empty state."""
         self.cache_seqlens.zero_()
         self.prev_embedding = None
         self.phrase_prefix = None
-        self.lexical_transitions = None
 
     def get_pos(self):
         """Get current position (assumes all batch elements at same position)."""
@@ -147,14 +145,6 @@ class KVCache:
             self.gate_cache[:, :, :other_pos] = other.gate_cache[:, :, :other_pos]
         self.cache_seqlens.fill_(other_pos)
         # Copy smear state: expand batch=1 prev_embedding to num_samples
-        if other.lexical_transitions is not None:
-            histories = []
-            for tensor in other.lexical_transitions:
-                shape = (self.batch_size, self.max_seq_len, *tensor.shape[2:])
-                history = tensor.new_empty(shape)
-                history[:, :other_pos] = tensor[:, :other_pos]
-                histories.append(history)
-            self.lexical_transitions = tuple(histories)
         self.phrase_prefix = (None if other.phrase_prefix is None else
                               other.phrase_prefix.expand(self.batch_size, -1).clone())
         if other.prev_embedding is not None:

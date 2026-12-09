@@ -84,8 +84,6 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
-    lexical_transition_operators: bool = False
-    transition_bos_id: int = 32759
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -93,12 +91,6 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
-        if self.lexical_transition_operators and (
-                self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
-                or self.depth < 2 or self.attention_kernel != 'original' or self.vanilla_value_embeddings
-                or self.writer_expiry or self.frame_transport or self.depth_regression or self.latent_feedback
-                or self.future_latent_prediction or self.chord_attnres or not 0 <= self.transition_bos_id < self.vocab_size):
-            raise ValueError('Lexical transition operators require plain vanilla and a valid document delimiter')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -775,9 +767,6 @@ class ConnectionModel(nn.Module):
             self.depth_controls = nn.Parameter(torch.zeros(groups, sum(self.depth_control_sizes)))
             if config.depth_slope_values:
                 self.depth_value_gains = nn.Parameter(torch.full(((config.depth+1)//2, config.width), .5))
-        if config.lexical_transition_operators:
-            from nanochat.lexical_transition_operators import LexicalTransitionOperators
-            self.transition_operators = LexicalTransitionOperators(config.width, config.vocab_size, config.transition_bos_id)
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -900,10 +889,6 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
-            if self.config.lexical_transition_operators and i + 1 == self.config.depth // 2:
-                if token_ids is None:
-                    raise ValueError('Lexical transition operators require input IDs')
-                x = self.transition_operators(x, token_ids, kv_cache)
             if predictions is not None:
                 x, prediction = x
                 predictions.append(prediction)
@@ -1009,8 +994,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if getattr(model, 'velocity_position_embedding', None) is not None:
         groups[1]['params'].append(model.velocity_position_embedding.weight)
     matrices, routing = [], []
-    if c.lexical_transition_operators:
-        matrices.extend(model.transition_operators.parameters())
     if getattr(model, 'velocity_projection', None) is not None:
         matrices.append(model.velocity_projection.weight)
     for b in model.blocks:

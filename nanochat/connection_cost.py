@@ -277,13 +277,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             accounting='FMA=2; causal attention pairs; AttnRes approximated7 operations per entry/channel. Original backward approximated2x forward; extra value gate counts forward multiply, coefficient/gated input-gradient multiplies and deterministic gate-gradient multiply/reduction. Excludes scalar softmax/rsqrt, other norms/activations, optimizer, copies and recomputation; not measured hardware FLOPs.',
             final_history_state_bytes=batch*t*d*history*activation_bytes,
             memory_note='History alone excludes saved intermediate banks, gradients and allocator peak; measure full training peak.')
-    transition_parameters = 0
-    if getattr(c, 'lexical_transition_operators', False):
-        from nanochat.lexical_transition_operators import RANK
-        transition_parameters = 3*d*RANK
-        extra = 2*batch*t*transition_parameters
-        forward += extra
-        ve_component['lexical_transition_projections'] = extra
     if c.attention_kernel == 'channel_normalized':
         gate_projection = 2*batch*t*depth*d*d
         channel_denominator = attention//2
@@ -297,6 +290,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
-        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+transition_parameters) if ve_layers or expiry_parameters or frame_parameters or transition_parameters else {}),
+        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters) if ve_layers or expiry_parameters or frame_parameters else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')
