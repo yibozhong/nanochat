@@ -18,4 +18,10 @@
 
 <!-- sync:begin -->
 
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-readout-inverse-feedback-s42-1b](configs/b019638f.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->

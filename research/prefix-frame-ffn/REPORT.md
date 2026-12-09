@@ -18,12 +18,26 @@ Kaba 等以规范坐标将变换群相关的输入交给普通网络，实际任
 
 普通 vanilla a2793a7e 为主对照，Chord 7337b20d 为收益参照。纯 vanilla 主干 8×512、4 头、2K 全因果 FA2、零输出投影、FineWeb-Edu packed、seed 42、30,518 × 32,768 tokens。VE 和 smear 关闭，新增可训练参数为零。GPU 同卡验证分组变换的密集参考与梯度、因果性、分块解码和分支缓存、2→40 步恢复及步时开销 ≤15%。第 7,750 步同 token 验证 CE 改善至少 0.06 才继续。完整 1B 改善 ≥0.03 可保留，终点 dev CE ≤3.2089092016 达到目标。[基线曲线](../channel-normalized-attention/vanilla-1b.json)
 
+## 25% 早停
+
+第 7,750 步（253,952,000 tokens）的完整词表验证 CE 为 3.732549，比同点 vanilla 的 3.727936 高 0.004613。未达到改善 0.06 的预登记门槛，作业已停止。同点默认 Chord 为 3.637295。实验与 vanilla 均有 58,720,256 个可训练参数。配对 H200 单步耗时长 9.59%。 [早停简表](../quarter-stops.csv)
+
 <!-- sync:begin -->
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [vanilla-prefix-frame-ffn-s42-1b](configs/cf178638.json) | 排队 | — | — | — | a2793a7e |
+| [vanilla-prefix-frame-ffn-s42-1b](configs/cf178638.json) | 主动终止 | 253952000 | 3.73255 | 0.00461 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
 
 [完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: cf178638@主动终止@253952000@3.73255@0.00461 -->
+
+训练后的 32 个共同验证点中，有 5 个优于同 token 的 vanilla。最后一亿 tokens 的 13 个共同点，实验减 vanilla 的平均 CE 为 +0.004681。
+
+<!-- agent:end -->
