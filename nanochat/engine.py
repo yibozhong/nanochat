@@ -104,7 +104,6 @@ class KVCache:
         # Previous token's normalized embedding for smear (set by model forward pass)
         self.prev_embedding = None
         self.phrase_prefix = None
-        self.mention_ids = None
         self.frame_sum = None
 
     def reset(self):
@@ -112,7 +111,6 @@ class KVCache:
         self.cache_seqlens.zero_()
         self.prev_embedding = None
         self.phrase_prefix = None
-        self.mention_ids = None
         self.frame_sum = None
 
     def get_pos(self):
@@ -151,8 +149,6 @@ class KVCache:
         # Copy smear state: expand batch=1 prev_embedding to num_samples
         self.frame_sum = (None if other.frame_sum is None else
                           other.frame_sum.expand(self.batch_size, -1, -1).clone())
-        self.mention_ids = (None if other.mention_ids is None else
-                            other.mention_ids.expand(self.batch_size, -1).clone())
         self.phrase_prefix = (None if other.phrase_prefix is None else
                               other.phrase_prefix.expand(self.batch_size, -1).clone())
         if other.prev_embedding is not None:
