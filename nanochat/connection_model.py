@@ -89,15 +89,8 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
-    counterfactual_key_normalization: bool = False
 
     def __post_init__(self):
-        if self.counterfactual_key_normalization and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
-                or self.vanilla_value_embeddings or self.lexical_signature_values or self.writer_expiry
-                or self.frame_transport or self.depth_regression or self.latent_feedback
-                or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Counterfactual key normalization requires the plain vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -676,9 +669,6 @@ class ConnectionModel(nn.Module):
             n_embd=config.width, window_pattern='L')
         self.wte = nn.Embedding(config.vocab_size, config.width)
         self.blocks = nn.ModuleList([ConnectionBlock(native, i, config) for i in range(config.depth)])
-        if config.counterfactual_key_normalization:
-            for block in self.blocks:
-                block.attn.key_calibration_mode = 'discount'
         self.lm_head = Linear(config.width, config.vocab_size, bias=False)
         self.reset_vocabulary_parameters()
         s = math.sqrt(3 / config.width)

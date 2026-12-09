@@ -42,12 +42,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
-    if getattr(c, 'counterfactual_key_normalization', False):
-        # Four (head_dim - 1) dot products incl. scale, four sums, log offset and bias scale.
-        # Excludes exponentials, log, loads and stores.
-        cost = batch*t*depth*c.heads*(8*(d//c.heads-1)+6)
-        ve_flops += cost
-        ve_component['key_reference_queries'] = cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.

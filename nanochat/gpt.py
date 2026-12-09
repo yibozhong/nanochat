@@ -129,13 +129,6 @@ class CausalSelfAttention(nn.Module):
         q = q * 1.2  # sharper attention (split scale between Q and K), TODO think through better
         k = k * 1.2
 
-        if hasattr(self, 'key_calibration_mode'):
-            from nanochat.counterfactual_key_normalization import calibrate_keys
-            history = None if kv_cache is None else kv_cache.key_query_history.get(self.layer_idx)
-            q, k, tail = calibrate_keys(q, k, self.key_calibration_mode, history, save_history=kv_cache is not None)
-            if kv_cache is not None:
-                kv_cache.key_query_history[self.layer_idx] = tail
-
         # Flash Attention (FA3 or SDPA fallback)
         # window_size is (left, right) tuple: (N, 0) for causal, (-1, 0) for full context
         if hasattr(self, 'channel_gate'):
