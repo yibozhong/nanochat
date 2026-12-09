@@ -17,3 +17,13 @@ CoPE 用模型选择的事件计数建立上下文位置。Selective RoPE 研究
 ## 配对和判据
 
 纯 vanilla a2793a7e 为主对照，默认 Chord 7337b20d 为目标参照。相同 seed 42、8×512、4 头、全因果 FA2、零输出投影、FineWeb-Edu packed 2K 和 30,518 × 32,768 tokens。VE 与 smear 关闭，新增可训练参数为零。GPU 预检覆盖前驱寻址、独立复数相对相位及梯度、初始输出、扰动后重复与不重复输入、因果性、分块解码、分支缓存与恢复。与 vanilla 同卡验证 2→40 步及步时开销 ≤15%。第 7,750 步需比同点 vanilla 至少低 0.06 CE，完整 1B 改善 ≥0.03 可保留，终点 dev CE ≤3.2089092016 达到目标。[基线曲线](../channel-normalized-attention/vanilla-1b.json)
+
+<!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-mention-origin-s42-1b](configs/bb1efe7a.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
+<!-- sync:end -->
