@@ -19,4 +19,11 @@ Deep Delta Learning 已将沿指定方向的低秩擦写用于跨层状态更新
 以纯 vanilla a2793a7e 为主配对，同时列出无 VE 的写入寿命 1f957f89 和默认 Chord 7337b20d。使用相同的 8×512、4 头、seed 42、1B tokens、FineWeb-Edu packed 2K 和零初始化分支输出。关闭 VE、smear 以及额外词表。GPU 预检比较显式矩阵乘积、控制量和写入梯度、主状态守恒、零增益极限、因果、KV cache 与 2→40 步恢复。同卡步时最多增加 15%。第 7,750 步验证 CE ≤3.6679356122 可继续，完整 30,518 步 ≤3.2626530242 可保留，≤3.2089092016 达到本次 goal。
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-residual-admission-s42-1b](configs/a6e971f9.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->

@@ -8,7 +8,7 @@
 
 <!-- sync:begin -->
 
-- [arc-interval](arc-interval/REPORT.md) · 排队 1
+- [arc-interval](arc-interval/REPORT.md) · 主动终止 1 · 待 Agent 复核结论
 - [chord-ambient-ablation](chord-ambient-ablation/REPORT.md) · 运行中 2
 - [chord-initial-velocity](chord-initial-velocity/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在相同协议和 seed 42 下，三种配置均完成了 1,000,013,824 个训练 tokens。从归一化 h₀ 投影生成初速度的基线（2e37a95d）最终验证 CE 最低，为 3.196963，独立速度表为 3.199604（ΔCE +0.002641），零初速为 3.207224（ΔCE +0.010261）。各自的验证曲线保存在研究目录和 Legacy 归档。
@@ -62,6 +62,7 @@
   - **实测结论** 32 个训练后的共同验证点中，有 27 个低于 vanilla。最小 ΔCE 为 -0.06841（第 250 步），停止点 ΔCE 为 -0.00549。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
 - [procedural-pretraining](procedural-pretraining/REPORT.md) · 主动终止 5，等待同步 1
+- [residual-admission](residual-admission/REPORT.md) · 排队 1
 - [residual-cancellation](residual-cancellation/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 17 个低于 vanilla。最小 ΔCE 为 -0.00506（第 3,750 步），停止点 ΔCE 为 +0.00067。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
