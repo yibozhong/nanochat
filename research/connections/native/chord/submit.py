@@ -29,6 +29,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
+                  'vanilla_lexical_tangent_chart': 'lexical_tangent_chart',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
@@ -99,6 +100,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
                       ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=1.15)
+    if recipe == 'vanilla_lexical_tangent_chart':
+        if vanilla_value_embeddings:
+            raise ValueError('The lexical tangent chart pairs with plain vanilla')
+        source.update(vanilla_value_embeddings=False, chart_anchor='original_input_embedding',
+                      chart_coordinates='fixed_tangent_sum', chart_read='inverse_stereographic')
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')
