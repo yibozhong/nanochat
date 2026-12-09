@@ -29,7 +29,7 @@
 
 ## 结果
 
-第 7,750 步，实验 clean dev CE 为 3.733138442，vanilla 为 3.727935612，ΔCE = +0.005202830。实验按预登记规则停止于 253,952,000 tokens。同一 H200 上的 40 步配对短测中，实验组为 498,430 tokens/s，vanilla 为 504,734 tokens/s，每步耗时增加 1.26%。本次配置通过计算量门槛，未通过质量门槛。保留曲线和配置，撤回该方法。[配对结果](comparison.json) · [W&B](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/029035a1)
+第 7,750 步，实验 clean dev CE 为 3.733138442，vanilla 为 3.727935612，ΔCE = +0.005202830。实验按预登记规则停止于 253,952,000 tokens。同一 H200 上的 40 步配对短测中，实验组为 498,430 tokens/s，vanilla 为 504,734 tokens/s，每步耗时增加 1.26%。本次配置通过计算量门槛，未通过质量门槛。保留曲线和配置，撤回该方法。[配对结果](comparison.json) · [早停简表](../quarter-stops.csv)
 
 <!-- sync:begin -->
 

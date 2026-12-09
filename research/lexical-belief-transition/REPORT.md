@@ -22,7 +22,7 @@
 
 ## 实测结果
 
-第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.731405914，同点 vanilla 为 3.727935612。NVIDIA H200 同卡短测中，实验为 455,398 tokens/s，vanilla 为 505,909 tokens/s，单步耗时增加 11.09%。作业按预登记门槛停止并正常回传。已清理该组 checkpoint，结果与配置保留。[配对数据](comparison.json) · [W&B](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/5f3c7bdb)
+第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.731405914，同点 vanilla 为 3.727935612。NVIDIA H200 同卡短测中，实验为 455,398 tokens/s，vanilla 为 505,909 tokens/s，单步耗时增加 11.09%。作业按预登记门槛停止并正常回传。已清理该组 checkpoint，结果与配置保留。[配对数据](comparison.json) · [早停简表](../quarter-stops.csv)
 
 <!-- sync:begin -->
 
