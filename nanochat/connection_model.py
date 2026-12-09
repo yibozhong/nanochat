@@ -410,6 +410,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('depth_coalescence', False):
+            raise ValueError('Depth coalescence checkpoints require their archived trainer revision')
         if config.pop('lexical_affine_values', False):
             raise ValueError('Use the archived lexical affine values revision for this checkpoint')
         if config.pop('suffix_expert_evidence', False):
