@@ -58,6 +58,19 @@ class ReportsTest(unittest.TestCase):
             self.assertEqual((len(row['curve']), row['curve'][STEPS*BATCH_TOKENS]), (count, final))
             self.assertTrue((root/row['url']).is_file())
 
+    def test_deleted_quarter_stop_keeps_local_observations(self):
+        root = launcher.REPO/'research'
+        rid = '3a25c6b4'
+        records = sync.restore_quarter_stops([], root)
+        row = next(r for r in records if r['run_id'] == rid)
+        self.assertEqual((row['status'], row['validation_tokens'], row['baseline_run']),
+                         ('主动终止', 253952000, 'a2793a7e'))
+        self.assertEqual(len(row['curve']), 33)
+        self.assertAlmostEqual(row['validation_ce'], 3.743414878845215)
+        self.assertIsNone(row['final_ce'])
+        self.assertTrue((root/row['url']).is_file())
+        self.assertEqual(sync.restore_quarter_stops(records, root), records)
+
     def test_archived_tangent_baselines_support_offline_comparisons(self):
         root = launcher.REPO/'research'
         rows = sync.include_archived_runs([], root)

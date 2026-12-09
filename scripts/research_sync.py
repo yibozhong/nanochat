@@ -343,8 +343,46 @@ def include_archived_runs(records, root):
     return sorted(rows, key=lambda r: (r['group'], r['name'], r['run_id']))
 
 
+def restore_quarter_stops(records, root):
+    """Keep locally recorded gate results visible after a W&B run is removed."""
+    index = root/'quarter-stops.csv'
+    if not index.is_file():
+        return records
+    by_id = {row['run_id']: row for row in records}
+    with index.open() as handle:
+        for fact in csv.DictReader(handle):
+            rid, group = fact['run_id'], fact['group']
+            current = by_id.get(rid, {})
+            if current.get('wandb_state'):
+                continue
+            folder = root/group
+            cfg_path = folder/'configs'/f'{rid}.json'
+            cfg = json.loads(cfg_path.read_text()) if cfg_path.is_file() else current.get('config', {})
+            token, ce = int(fact['tokens']), float(fact['validation_ce'])
+            points = {}
+            if (folder/'curves.csv').is_file():
+                with (folder/'curves.csv').open() as curves:
+                    points = {int(p['tokens']): float(p['validation_ce']) for p in csv.DictReader(curves)
+                              if p['run_id'] == rid}
+            if points and (max(points) != token or not math.isclose(points[token], ce, abs_tol=1e-7)):
+                raise ValueError(f'{rid}: archived curve does not match the quarter-budget stop')
+            points[token] = ce
+            summary = {'tokens': token}
+            for column, metric in [('tokens_per_second', 'mean_tokens_per_second'),
+                                   ('peak_allocated_bytes', 'peak_allocated_bytes'),
+                                   ('training_seconds', 'training_seconds'),
+                                   ('estimated_training_flops', 'estimated_training_flops')]:
+                if fact.get(column):
+                    summary['perf/'+metric] = json.loads(fact[column])
+            row = make_record(rid, fact['name'], group, '', cfg, summary, points,
+                              dict(stopped=True, stop_reason=fact['stop_reason']))
+            row.update(baseline_run=fact['baseline_run'], url='quarter-stops.csv')
+            by_id[rid] = row
+    return sorted(by_id.values(), key=lambda row: (row['group'], row['name'], row['run_id']))
+
+
 def publish(records, root, reviewer=None, *, synced_at=None):
-    records = include_archived_runs(records, root)
+    records = restore_quarter_stops(include_archived_runs(records, root), root)
     # A research question can be re-paired after launch. Keep the training manifest intact.
     pairings = root/'analysis_baselines.json'
     if pairings.is_file():
