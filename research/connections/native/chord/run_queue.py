@@ -225,14 +225,6 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial == 'residual_hysteresis':
-                    assert control_params == 58_720_256 and not shape['vanilla_value_embeddings']
-                    comparison = read(out/f'residual-hysteresis-{nsteps}.json')
-                    assert comparison['run_id'] == 'smoke-' + s['run_id'] and comparison['step'] == nsteps
-                    assert comparison['compiled_ce'] == summary['final_dev_ce']
-                    assert set(comparison['paired_ce']) == {'history','endpoint','recent','plain'}
-                    report['hysteresis_comparison'] = comparison
-                    extra = (sites+1)*d
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
