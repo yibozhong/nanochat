@@ -90,15 +90,7 @@ class ConnectionConfig:
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
 
-    interval_area_values: bool = False
-
     def __post_init__(self):
-        if self.interval_area_values and (
-                self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
-                or self.attention_kernel != 'original' or self.heads < 1 or self.width % (4*self.heads)
-                or self.vanilla_value_embeddings or self.frame_transport or self.writer_expiry or self.depth_regression
-                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Interval area values require plain vanilla and head width divisible by four')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -521,9 +513,6 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
-        if config.interval_area_values:
-            self.attn.interval_area_mode = 'polygon'
-            self.attn.area_logits = nn.Parameter(torch.zeros(config.heads, self.attn.head_dim//4))
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -1010,7 +999,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
-                or name in ('attn_skip_scale', 'mlp_skip_scale', 'attn.area_logits') else matrices).append(p)
+                or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:
