@@ -22,6 +22,7 @@ vanilla · 8 层 × 512 · context 2048 · seed 42
 | chord-token-dependent-v0-zero-parallel-transport-s42-1b (649f80ab) | [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) | 3.20739 | 0.00016 | aa44a2d7 |
 | vanilla-expiry-horizon-read-s42-1b (1c26e3e8) | [expiry-horizon-read](expiry-horizon-read/REPORT.md) | 3.22845 | -0.06420 | a2793a7e |
 | vanilla-lexical-observation-s42-1b (e8597468) | [lexical-depth-observation](lexical-depth-observation/REPORT.md) | 3.22901 | -0.06364 | a2793a7e |
+| vanilla-frame-transport-s42-1b (2d390a25) | [frame-transport](frame-transport/REPORT.md) | 3.23343 | -0.05923 | a2793a7e |
 | vanilla-writer-expiry-no-ve-s42-1b (1f957f89) | [writer-expiry](writer-expiry/REPORT.md) | 3.23666 | -0.05599 | a2793a7e |
 | vanilla-mhc-zero-s42-1b (b4e0525d) | [residual-mechanisms](residual-mechanisms/REPORT.md) | 3.23794 | -0.05472 | a2793a7e |
 | vanilla-depth-slope-values-s42-1b (5227dfb4) | [depth-slope-values](depth-slope-values/REPORT.md) | 3.25097 | -0.04168 | a2793a7e |

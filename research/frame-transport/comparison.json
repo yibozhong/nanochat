@@ -1,0 +1,100 @@
+{
+  "run_id": "2d390a25",
+  "baseline_run": "a2793a7e",
+  "job": "9323669.0",
+  "group": "frame-transport",
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "ce_gate": {
+    "run_id": "2d390a25",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.673881709575653,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": -0.0540539026260376,
+    "min_improvement": 0.03,
+    "passed": true
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 488211.1951459745,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.669251561164856
+      },
+      "frame_transport": {
+        "tokens_per_second": 446595.48034556326,
+        "peak_allocated_bytes": 8201533440,
+        "clean_dev_ce": 6.752996444702148
+      }
+    },
+    "step_time_ratio": 1.0931843617589012,
+    "max_ratio": 1.15
+  },
+  "complete": true,
+  "step": 30518,
+  "tokens": 1000013824,
+  "validation_ce": 3.2334250807762146,
+  "test_ce": 3.2216044552624226,
+  "baseline_ce": 3.2926530241966248,
+  "delta": -0.059227943420410156,
+  "full_budget_comparison": {
+    "validation_ce": 3.2334250807762146,
+    "baseline_ce": 3.2926530241966248,
+    "chord_ce": 3.199604332447052,
+    "difference_vs_chord": 0.0338207483291626,
+    "fraction_of_chord_gain": 0.6365263423564697,
+    "last_100m_mean_delta": -0.05843802009310041,
+    "paired_points": 124,
+    "favorable_points": 123,
+    "last100m_points": 14,
+    "gate": {
+      "run_id": "2d390a25",
+      "step": 7750,
+      "tokens": 253952000,
+      "validation_ce": 3.673881709575653,
+      "baseline_run": "a2793a7e",
+      "baseline_ce": 3.7279356122016907,
+      "delta": -0.0540539026260376,
+      "min_improvement": 0.03,
+      "passed": true
+    },
+    "test_ce": 3.2216044552624226,
+    "best_selected_test_ce": 3.2216044515371323,
+    "checkpoints": {
+      "latest.pt": {
+        "bytes": 503556633
+      },
+      "best.pt": {
+        "bytes": 201352159
+      }
+    },
+    "gpu": "NVIDIA H100 80GB HBM3",
+    "step_ratio": 1.0931843617589012,
+    "baseline_test_ce": 3.2793822698295116,
+    "test_delta": -0.05777781456708908,
+    "dev_tokens": 131072,
+    "test_tokens": 2097152,
+    "best_dev_step": 30518,
+    "achieved_chord_scale": false,
+    "training_seconds": 2257.566335335374,
+    "elapsed_seconds": 3017.3837999887764
+  },
+  "matched_parent_comparison": {
+    "run_id": "2d390a25",
+    "parent_run": "33c7f10a",
+    "group": "frame-transport",
+    "parent_group": "legacy-chord-1b",
+    "tokens": 1000013824,
+    "validation_ce": 3.2334250807762146,
+    "parent_ce": 3.261841595172882,
+    "delta_vs_parent": -0.02841651439666748,
+    "paired_post_init": 124,
+    "paired_favorable": 123,
+    "last100m_mean_delta": -0.029037582022803172,
+    "quarter_delta": -0.027662217617034912,
+    "test_ce": 3.2216044552624226,
+    "parent_test_ce": 3.247574158012867,
+    "test_delta_vs_parent": -0.025969702750444412
+  }
+}
