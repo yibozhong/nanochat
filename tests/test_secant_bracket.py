@@ -107,3 +107,29 @@ def test_decoder_backbone_cache_causality_and_parameters(gpu):
         group, = [g for g in opt.param_groups if any(a is p for a in g['params'])]
         assert group['kind']=='adamw' and group['weight_decay']==0
         assert torch.isfinite(p.grad).all() and p.grad.abs().sum((-2,-1)).min()>0
+
+
+def test_fused_tiles_and_bfloat16_vjps(gpu):
+    from nanochat.secant_bracket import reference_advance
+    for dtype in (torch.float32, torch.bfloat16):
+        for review_enabled in (False, True):
+            # Non-power-of-two width and a partial token tile exercise masks.
+            h, v, f = [torch.randn(13, 72, device='cuda', dtype=dtype).requires_grad_() for _ in range(3)]
+            a = torch.rand(13, 9, 1, device='cuda').add(.1).requires_grad_()
+            proposal, review = [torch.randn(9, 9, device='cuda').mul(.2).requires_grad_() for _ in range(2)]
+            q = review if review_enabled else None
+            args = (h, v, a, f, proposal, review) if review_enabled else (h, f, proposal)
+            state = (h, h, v, a)
+            got = advance(state, f, proposal, q)
+            want = reference_advance(state, f, proposal, q)
+            atol, rtol = (8e-6, 4e-5) if dtype == torch.float32 else (.015, .015)
+            for x, y in zip(got, want):
+                torch.testing.assert_close(x.float(), y.float(), atol=atol, rtol=rtol)
+            upstream = [torch.randn_like(x) for x in got]
+            def vjp(items):
+                return torch.autograd.grad(sum((x.float()*g.float()).sum() for x,g in zip(items,upstream)), args)
+            for x, y in zip(vjp(got), vjp(want)):
+                if dtype == torch.float32:
+                    torch.testing.assert_close(x, y, atol=1e-5, rtol=8e-5)
+                else:
+                    assert (x.float()-y.float()).norm() <= .025*y.float().norm()+1e-6
