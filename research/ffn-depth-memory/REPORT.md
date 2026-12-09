@@ -18,7 +18,7 @@ AltUp 将更宽的 token 表示拆分，在层间对各块做预测和校正。L
 
 ## 实测结果
 
-第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.749550939，vanilla 为 3.727935612。H200 同卡短测中，实验为 502,493 tokens/s，vanilla 为 507,029 tokens/s，单步耗时增加 0.90%。作业按预登记的质量门槛停止并完成回传，已清理实验 checkpoint 并撤回该配置。[配对数据](comparison.json) · [W&B](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/a9919b79)
+第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.749550939，vanilla 为 3.727935612。H200 同卡短测中，实验为 502,493 tokens/s，vanilla 为 507,029 tokens/s，单步耗时增加 0.90%。作业按预登记的质量门槛停止并完成回传，已清理实验 checkpoint 并撤回该配置。[配对数据](comparison.json) · [早停简表](../quarter-stops.csv)
 
 <!-- sync:begin -->
 

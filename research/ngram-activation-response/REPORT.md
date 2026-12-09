@@ -18,7 +18,7 @@ Engram 和 SCONE 已在现代语言模型用过 n-gram 记忆。Chorus 复用短
 
 ## 实测结果
 
-第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.722444952，同点 vanilla 为 3.727935612。NVIDIA H200 同卡短测中，实验为 481,307 tokens/s，vanilla 为 505,336 tokens/s，单步耗时增加 4.99%。作业按预登记门槛停止并正常回传。已清理该组 checkpoint，结果与配置保留。[配对数据](comparison.json) · [W&B](https://wandb.ai/yibozhong657-none/nanochat-1b/runs/a8967945)
+第 7,750 步（253,952,000 tokens），实验验证 CE 为 3.722444952，同点 vanilla 为 3.727935612。NVIDIA H200 同卡短测中，实验为 481,307 tokens/s，vanilla 为 505,336 tokens/s，单步耗时增加 4.99%。作业按预登记门槛停止并正常回传。已清理该组 checkpoint，结果与配置保留。[配对数据](comparison.json) · [早停简表](../quarter-stops.csv)
 
 <!-- sync:begin -->
 
