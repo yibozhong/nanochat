@@ -34,13 +34,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
-    if getattr(c, 'observation_residual', False):
-        # Per channel pair: three products, five operations for weight and
-        # diagonals, six for the rank-one update, three for the determinant,
-        # one reciprocal, eight for the solve and two for the mean update.
-        cost = batch*t*(2*depth)*(d//2)*28
-        ve_component['observation_residual'] = cost
-        ve_flops += cost
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth
