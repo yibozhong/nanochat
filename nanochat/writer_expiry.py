@@ -52,6 +52,16 @@ def write(state, update, controls):
     return next_visible,next_due,due_three,due_four,last_due
 
 
+def horizon_read(state, gains):
+    """Reweight temporary messages by how many future reads they still have."""
+    if gains is None:
+        return state[0]
+    visible, last_read, due_two, due_three, due_four = state
+    later = due_two.float() + due_three.float() + due_four.float()
+    near_gain, later_gain = (2 * gains.tanh()).unbind(0)
+    return (visible.float() + near_gain * last_read.float() + later_gain * later).to(visible.dtype)
+
+
 def permanent_read(state):
     visible, *pending = state
     result = visible.float()

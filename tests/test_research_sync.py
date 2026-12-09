@@ -256,6 +256,7 @@ class ReportsTest(unittest.TestCase):
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
             'vanilla_lexical_depth_observation', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
+            'vanilla_expiry_horizon_read',
             'vanilla_depth_regression', 'vanilla_depth_slope_values', 'vanilla_lexical_signature_values',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
@@ -434,7 +435,7 @@ class ReportsTest(unittest.TestCase):
                         self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.03))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
-                    if recipe == 'vanilla_writer_expiry_no_ve':
+                    if recipe in ('vanilla_writer_expiry_no_ve', 'vanilla_expiry_horizon_read'):
                         self.assertIs(s['vanilla_value_embeddings'], False)
                         self.assertEqual(s['baseline_run'], 'a2793a7e')
                         self.assertEqual(s['expiry_lifetimes'], [1,4,'permanent'])
