@@ -85,6 +85,7 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
+    arc_interval: bool = False
     secant_bracket: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -94,6 +95,12 @@ class ConnectionConfig:
     def __post_init__(self):
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
+        if self.arc_interval and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.heads < 1 or self.width % self.heads or self.secant_bracket
+                or self.frame_transport or self.writer_expiry or self.vanilla_value_embeddings
+                or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Arc intervals require a plain vanilla residual path')
         if self.secant_bracket and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
                 or self.width % 8 or self.frame_transport or self.writer_expiry
@@ -571,7 +578,12 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None, frame_controls=None,
-                secant_controls=None):
+                secant_controls=None, arc_controls=None):
+        if arc_controls is not None:
+            from nanochat.arc_interval import advance
+            attention_read, mlp_read = arc_controls
+            x = advance(x, self.attention_branch(x[0], cos, sin, kv_cache), attention_read)
+            return advance(x, self.mlp_branch(x[0]), mlp_read)
         if secant_controls is not None:
             from nanochat.secant_bracket import advance
             proposals, attn_review, mlp_review = secant_controls
@@ -715,6 +727,11 @@ class ConnectionModel(nn.Module):
                 block.future_predictor = nn.Sequential(
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
+        if config.arc_interval:
+            groups = config.heads
+            controls = torch.zeros(2*config.depth-1, groups, 2, config.width//groups+1)
+            controls[:, :, 0, -1].fill_(math.log(2))
+            self.arc_controls = nn.Parameter(controls)
         if config.secant_bracket:
             from nanochat.secant_bracket import GROUP_WIDTH
             sites, groups = 2*config.depth, config.width//GROUP_WIDTH
@@ -809,6 +826,10 @@ class ConnectionModel(nn.Module):
             self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
+        if compile_blocks and self.config.arc_interval:
+            # The history tuple grows once per sublayer. Capture one graph per block.
+            from torch._dynamo import config as compiler_config
+            compiler_config.recompile_limit = max(compiler_config.recompile_limit, self.config.depth + 4)
         if compile_blocks and self.config.future_latent_prediction:
             self.prediction_sum = torch.compile(future_prediction_sum, dynamic=False, fullgraph=True)
         if compile_blocks and self.config.variant in ('baseline', 'skip_scale'):
@@ -836,7 +857,7 @@ class ConnectionModel(nn.Module):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
-                               or self.config.secant_bracket)
+                               or self.config.secant_bracket or self.config.arc_interval)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -851,6 +872,9 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
+        if self.config.arc_interval:
+            from nanochat.arc_interval import initial_state
+            x = initial_state(x, self.config.heads)
         if self.config.secant_bracket:
             from nanochat.secant_bracket import initial_state
             x = initial_state(x)
@@ -867,6 +891,9 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if self.config.arc_interval:
+                attention_read = self.arc_controls[2*i-1] if i else None
+                ve_args['arc_controls'] = (attention_read, self.arc_controls[2*i])
             if self.config.secant_bracket:
                 attn_review = self.secant_reviews[2*i-1] if i else None
                 ve_args['secant_controls'] = (self.secant_proposals[2*i:2*i+2], attn_review, self.secant_reviews[2*i])
@@ -907,7 +934,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport or self.config.secant_bracket:
+        if self.config.frame_transport or self.config.secant_bracket or self.config.arc_interval:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -1010,6 +1037,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+    if c.arc_interval:
+        routing.append(model.arc_controls)
     if c.secant_bracket:
         routing.extend((model.secant_proposals, model.secant_reviews))
     if c.frame_transport:

@@ -29,6 +29,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
+                  'vanilla_arc_interval': 'arc_interval',
                   'vanilla_secant_bracket': 'secant_bracket',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
@@ -100,6 +101,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
                       ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=1.15)
+    if recipe == 'vanilla_arc_interval':
+        if vanilla_value_embeddings:
+            raise ValueError('Arc interval is a plain vanilla experiment')
+        source.update(vanilla_value_embeddings=False, arc_groups='heads', arc_min_width=0.25,
+                      arc_initial_width=0.75, arc_initial_location=0.5)
     if recipe == 'vanilla_secant_bracket':
         if vanilla_value_embeddings:
             raise ValueError('Secant brackets are registered without extra embeddings')

@@ -34,6 +34,17 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
+    arc_parameters = 0
+    if c.arc_interval:
+        sites, groups = 2*depth, c.heads
+        reads = sites - 1
+        segments = sites*(sites+1)//2 - 1
+        arc_parameters = reads*2*(d + groups)
+        # Distance per write, two grouped queries per read, and a vector
+        # multiply-add for each earlier segment in the overlap form.
+        cost = batch*t*(sites*(3*d+2*groups) + reads*(11*d+12*groups) + segments*(2*d+8*groups))
+        ve_flops += cost
+        ve_component['arc_interval'] = cost
     secant_parameters = 0
     if c.secant_bracket:
         sites, groups = 2*depth, d//8
@@ -299,6 +310,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
-        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+secant_parameters) if ve_layers or expiry_parameters or frame_parameters or secant_parameters else {}),
+        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+secant_parameters+arc_parameters) if ve_layers or expiry_parameters or frame_parameters or secant_parameters or arc_parameters else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')
