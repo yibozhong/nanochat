@@ -61,12 +61,13 @@
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
 - [mention-origin](mention-origin/REPORT.md) · 主动终止 1 · 已复核
 - [merge-family-credit](merge-family-credit/REPORT.md) · 主动终止 1 · 已复核
+- [nested-feature-bounds](nested-feature-bounds/REPORT.md) · 排队 1
 - [ngram-activation-response](ngram-activation-response/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 27 个低于 vanilla。最小 ΔCE 为 -0.06841（第 250 步），停止点 ΔCE 为 -0.00549。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
 - [prefix-frame-ffn](prefix-frame-ffn/REPORT.md) · 主动终止 1 · 已复核
 - [procedural-pretraining](procedural-pretraining/REPORT.md) · 主动终止 5，等待同步 1
-- [readout-inverse-feedback](readout-inverse-feedback/REPORT.md) · 排队 1
+- [readout-inverse-feedback](readout-inverse-feedback/REPORT.md) · 主动终止 1 · 已复核
 - [residual-admission](residual-admission/REPORT.md) · 主动终止 1 · 已复核
 - [residual-cancellation](residual-cancellation/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 17 个低于 vanilla。最小 ΔCE 为 -0.00506（第 3,750 步），停止点 ΔCE 为 +0.00067。

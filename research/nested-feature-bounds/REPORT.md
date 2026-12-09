@@ -18,4 +18,10 @@ Vilnis 等使用超矩形表示知识图谱实体，用交集和体积计算事�
 
 <!-- sync:begin -->
 
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-nested-feature-bounds-s42-1b](configs/0247a745.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
