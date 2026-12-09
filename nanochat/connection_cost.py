@@ -42,6 +42,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
+    if getattr(c, 'ffn_feature_innovation', False):
+        # On half of the 4d hidden features, five extra arithmetic operations per token.
+        innovation_cost = batch*t*depth*2*d*5
+        ve_component['ffn_feature_innovation'] = innovation_cost
+        ve_flops += innovation_cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
