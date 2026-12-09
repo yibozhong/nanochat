@@ -90,7 +90,15 @@ class ConnectionConfig:
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
 
+    depth_scattering: bool = False
+
     def __post_init__(self):
+        if self.depth_scattering and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.width % (2*self.heads) or self.vanilla_value_embeddings or self.lexical_signature_values
+                or self.writer_expiry or self.frame_transport or self.depth_regression or self.latent_feedback
+                or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Depth scattering requires plain vanilla and two channel groups per head')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -580,7 +588,15 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
-                frame_controls=None):
+                frame_controls=None, scattering_controls=None):
+        if scattering_controls is not None:
+            from nanochat.depth_scattering import write
+            h, reserve = x
+            z = norm(h)
+            force = self.attn(z, None, (cos, sin), (-1, 0), kv_cache)
+            h, reserve = write(h, reserve, force, z, scattering_controls[0], self.scattering_mode)
+            z = norm(h)
+            return write(h, reserve, self.mlp(z), z, scattering_controls[1], self.scattering_mode)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -719,6 +735,11 @@ class ConnectionModel(nn.Module):
                 block.future_predictor = nn.Sequential(
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
+        if config.depth_scattering:
+            groups = 2*config.heads
+            self.scattering_controls = nn.Parameter(torch.zeros(2*config.depth, groups, config.width//groups+1))
+            for block in self.blocks:
+                block.scattering_mode = 'scatter'
         if config.frame_transport:
             controls = torch.zeros(2*config.depth, 3)
             # Attention and FFN start with different views of the same feature plane.
@@ -832,7 +853,8 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
+        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry
+                               or self.config.frame_transport or self.config.depth_scattering)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -847,6 +869,8 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
+        if self.config.depth_scattering:
+            x = (x, torch.zeros_like(x))
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -860,6 +884,8 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if self.config.depth_scattering:
+                ve_args['scattering_controls'] = self.scattering_controls[2*i:2*i+2]
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -897,6 +923,8 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
+        if self.config.depth_scattering:
+            x = x[0] + x[1]
         if self.config.frame_transport:
             x = x[0]
         if self.config.writer_expiry:
@@ -1000,6 +1028,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+    if c.depth_scattering:
+        routing.append(model.scattering_controls)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:
