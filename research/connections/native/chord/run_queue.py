@@ -222,6 +222,9 @@ def preflight(s, directory):
                     extra = ((shape['depth']+1)//2)*(v*d+12*shape['heads']) if s['vanilla_value_embeddings'] else 0
                     if vanilla_trial == 'writer_expiry':
                         extra += sites*2*(d+groups)
+                if vanilla_trial == 'frame_transport':
+                    assert not shape['vanilla_value_embeddings']
+                    extra = 3*sites
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
