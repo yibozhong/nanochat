@@ -186,7 +186,8 @@ class MLP(nn.Module):
         value = self.c_proj.weight.T
         key = self.c_fc.weight.to(activation_dtype).to(value.dtype)
         alignment = (key * value).sum(dim=1, keepdim=True)
-        key_norm_sq = key.square().sum(dim=1, keepdim=True).clamp_min(1e-20)
+        key_norm_sq = key.square().sum(dim=1, keepdim=True)
+        key_norm_sq = torch.where(key_norm_sq > 0, key_norm_sq, 1.)
         return (value - (2 * alignment.relu() / key_norm_sq) * key).T
 
     def forward(self, x):
