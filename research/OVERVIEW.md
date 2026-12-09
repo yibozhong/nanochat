@@ -16,6 +16,7 @@
 - [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) · 已完成 2 · 已复核
   - **实测结论** 在零初速、seed 42 的同协议对照中，两项实验均完成 1,000,013,824 tokens。自由速度版最终验证 CE 为 3.200898，比仅做切向投影的基线 aa44a2d7（3.207224）低 0.006326；平行移动版为 3.207386，比基线高 0.000161。
   - **待验证** 若统一前瞻归一化公式，并在多个种子上配对训练，仅改变速度写入时是否保留径向分量，保留它能否稳定降低 1B tokens 终点的验证 CE？
+- [context-assignment](context-assignment/REPORT.md) · 排队 1
 - [depth-area](depth-area/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 训练后的 32 个配对验证点中，路径面积在 24 个点优于普通 vanilla。最后约一亿 tokens 的 13 个点，实验 CE 减去 vanilla 的平均差为 -0.00511。
   - **待验证** 本次曲线截至 25.4% 预算，完整 1B 的效果未知。
@@ -62,7 +63,7 @@
   - **实测结论** 32 个训练后的共同验证点中，有 27 个低于 vanilla。最小 ΔCE 为 -0.06841（第 250 步），停止点 ΔCE 为 -0.00549。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
 - [procedural-pretraining](procedural-pretraining/REPORT.md) · 主动终止 5，等待同步 1
-- [residual-admission](residual-admission/REPORT.md) · 排队 1
+- [residual-admission](residual-admission/REPORT.md) · 主动终止 1 · 已复核
 - [residual-cancellation](residual-cancellation/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 17 个低于 vanilla。最小 ΔCE 为 -0.00506（第 3,750 步），停止点 ΔCE 为 +0.00067。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
