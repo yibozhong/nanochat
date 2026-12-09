@@ -8,6 +8,7 @@
 
 <!-- sync:begin -->
 
+- [arc-interval](arc-interval/REPORT.md) · 排队 1
 - [chord-ambient-ablation](chord-ambient-ablation/REPORT.md) · 运行中 2
 - [chord-initial-velocity](chord-initial-velocity/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在相同协议和 seed 42 下，三种配置均完成了 1,000,013,824 个训练 tokens。从归一化 h₀ 投影生成初速度的基线（2e37a95d）最终验证 CE 最低，为 3.196963，独立速度表为 3.199604（ΔCE +0.002641），零初速为 3.207224（ΔCE +0.010261）。各自的验证曲线保存在研究目录和 Legacy 归档。
@@ -67,7 +68,9 @@
 - [residual-mechanisms](residual-mechanisms/REPORT.md) · 已完成 4 · 已复核
   - **实测结论** 5 个配置均以 seed 42 完成 1,000,013,824 tokens。在零输出初始化的 vanilla 主干上，基线最终验证 CE 为 3.29265，Chord Next、AttnRes 和 mHC 分别降至 3.19696、3.20451 和 3.23794，对应 ΔCE 为 −0.09569、−0.08814 和 −0.05472。Native 基线的 CE 为 3.16445，但其主干和注意力协议不同，本组缺少可单独衡量 residual 贡献的 native 配对对照。
   - **待验证** 若给 Chord 和 AttnRes 相同的 H100 训练时长，并用多个随机种子做配对复验，Chord 的最终验证 CE 是否仍稳定更低？
-- [secant-bracket](secant-bracket/REPORT.md) · 排队 1
+- [secant-bracket](secant-bracket/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 训练后的 32 个同 token 验证点中，割线修正在 0 个点优于普通 vanilla。最后约一亿 tokens 的 13 个点，本方法减去 vanilla 的平均 CE 差为 +0.01585。
+  - **待验证** 学习曲线截至 25.4% 预算，完整 1B 的效果未知。
 - [suffix-expert-evidence](suffix-expert-evidence/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 32 个低于 vanilla。最小 ΔCE 为 -0.44927（第 50 步），停止点 ΔCE 为 -0.00519。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。

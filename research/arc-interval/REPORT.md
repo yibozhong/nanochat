@@ -17,4 +17,11 @@ Kimi AttnRes 按各来源与接收端查询的相似度做深度 softmax，Depth
 主对照是普通 vanilla a2793a7e，另列同协议 Block AttnRes d38f2bd0 和 Chord 7337b20d。使用 8×512、4 头、seed 42、FineWeb-Edu packed 2K、1B tokens，关闭 VE、smear 与额外 embedding。第 7,750 步验证 CE 比同 token vanilla 至少低 0.06 才继续，当前上限 3.6679356122。完整 30,518 步验证 CE ≤3.2626530242 可保留，≤3.2089092016 达到本次 goal。通过同卡步时开销 ≤15%、插值与梯度、初值、因果与 KV cache、参数和断点恢复验证后才正式开训。
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-arc-interval-s42-1b](configs/270614d5.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
