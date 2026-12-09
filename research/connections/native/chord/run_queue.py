@@ -225,6 +225,11 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if vanilla_trial == 'lexical_transition_operators':
+                    assert not shape['vanilla_value_embeddings'] and shape['transition_bos_id'] == s['transition_bos_id']
+                    assert dict(shape, lexical_transition_operators=False) == read(control/'config.json')['model']
+                    assert s['transition_after_layer'] == shape['depth']//2 and s['transition_ridge'] == 1.
+                    extra = 3*d*s['transition_rank']
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
