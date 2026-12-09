@@ -827,9 +827,9 @@ class ConnectionModel(nn.Module):
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.arc_interval:
-            # The history tuple grows once per sublayer. Capture one graph per block.
+            # Grad-enabled training and no-grad evaluation each specialize once per depth.
             from torch._dynamo import config as compiler_config
-            compiler_config.recompile_limit = max(compiler_config.recompile_limit, self.config.depth + 4)
+            compiler_config.recompile_limit = max(compiler_config.recompile_limit, 2*self.config.depth + 4)
         if compile_blocks and self.config.future_latent_prediction:
             self.prediction_sum = torch.compile(future_prediction_sum, dynamic=False, fullgraph=True)
         if compile_blocks and self.config.variant in ('baseline', 'skip_scale'):
