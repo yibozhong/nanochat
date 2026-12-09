@@ -13,3 +13,13 @@ Orthogonal Updates 将单流的分支输出投到当前状态的法面再相加�
 ## 预登记
 
 普通 vanilla a2793a7e 为主对照，球面单流消融 33c7f10a 和默认 Chord 7337b20d 提供参考。按 1B、8×512、4 头、seed 42、FineWeb-Edu packed 2K 从零训练。VE、smear 关闭。相对普通 vanilla 增加 48 个标量，使用 routing AdamW。第 7,750 步验证 CE ≤3.6979356122 才继续；完整预算 CE ≤3.2626530242 可保留，≤3.2089092016 可判定达到 Chord 量级。GPU 预检将闭式变换与显式矩阵求解及梯度配对，检验 Gram 矩阵、零力极限、前缀因果、解码、断点恢复、词表参数以及同卡步时增加不超过 15%。
+
+<!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-frame-transport-s42-1b](configs/2d390a25.json) | 准备中 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
+<!-- sync:end -->

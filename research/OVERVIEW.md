@@ -21,12 +21,16 @@
 - [depth-slope-values](depth-slope-values/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，124 个低于普通 vanilla。在与原深度回归配对的 124 个点中，69 个低于该对照。1B 终点对普通 vanilla 的改善为 0.041684，占默认 Chord 对 vanilla 改善的 44.80%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
+- [expiry-horizon-read](expiry-horizon-read/REPORT.md) · 已完成 1 · 已复核
+  - **实测结论** 在 124 个初始化之后的同 token 验证点中，121 个低于普通 vanilla。对照组（纯写入寿命）共 124 个配对点，实验在其中 123 个点领先。1B 终点对普通 vanilla 的改善为 0.064204，占默认 Chord 对 vanilla 改善的 69.00%。
+  - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
 - [ffn-attention-contrast](ffn-attention-contrast/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，实验的 CE 仅 2 次略低于 vanilla。最大改善出现在第 50 步，为 0.000223；第 7,750 步为 +0.005203。
   - **待验证** 该组已按预先登记的规则结束。完整预算结果留空。
 - [ffn-depth-memory](ffn-depth-memory/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后共同验证点中，仅第 50 步低于 vanilla，改善 0.00156。其余 31 个点的 CE 均更高，到停止点高 0.02162。
   - **待验证** 本实验在 25.4% 预算结束，完整 1B 结果留空。
+- [frame-transport](frame-transport/REPORT.md) · 准备中 1
 - [legacy-chord-1b](legacy-chord-1b/REPORT.md) · 主动终止 2，已完成 7 · 已复核
   - **实测结论** 在 1B、seed 42 的零初速配对中，完整切向 Chord 的 CE 为 3.207224。固定 μ=0 高 0.002750，仅前瞻高 0.060501，仅球面高 0.054617。更早的四标量查表版最终 CE 为 3.197763。
   - **待验证** 在相同零初速下，固定 μ=0 对 ambient 完整 Chord 的验证 CE 有多大影响？
