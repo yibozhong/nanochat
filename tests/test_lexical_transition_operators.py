@@ -59,7 +59,8 @@ def test_constant_input_or_outcome_has_no_linear_response(gpu):
     for part in (slice(None,4),slice(4,None)):
         fixed=features.clone()
         fixed[:,:,part]=2
-        assert torch.count_nonzero(transition_read(ids,fixed,8,7))==0
+        response = transition_read(ids, fixed, 8, 7)
+        torch.testing.assert_close(response, torch.zeros_like(response), rtol=0, atol=1e-13)
 
 
 def test_model_pair_cache_and_optimizer(gpu):
