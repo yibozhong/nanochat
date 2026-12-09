@@ -42,11 +42,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
-    if getattr(c, 'depth_scattering', False):
-        # Routing dot, two mixed outputs, residual sum, group coefficient arithmetic and final flush.
-        scatter_flops = batch*t*(2*depth*(9*d + 9*(2*c.heads)) + d)
-        ve_flops += scatter_flops
-        ve_component['depth_scattering'] = scatter_flops
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.

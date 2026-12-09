@@ -29,6 +29,8 @@
 - [depth-regression](depth-regression/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。按已有 LDM 路线的特化保留此方法与权重。
   - **待验证** 可用相同预算分别固定词元斜率或深度坐标，检验收益来源。当前对照使用 seed 42。
+- [depth-scattering](depth-scattering/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** H200 上第 7,750 步（253,952,000 tokens）的验证 CE 为 3.697124，普通 vanilla 为 3.727936，候选低于基线 0.030811。未达到改善 0.06 的继续条件，训练已正常早停。初始化后的 32 个同点中候选有 31 个领先；最近一亿 token 的 13 个同点上，候选 CE 减普通 vanilla CE 的均值为 -0.027382。
 - [depth-slope-values](depth-slope-values/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，124 个低于普通 vanilla。在与原深度回归配对的 124 个点中，69 个低于该对照。1B 终点对普通 vanilla 的改善为 0.041684，占默认 Chord 对 vanilla 改善的 44.80%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
