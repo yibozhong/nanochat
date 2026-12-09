@@ -79,6 +79,15 @@ def apply_rotary_emb(x, cos, sin):
     y2 = x1 * (-sin) + x2 * cos
     return torch.cat([y1, y2], 3)
 
+def shift_value_product(values, *, subtract=False):
+    """Invertible value transform whose weighted mean recovers a centered cross moment."""
+    a, b, c, d = values.chunk(4, dim=-1)
+    dtype = torch.float32 if values.dtype in (torch.float16, torch.bfloat16) else values.dtype
+    product = a.to(dtype) * b.to(dtype)
+    shifted = c.to(dtype) - product if subtract else c.to(dtype) + product
+    return torch.cat((a, b, shifted.to(values.dtype), d), dim=-1)
+
+
 class CausalSelfAttention(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -121,6 +130,9 @@ class CausalSelfAttention(nn.Module):
             ve = ve.view(B, T, self.n_kv_head, self.head_dim)
             gate = 3 * torch.sigmoid(self.ve_gate(x[..., :self.ve_gate_channels]))  # (B, T, n_kv_head), range (0, 3)
             v = v + gate.unsqueeze(-1) * ve
+
+        if getattr(self, 'source_covariance', False):
+            v = shift_value_product(v)
 
         # Apply Rotary Embeddings to queries and keys to get relative positional encoding
         cos, sin = cos_sin
@@ -167,6 +179,8 @@ class CausalSelfAttention(nn.Module):
             if self.layer_idx == kv_cache.n_layers - 1:
                 kv_cache.advance(T)
 
+        if getattr(self, 'source_covariance', False):
+            y = shift_value_product(y, subtract=True)
         return y.contiguous().view(B, T, -1)
 
 
