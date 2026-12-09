@@ -230,6 +230,11 @@ def preflight(s, directory):
                     extra = 3*sites
                 if vanilla_trial == 'ffn_overlap_credit':
                     assert not shape['vanilla_value_embeddings'] and control_params == 58_720_256
+                    comparison = read(out/f'ffn-overlap-{nsteps}.json')
+                    assert comparison['run_id'] == 'smoke-' + s['run_id'] and comparison['step'] == nsteps
+                    assert comparison['compiled_ce'] == summary['final_dev_ce']
+                    assert set(comparison['paired_ce']) == {'equal', 'proportional', 'independent'}
+                    report['ffn_overlap_comparison'] = comparison
                     extra = 0
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]

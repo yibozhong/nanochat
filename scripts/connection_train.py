@@ -738,7 +738,7 @@ def main():
             vanilla_ce = baseline_ce[step*BATCH_TOKENS]
             metrics.update({'dev/vanilla_ce':vanilla_ce, 'dev/ce_minus_vanilla':dev-vanilla_ce})
             print(f'PAIRED_DEV step={step} ce={dev:.8f} vanilla={vanilla_ce:.8f} delta={dev-vanilla_ce:+.8f}', flush=True)
-        if c.ffn_overlap_credit and a.formal_training and step in (7750, a.steps):
+        if c.ffn_overlap_credit and (step == a.steps or (a.formal_training and step == 7750)):
             with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
                 paired = build_connection_model(c).prepare(compile_blocks=False)
                 paired.load_state_dict(model.state_dict(), strict=True)
@@ -752,7 +752,7 @@ def main():
                 del paired
             assert abs(comparisons['equal'] - dev) < .005
             json_write(out/f'ffn-overlap-{step}.json', dict(step=step, run_id=run_id,
-                       formal_ce=dev, paired_ce=comparisons))
+                       compiled_ce=dev, paired_ce=comparisons))
             metrics.update({f'dev/ffn_{key}_ce': value for key, value in comparisons.items()})
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']

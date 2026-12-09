@@ -12,6 +12,8 @@
 
 对 a、b 各取 0 到 8、间隔 1/8，共 4,225 对，以有理数逐对枚举了两种到达次序。输出逐项吻合，并保留上述和、差关系。设分摊结果为 l、r，则给两者各加上 min(l,r) 就能还原 a、b。这说明配对映射在精确算术下可逆；接下来的线性下投影能否利用这种表示，由正式 CE 检验。
 
+预检还会在第 40 个诊断步用同一套权重跑完三种 dev 读出，记录编译模型 CE 及三组对照 CE。独立响应模式在小模型测试中须逐项复现拷入相同权重的普通 vanilla。诊断结果随预检记录回传。
+
 ## 已有工作
 
 Maxout 取组内最大值，GroupSort 按大小重排通道。SoLU 已在自回归 Transformer 语言模型中检验过 FFN 神经元间的 softmax 竞争。最大值的 Shapley 归因也有前作。本次检索覆盖 max pooling 的边际贡献、局部竞争、成对抑制和语言模型 FFN 激活。所核对的工作中未见在现代因果预训练里直接用这两个边际贡献驱动两个固定身份的输出方向，并比较相同总响应下的分配。[Maxout](https://proceedings.mlr.press/v28/goodfellow13.html) · [GroupSort](https://proceedings.mlr.press/v97/anil19a.html) · [SoLU](https://transformer-circuits.pub/2022/solu/index.html) · [SHAP](https://papers.nips.cc/paper_files/paper/2017/hash/8a20a8621978632d76c43dfd28b67767-Abstract.html)

@@ -47,7 +47,17 @@ def test_paired_model_parameters_causal_cache_and_gradients(gpu):
             block.mlp.c_proj.weight.normal_(std=.02)
         vanilla.load_state_dict(candidate.state_dict(), strict=True)
         full = candidate(ids)
-        assert not torch.equal(full, vanilla(ids))
+        ordinary = vanilla(ids)
+        assert not torch.equal(full, ordinary)
+        for block in candidate.blocks:
+            block.overlap_allocation = None
+        assert torch.equal(candidate(ids), ordinary)
+        for block in candidate.blocks:
+            block.overlap_allocation = 'proportional'
+        proportional = candidate(ids)
+        assert torch.isfinite(proportional).all() and not torch.equal(proportional, full)
+        for block in candidate.blocks:
+            block.overlap_allocation = 'equal'
         altered = ids.clone()
         altered[:, 8:] = (altered[:, 8:] + 17) % config.vocab_size
         assert torch.equal(candidate(altered)[:, :8], full[:, :8])
