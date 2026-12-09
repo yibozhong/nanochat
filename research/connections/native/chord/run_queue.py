@@ -196,6 +196,7 @@ def preflight(s, directory):
             if vanilla_trial:
                 control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
                 control_source.pop('ce_gate')
+                control_source.pop('assignment_group_size', None)
                 save(Path('source.json'), control_source)
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
@@ -225,6 +226,12 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if vanilla_trial == 'context_assignment':
+                    extra = 0
+                    assert not shape['vanilla_value_embeddings']
+                    assert config['protocol']['context_assignment']['group_size'] == s['assignment_group_size'] == 4
+                    assert 'context_assignment' not in read(control/'config.json')['protocol']
+                    assert all(math.isfinite(row['assignment_nll']) for row in rows)
                 if vanilla_trial == 'residual_admission':
                     assert not shape['vanilla_value_embeddings'] and d%8 == 0
                     extra = sites*(4*d+2*(d//8))
@@ -232,7 +239,8 @@ def preflight(s, directory):
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
                 assert config['parameters'] == control_params + extra
-                assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
+                if vanilla_trial != 'context_assignment':
+                    assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params,
                               initial_clean_dev_ce=[baseline['initial_dev_ce'], summary['initial_dev_ce']])

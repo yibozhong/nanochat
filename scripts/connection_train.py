@@ -201,6 +201,7 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--context-assignment', action='store_true', default=None)
     p.add_argument('--residual-admission', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -257,6 +258,11 @@ def main():
         a.attention_kernel = state['config'].get('attention_kernel', 'original') if a.resume else 'original'
     if a.attention_kernel == 'channel_normalized' and warm_steps:
         p.error('Channel-normalized attention uses the packed NTP mask')
+    saved_assignment = bool(a.resume and state['protocol'].get('context_assignment'))
+    if a.resume and a.context_assignment is not None and a.context_assignment != saved_assignment:
+        p.error('Context assignment differs from checkpoint')
+    if a.context_assignment is None:
+        a.context_assignment = saved_assignment
     previous_prediction = state['protocol'].get('future_latent', {}) if a.resume else {}
     if previous_prediction and previous_prediction.get('target') != 'final_block_output':
         p.error('Resume same-layer prediction with the original checkpoint trainer revision')
@@ -388,6 +394,16 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    assignment_indices = None
+    if a.formal_training and a.context_assignment != (source.get('model_variant') == 'context_assignment'):
+        p.error('Context assignment differs from submission manifest')
+    if a.context_assignment:
+        if (a.architecture != 'vanilla' or a.variant != 'baseline' or a.microbatch % 4
+                or a.residual_dynamics != 'vanilla' or c.vanilla_value_embeddings or warm_steps
+                or predict_future or a.lookahead_strength or a.residual_grad_every):
+            p.error('Context assignment needs plain packed vanilla and a microbatch divisible by four')
+        from nanochat.context_assignment import permutation_table
+        assignment_indices = permutation_table('cuda')
     if a.formal_training and c.residual_admission != (source.get('model_variant') == 'residual_admission'):
         p.error('Residual admission differs from submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
@@ -444,6 +460,9 @@ def main():
                   microbatch=a.microbatch,grad_accum=rows_per_step//a.microbatch,seed=a.seed,
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
+    if a.context_assignment:
+        protocol['context_assignment'] = dict(group_size=4, backbone='conditional assignment',
+                                               output_head='whole-vocabulary NTP', grouping='aligned rows')
     if predict_future:
         protocol['future_latent'] = {'target': 'final_block_output', 'horizon': a.future_latent_horizon,
                                      'lambda': a.future_latent_lambda, 'bottleneck': max(1, c.width//4),
@@ -553,6 +572,13 @@ def main():
         config['chord_kernel'] = a.chord_kernel
     from nanochat.connection_cost import model_cost
     cost=model_cost(c,batch=rows_per_step)
+    if a.context_assignment:
+        config['training_objective'] = 'Full-vocabulary CE updates only the head; exact four-way assignment updates only the backbone.'
+        head_flops = cost['components_forward']['vocab_head']
+        selected = 2 * rows_per_step * a.sequence_length * c.width * 4
+        cost = dict(cost, estimated_forward_flops=cost['estimated_forward_flops'] + selected,
+                    estimated_training_flops=cost['estimated_training_flops'] - head_flops + 2*selected,
+                    accounting='FMA=2. The full head has a weight VJP only; selected scores have a hidden VJP only. Excludes assignment enumeration, elementwise work, optimizer and rematerialization.')
     clean_cost = cost
     if lookahead is not None:
         # Each frozen probe needs a forward and input VJP. Both inputs of
@@ -781,6 +807,7 @@ def main():
                 residual_grads = {} if sample_depth else None
                 gradient_stats = {} if log_procedural_run or sample_depth else None
                 prediction_train = {} if predict_future else None
+                assignment_train = {} if a.context_assignment else None
                 if warming and reference_union:
                     loss, targets = reference_union.train(model, opt, step, class_ids, a.microbatch, gradient_stats)
                     warm_supervised += targets
@@ -788,7 +815,8 @@ def main():
                     loss=train_step(model,opt,data,phase_step,microbatch=a.microbatch,seed=a.seed,masked_batch=batch,
                                     class_ids=class_ids if warming else None, gradient_stats=gradient_stats,
                                     residual_grads=residual_grads, lookahead=lookahead,
-                                    prediction_weight=a.future_latent_lambda, prediction_metrics=prediction_train)
+                                    prediction_weight=a.future_latent_lambda, prediction_metrics=prediction_train,
+                                    assignment_indices=assignment_indices, assignment_metrics=assignment_train)
                     if warming:
                         warm_supervised += int(batch[2].sum())
                 torch.cuda.synchronize();duration=time.perf_counter()-start
@@ -802,6 +830,8 @@ def main():
                         seconds_to_gate=max(0, gate_step-step)*per_step,
                         seconds_to_end=(a.steps-step)*per_step)), flush=True)
                 row=dict(step=step,tokens=step*32768,loss=loss,seconds=duration,lr_multiplier=lr)
+                if assignment_train is not None:
+                    row.update(assignment_train)
                 if prediction_train is not None:
                     row.update(prediction_train)
                 if gradient_stats:
@@ -831,6 +861,8 @@ def main():
                           'perf/training_seconds':training_seconds,
                           'perf/mean_tokens_per_second':row['tokens']/training_seconds,
                           'perf/peak_reserved_bytes':torch.cuda.max_memory_reserved()}
+                    if assignment_train is not None:
+                        perf['train/assignment_nll'] = assignment_train['assignment_nll']
                     if prediction_train is not None:
                         perf.update({'train/ce': prediction_train['ntp_ce'], 'train/loss': loss,
                                      'train/prediction_mse': prediction_train['prediction_mse']})

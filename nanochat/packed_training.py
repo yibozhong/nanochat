@@ -131,7 +131,8 @@ def evaluate_procedural(model, batch, microbatch, *, with_accuracy=False, class_
 
 
 def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,masked_batch=None,
-               class_ids=None, gradient_stats=None, residual_grads=None, historical=None, lookahead=None, prediction_weight=None, prediction_metrics=None):
+               class_ids=None, gradient_stats=None, residual_grads=None, historical=None, lookahead=None, prediction_weight=None, prediction_metrics=None,
+               assignment_indices=None, assignment_metrics=None):
     T=model.config.sequence_length
     rows=batch_tokens//T
     assert rows % microbatch == 0
@@ -146,6 +147,11 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
         current, probes = lookahead.prepare_step(model, data, step, rows, microbatch)
     else:
         probes = historical.probes(model) if historical is not None else None
+    if assignment_indices is not None:
+        from nanochat.context_assignment import context_loss
+        if alignment is not None or masked_batch is not None or prediction_weight is not None or residual_grads is not None:
+            raise ValueError('Context assignment requires ordinary packed vanilla training')
+        assignment_total = torch.zeros_like(total)
     if prediction_weight is not None:
         if alignment is not None or masked_batch is not None:
             raise ValueError('Future latent prediction expects ordinary packed NTP')
@@ -170,6 +176,14 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
                     embeddings = model.wte(x)
                     delta = alignment.perturbation(model, x, y, embeddings, probes)
                     options['input_embeddings'] = (embeddings + delta).to(embeddings.dtype)
+                if assignment_indices is not None:
+                    hidden = model.hidden(x)
+                    ce = model.readout(hidden.detach(), y)
+                    assigned = context_loss(hidden, y, model.lm_head.weight, assignment_indices)
+                    ((ce + assigned) / (rows//microbatch)).backward()
+                    total += ce.detach() / (rows//microbatch)
+                    assignment_total += assigned.detach() / (rows//microbatch)
+                    continue
                 if prediction_weight is not None:
                     valid = valid_pairs[start:start+microbatch]
                     ntp, aux_sum = model.future_latent_losses(x, y, valid)
@@ -210,6 +224,11 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
                         loss = F.cross_entropy(logits[mask[sl]], labels, reduction='sum') / valid
                         loss.backward()
             total += loss.detach()
+    if assignment_indices is not None:
+        if not torch.isfinite(assignment_total):
+            raise FloatingPointError('Nonfinite conditional assignment loss')
+        if assignment_metrics is not None:
+            assignment_metrics['assignment_nll'] = assignment_total.item()
     if prediction_weight is not None and prediction_metrics is not None:
         prediction_metrics.update(ntp_ce=ce_total.item(), prediction_mse=aux_total.item())
     # Preserve nanochat's lack of clipping, but stop before a nonfinite update.
