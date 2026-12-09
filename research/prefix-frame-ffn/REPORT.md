@@ -20,4 +20,10 @@ Kaba 等以规范坐标将变换群相关的输入交给普通网络，实际任
 
 <!-- sync:begin -->
 
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-prefix-frame-ffn-s42-1b](configs/cf178638.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
