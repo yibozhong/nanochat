@@ -85,12 +85,19 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
+    mention_origin: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.mention_origin and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original' or self.streams != 1
+                or self.width % (4*self.heads) or self.vanilla_value_embeddings or self.writer_expiry
+                or self.frame_transport or self.depth_regression or self.latent_feedback
+                or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Mention origins require single-stream vanilla and an even number of rotary planes')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -569,7 +576,8 @@ class ConnectionBlock(Block):
         return (mlp_update or self.mlp_residual)(h, v, force)
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
-                depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None, frame_controls=None):
+                depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
+                frame_controls=None, query_angles=None):
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -605,7 +613,8 @@ class ConnectionBlock(Block):
             x = self.attn_residual(x, force)
             return self.mlp_residual(x, self.mlp_branch(x.to(cos.dtype)))
         if self.variant == 'baseline':
-            return super().forward(x, ve, (cos, sin), (-1, 0), kv_cache)
+            rotations = (cos, sin) if query_angles is None else (cos, sin, *query_angles)
+            return super().forward(x, ve, rotations, (-1, 0), kv_cache)
         if self.variant == 'skip_scale':
             from nanochat.skip_scale import scaled_skip
             x = scaled_skip(x, self.attention_branch(x, cos, sin, kv_cache), self.attn_skip_scale)
@@ -842,6 +851,12 @@ class ConnectionModel(nn.Module):
         if self.config.writer_expiry:
             zero = torch.zeros_like(x)
             x = (x, zero, zero, zero, zero)
+        query_angles = None
+        if self.config.mention_origin:
+            from nanochat.mention_origin import query_rotations
+            if token_ids is None:
+                raise ValueError('Mention origins require the token IDs for this prefix')
+            query_angles = query_rotations(token_ids, self.cos, self.sin, start, kv_cache)
         value_ids = token_ids
         if self.config.lexical_signature_values and kv_cache is not None:
             if kv_cache.phrase_prefix is not None:
@@ -849,6 +864,8 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if query_angles is not None:
+                ve_args['query_angles'] = query_angles
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:

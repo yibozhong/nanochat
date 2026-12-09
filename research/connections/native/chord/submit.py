@@ -30,6 +30,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_merge_family_credit': 'merge_family_credit',
+                  'vanilla_mention_origin': 'mention_origin',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
@@ -104,6 +105,10 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if vanilla_value_embeddings:
             raise ValueError('Merge-family credit requires the original vanilla vocabulary parameters')
         source.update(vanilla_value_embeddings=False, merge_family_tokenizer='eqnd6jdz')
+    if recipe == 'vanilla_mention_origin':
+        if vanilla_value_embeddings:
+            raise ValueError('Mention origins use plain vanilla without extra embeddings')
+        source.update(vanilla_value_embeddings=False)
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')

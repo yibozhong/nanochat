@@ -231,6 +231,10 @@ def preflight(s, directory):
                     assert config['protocol']['merge_family_credit']['tokenizer_run'] == s['merge_family_tokenizer']
                     assert shape == read(control/'config.json')['model'] and not shape['vanilla_value_embeddings']
                     assert 'merge_family_credit' not in read(control/'config.json')['protocol']
+                if vanilla_trial == 'mention_origin':
+                    extra = 0
+                    assert not shape['vanilla_value_embeddings']
+                    assert dict(shape, mention_origin=False) == read(control/'config.json')['model']
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites

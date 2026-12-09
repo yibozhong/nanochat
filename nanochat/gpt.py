@@ -123,8 +123,10 @@ class CausalSelfAttention(nn.Module):
             v = v + gate.unsqueeze(-1) * ve
 
         # Apply Rotary Embeddings to queries and keys to get relative positional encoding
-        cos, sin = cos_sin
-        q, k = apply_rotary_emb(q, cos, sin), apply_rotary_emb(k, cos, sin)
+        cos, sin = cos_sin[:2]
+        # A mention-origin query has its own rotation. Keys always use their physical position.
+        query_cos, query_sin = cos_sin[-2:]
+        q, k = apply_rotary_emb(q, query_cos, query_sin), apply_rotary_emb(k, cos, sin)
         q, k = norm(q), norm(k) # QK norm
         q = q * 1.2  # sharper attention (split scale between Q and K), TODO think through better
         k = k * 1.2
