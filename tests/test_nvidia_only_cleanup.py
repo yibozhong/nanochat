@@ -27,6 +27,13 @@ def test_checkpoint_config_migration_and_removed_options():
     with pytest.raises(TypeError):ConnectionConfig(projection_backend='official')
 
 
+def test_depth_coalescence_checkpoint_metadata():
+    config = ConnectionConfig(streams=1)
+    assert ConnectionConfig.from_checkpoint(dict(asdict(config), depth_coalescence=False)) == config
+    with pytest.raises(ValueError, match='Depth coalescence'):
+        ConnectionConfig.from_checkpoint(dict(asdict(config), depth_coalescence=True))
+
+
 def test_retained_checkpoint_metadata_after_chunk_experiment_removal():
     inert = dict(chunk_size=2048, lookback_enabled=True, lookback_update='hidden',
                  recompute_chunk_size=2048, recompute_previous=True,
