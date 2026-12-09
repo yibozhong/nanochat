@@ -13,4 +13,11 @@
 主对照为纯 vanilla a2793a7e，以默认 Chord 7337b20d 作为收益参照。使用 8×512、4 头、seed 42、FineWeb-Edu packed 2K、同一 1B 预算、相同初始化和优化器组；VE 和 smear 关闭。GPU 预检核对已知分组、独立投影参考、未参与行、零梯度、正常优化器入口、因果输出与恢复。配对步时开销上限 15%。第 7,750 步验证 CE 比 vanilla 至少低 0.06 继续；完整 1B 时 ≤3.2089092016 达标。
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-merge-family-credit-s42-1b](configs/73d86d0e.json) | 排队 | — | — | — | a2793a7e |
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->

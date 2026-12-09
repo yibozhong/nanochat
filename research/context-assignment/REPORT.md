@@ -12,12 +12,26 @@
 
 主配对为纯 vanilla a2793a7e，完整 Chord 7337b20d 提供目标参照。沿用同一输入与输出矩阵、层数、seed 42、1B tokens、数据、优化器和同点 CE，关闭 VE 和 smear。预检核对精确匹配概率、两组参数的独立梯度、全词表验证、断点恢复与同卡步时。正式计划的 25% 门槛是第 7,750 步相对 vanilla 改善至少 0.06；完整预算 CE ≤3.2089092016 才达到本次 goal。GPU 验证前的代数检查采用逐项枚举的全词表条件概率与联合方向有限差分。
 
+## 25% 早停
+
+第 7,750 步（253,952,000 tokens）的完整词表验证 CE 为 4.722783，比同点 vanilla 的 3.727936 高 0.994848。未达到改善 0.06 的预登记门槛，作业已停止。同点默认 Chord 为 3.637295。本方法沿用 vanilla 的全部参数，配对 H200 步时短 14.96%。到该步时训练批次的条件分配损失为 0.04650。 [早停简表](../quarter-stops.csv)
+
 <!-- sync:begin -->
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [vanilla-context-assignment-s42-1b](configs/8c4dfd99.json) | 排队 | — | — | — | a2793a7e |
+| [vanilla-context-assignment-s42-1b](configs/8c4dfd99.json) | 主动终止 | 253952000 | 4.72278 | 0.99485 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
 
 [完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
+
+<!-- agent:begin -->
+
+<!-- reviewed: 8c4dfd99@主动终止@253952000@4.72278@0.99485 -->
+
+训练后的 32 个共同验证点中，有 0 个优于同 token 的 vanilla。
+
+<!-- agent:end -->
