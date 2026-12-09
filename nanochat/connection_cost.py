@@ -42,6 +42,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
+    if getattr(c, 'residual_hysteresis', False):
+        # One extra accumulation, two bounds, and gain-times-memory plus the read.
+        hysteresis_cost = batch*t*(2*depth)*5*d
+        ve_component['residual_hysteresis'] = hysteresis_cost
+        ve_flops += hysteresis_cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
