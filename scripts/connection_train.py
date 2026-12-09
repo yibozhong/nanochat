@@ -203,6 +203,7 @@ def main():
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
+    p.add_argument('--expiry-horizon-read', action='store_true', default=None)
     p.add_argument('--lexical-signature-values', action='store_true', default=None)
     p.add_argument('--lexical-depth-observation', action='store_true', default=None)
     p.add_argument('--depth-slope-values', action='store_true', default=None)
@@ -295,10 +296,12 @@ def main():
         shape[key] = saved if value is None else value
     if a.residual_grad_every < 0:
         p.error('--residual-grad-every must be nonnegative')
+    if a.expiry_horizon_read is None:
+        a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
-        a.writer_expiry = bool(a.resume and state['config'].get('writer_expiry'))
+        a.writer_expiry = a.expiry_horizon_read or bool(a.resume and state['config'].get('writer_expiry'))
     if a.lexical_signature_values is None:
         a.lexical_signature_values = bool(a.resume and state['config'].get('lexical_signature_values'))
     if a.vanilla_value_embeddings is None:
@@ -312,7 +315,7 @@ def main():
     c=ConnectionConfig(**shape, frame_transport=a.frame_transport, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
-                       writer_expiry=a.writer_expiry, lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
+                       expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry, lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
                        attention_kernel=a.attention_kernel,
@@ -384,7 +387,9 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
         p.error('Frame transport differs from submission manifest')
-    if a.formal_training and c.writer_expiry != (source.get('model_variant') == 'writer_expiry'):
+    if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') == 'expiry_horizon_read'):
+        p.error('Expiry horizon read differs from submission manifest')
+    if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read')):
         p.error('Writer expiry differs from submission manifest')
     if a.formal_training and c.lexical_signature_values != (source.get('model_variant') == 'lexical_signature_values'):
         p.error('Lexical signature setting differs from submission manifest')

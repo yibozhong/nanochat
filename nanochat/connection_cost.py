@@ -28,6 +28,12 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         ve_flops += cost
         expiry_parameters = 2*depth*2*(d+groups)
         ve_component['writer_expiry'] = cost
+        if c.expiry_horizon_read:
+            reads = 2*depth - 1
+            read_cost = batch*t*reads*6*d
+            expiry_parameters += reads*2*d
+            ve_flops += read_cost
+            ve_component['expiry_horizon_read'] = read_cost
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth

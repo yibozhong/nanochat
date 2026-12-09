@@ -31,6 +31,7 @@ VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'va
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
+                  'vanilla_expiry_horizon_read': 'expiry_horizon_read',
                   'vanilla_lexical_depth_observation': 'lexical_depth_observation',
                   'vanilla_depth_regression': 'depth_regression',
                   'vanilla_depth_slope_values': 'depth_slope_values'}
@@ -107,7 +108,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         vanilla_value_embeddings = True
         source.update(baseline_curve='research/lexical-signature-values/vanilla-ve-1b.json',
                       gate_baseline_run='a2793a7e', gate_curve='research/channel-normalized-attention/vanilla-1b.json')
-    if VANILLA_TRIALS.get(recipe) == 'writer_expiry':
+    if recipe == 'vanilla_expiry_horizon_read':
+        if vanilla_value_embeddings:
+            raise ValueError('The expiry horizon trial is paired on the plain vanilla backbone')
+        source.update(writer_expiry_control='1f957f89', horizon_bins=[[1], [2,3,4]])
+    if VANILLA_TRIALS.get(recipe) in ('writer_expiry', 'expiry_horizon_read'):
         source.update(vanilla_value_embeddings=vanilla_value_embeddings, expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
     if recipe == 'vanilla_lexical_depth_observation':
         source.update(depth_slope_control='5227dfb4', lexical_capacity_control='ff02097b',

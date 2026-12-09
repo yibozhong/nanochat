@@ -83,6 +83,7 @@ class ConnectionConfig:
     vanilla_value_embeddings: bool = False
     lexical_signature_values: bool = False
     writer_expiry: bool = False
+    expiry_horizon_read: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -90,6 +91,8 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
+            raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.width % 2 or self.attention_kernel != 'original'
                 or self.vanilla_value_embeddings or self.writer_expiry or self.depth_regression
@@ -556,17 +559,18 @@ class ConnectionBlock(Block):
         return (mlp_update or self.mlp_residual)(h, v, force)
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
-                depth_value_gain=None, depth_observation=None, expiry_controls=None, frame_controls=None):
+                depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None, frame_controls=None):
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
             x = write(x, update, frame_controls[0])
             return write(x, self.mlp_branch(read(x, frame_controls[1])), frame_controls[1])
         if expiry_controls is not None:
-            from nanochat.writer_expiry import write
-            update = self.attn(norm(x[0]), ve, (cos,sin), (-1,0), kv_cache)
+            from nanochat.writer_expiry import horizon_read, write
+            attn_gain, mlp_gain = (None, None) if horizon_gains is None else horizon_gains
+            update = self.attn(norm(horizon_read(x, attn_gain)), ve, (cos,sin), (-1,0), kv_cache)
             x = write(x, update, expiry_controls[0])
-            return write(x, self.mlp_branch(x[0]), expiry_controls[1])
+            return write(x, self.mlp_branch(horizon_read(x, mlp_gain)), expiry_controls[1])
         if depth_controls is not None:
             attention_control, mlp_control = depth_controls
             if depth_value_gain is None:
@@ -709,6 +713,9 @@ class ConnectionModel(nn.Module):
             data[:,:,0,-1] = -math.log(3)
             data[:,:,1,-1] = -math.log(2)
             self.expiry_controls = nn.Parameter(data)
+            if config.expiry_horizon_read:
+                # The first attention site has no outstanding writes.
+                self.horizon_gains = nn.Parameter(torch.zeros(2*config.depth-1, 2, config.width))
         if config.lexical_signature_values:
             from nanochat.lexical_signature import phrase_values
             self.phrase_values = phrase_values
@@ -835,6 +842,9 @@ class ConnectionModel(nn.Module):
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
                 ve_args['expiry_controls'] = self.expiry_controls[2*i:2*i+2]
+                if self.config.expiry_horizon_read:
+                    attn_gain = self.horizon_gains[2*i-1] if i else None
+                    ve_args['horizon_gains'] = (attn_gain, self.horizon_gains[2*i])
             if self.config.depth_regression:
                 ve_args['depth_controls'] = controls[2*i:2*i+2]
                 if self.config.lexical_depth_observation:
@@ -972,6 +982,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         routing.append(model.frame_controls)
     if c.writer_expiry:
         routing.append(model.expiry_controls)
+        if c.expiry_horizon_read:
+            routing.append(model.horizon_gains)
     if c.depth_regression:
         routing.append(model.depth_controls)
         if c.depth_slope_values:
