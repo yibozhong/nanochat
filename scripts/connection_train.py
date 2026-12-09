@@ -629,7 +629,7 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
-    if a.formal_training and (c.depth_regression or c.lexical_signature_values or c.writer_expiry or c.frame_transport or c.residual_admission):
+    if a.formal_training and source.get('ce_gate') is not None:
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']

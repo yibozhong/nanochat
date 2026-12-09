@@ -3,8 +3,6 @@ from itertools import permutations
 import torch
 
 from nanochat.context_assignment import assignment_nll, context_loss, permutation_table
-
-
 from test_momentum import gpu, make
 
 
