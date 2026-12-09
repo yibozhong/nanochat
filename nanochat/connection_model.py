@@ -84,6 +84,7 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
+    nested_feature_bounds: bool = False
     frame_transport: bool = False
     prefix_frame_ffn: bool = False
     future_latent_horizon: int = 1
@@ -98,6 +99,11 @@ class ConnectionConfig:
                 or self.frame_transport or self.depth_regression
                 or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
             raise ValueError('Prefix-frame FFN requires ordinary full-attention vanilla in eight-channel groups')
+        if self.nested_feature_bounds and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.streams != 1 or self.attention_kernel != 'original'
+                or self.vanilla_value_embeddings or self.writer_expiry or self.frame_transport or self.prefix_frame_ffn
+                or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Nested feature bounds require ordinary vanilla')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -513,6 +519,7 @@ class ConnectionBlock(Block):
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
+        self.nested_feature_bounds = config.nested_feature_bounds
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
         self.recompute_chord_force = config.recompute_chord_force
@@ -580,6 +587,12 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None, ffn_frame=None):
+        if self.nested_feature_bounds:
+            from nanochat.nested_feature_bounds import refine
+            center, radius = x
+            update = self.attention_branch(center.to(cos.dtype), cos, sin, kv_cache)
+            center, radius = refine(center, radius, update)
+            return refine(center, radius, self.mlp_branch(center.to(cos.dtype)))
         if ffn_frame is not None:
             from nanochat.prefix_frame_ffn import reflect
             x = x + self.attention_branch(x, cos, sin, kv_cache)
@@ -835,7 +848,8 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport)
+        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
+                               or self.config.nested_feature_bounds)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -853,6 +867,9 @@ class ConnectionModel(nn.Module):
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
+        if self.config.nested_feature_bounds:
+            from nanochat.nested_feature_bounds import INITIAL_RADIUS
+            x = (x.float(), torch.full_like(x, INITIAL_RADIUS, dtype=torch.float32))
         if self.config.writer_expiry:
             zero = torch.zeros_like(x)
             x = (x, zero, zero, zero, zero)
@@ -906,6 +923,8 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
+        if self.config.nested_feature_bounds:
+            x = x[0].to(cos.dtype)
         if self.config.frame_transport:
             x = x[0]
         if self.config.writer_expiry:

@@ -40,6 +40,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*((t-1)*d + t*((6+8*depth)*d - d//8))
         ve_component['prefix_frame_ffn'] = frame_cost
         ve_flops += frame_cost
+    if c.nested_feature_bounds:
+        # Scale u, update center, subtract |s| from one and multiply by radius. Excludes tanh/abs.
+        cuts = 2 * depth * batch * t * d * 5
+        ve_component['nested_feature_bounds'] = cuts
+        ve_flops += cuts
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth

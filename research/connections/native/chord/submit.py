@@ -30,6 +30,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_prefix_frame_ffn': 'prefix_frame_ffn',
+                  'vanilla_nested_feature_bounds': 'nested_feature_bounds',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
@@ -104,6 +105,10 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if vanilla_value_embeddings:
             raise ValueError('Prefix-frame FFN uses vanilla input embeddings only')
         source.update(vanilla_value_embeddings=False)
+    if recipe == 'vanilla_nested_feature_bounds':
+        if vanilla_value_embeddings:
+            raise ValueError('Nested feature bounds use the original embedding')
+        source.update(vanilla_value_embeddings=False, initial_feature_radius=4., interval_state_dtype='float32')
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')
