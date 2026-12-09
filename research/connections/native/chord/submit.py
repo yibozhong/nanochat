@@ -100,7 +100,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if baseline != paired_baseline:
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
-                      ce_gate=dict(step=7750, min_improvement=0.03), max_paired_step_time_ratio=1.15)
+                      ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=1.15)
     if recipe == 'vanilla_depth_area':
         if vanilla_value_embeddings:
             raise ValueError('Depth area is registered on vanilla without extra embeddings')

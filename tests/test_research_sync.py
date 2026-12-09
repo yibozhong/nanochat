@@ -432,7 +432,7 @@ class ReportsTest(unittest.TestCase):
                     s=json.loads(manifest)
                     runs = run_queue.manifest_runs(s, s['run_id'], recipe)
                     if recipe in launcher.VANILLA_TRIALS:
-                        self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.03))
+                        self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.06))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
                     if recipe in ('vanilla_writer_expiry_no_ve', 'vanilla_expiry_horizon_read'):

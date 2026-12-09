@@ -612,7 +612,8 @@ def main():
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']
-        assert gate_step == 7750 and gate_step < a.steps and ce_gate['min_improvement'] == 0.03
+        # The submission freezes the threshold, including the 0.03 used by older runs.
+        assert gate_step == 7750 and gate_step < a.steps and ce_gate['min_improvement'] in (0.03, 0.06)
         gate_reference = baseline_ce[gate_step * BATCH_TOKENS]
         gate_baseline = source['baseline_run']
         if c.vanilla_value_embeddings:
