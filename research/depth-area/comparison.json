@@ -1,0 +1,138 @@
+{
+  "run_id": "b60ea957",
+  "baseline_run": "a2793a7e",
+  "job": "9326215.0",
+  "group": "depth-area",
+  "gpu": "NVIDIA H200",
+  "ce_gate": {
+    "run_id": "b60ea957",
+    "step": 7750,
+    "tokens": 253952000,
+    "validation_ce": 3.7215452790260315,
+    "baseline_run": "a2793a7e",
+    "baseline_ce": 3.7279356122016907,
+    "delta": -0.00639033317565918,
+    "min_improvement": 0.06,
+    "passed": false
+  },
+  "speed": {
+    "paired": {
+      "vanilla": {
+        "tokens_per_second": 509499.3236069374,
+        "peak_allocated_bytes": 5770930688,
+        "clean_dev_ce": 6.669373631477356
+      },
+      "depth_area": {
+        "tokens_per_second": 465719.5802150881,
+        "peak_allocated_bytes": 8035772416,
+        "clean_dev_ce": 6.6765748262405396
+      }
+    },
+    "step_time_ratio": 1.094004515274256,
+    "max_ratio": 1.15
+  },
+  "complete": false,
+  "step": 7750,
+  "tokens": 253952000,
+  "validation_ce": 3.7215452790260315,
+  "test_ce": null,
+  "baseline_ce": 3.7279356122016907,
+  "delta": -0.00639033317565918,
+  "references": {
+    "vanilla": {
+      "run_id": "a2793a7e",
+      "validation_ce": 3.7279356122016907,
+      "delta": -0.00639033317565918,
+      "quarter_ce": 3.7279356122016907,
+      "quarter_delta": -0.00639033317565918,
+      "paired_points": 32,
+      "favorable_points": 24,
+      "last100m_points": 13,
+      "last100m_mean_delta": -0.005108347305884728,
+      "full_validation_ce": 3.2926530241966248,
+      "full_test_ce": 3.2793822698295116,
+      "full_peak_allocated_bytes": 5770930688
+    },
+    "block_attnres": {
+      "run_id": "d38f2bd0",
+      "validation_ce": 3.6692384481430054,
+      "delta": 0.05230683088302612,
+      "quarter_ce": 3.6692384481430054,
+      "quarter_delta": 0.05230683088302612,
+      "paired_points": 32,
+      "favorable_points": 2,
+      "last100m_points": 13,
+      "last100m_mean_delta": 0.049878097497499906,
+      "full_validation_ce": 3.204508900642395,
+      "full_test_ce": 3.1932095885276794,
+      "full_peak_allocated_bytes": 7966447616
+    },
+    "chord": {
+      "run_id": "7337b20d",
+      "validation_ce": 3.637294828891754,
+      "delta": 0.08425045013427734,
+      "quarter_ce": 3.637294828891754,
+      "quarter_delta": 0.08425045013427734,
+      "paired_points": 32,
+      "favorable_points": 2,
+      "last100m_points": 13,
+      "last100m_mean_delta": 0.08478834537359384,
+      "full_validation_ce": 3.199604332447052,
+      "full_test_ce": 3.187748495489359,
+      "full_peak_allocated_bytes": 6956620800
+    }
+  },
+  "chord_scale_validation_ce": 3.208909201622009,
+  "protocol": "09c92a717b71cb92",
+  "additional_parameters": 16384,
+  "source_commit": "529325d095183c33c3eedc7fc104c80b7bea10bf",
+  "preflight_repair": {
+    "original": {
+      "paired": {
+        "vanilla": {
+          "tokens_per_second": 510423.2382755816,
+          "peak_allocated_bytes": 5770930688,
+          "clean_dev_ce": 6.669473767280579
+        },
+        "depth_area": {
+          "tokens_per_second": 413007.13597626693,
+          "peak_allocated_bytes": 12896839680,
+          "clean_dev_ce": 6.677290678024292
+        }
+      },
+      "step_time_ratio": 1.2358702642486852,
+      "max_ratio": 1.15
+    },
+    "interleaved": {
+      "run_id": "b60ea957",
+      "formal_steps": 0,
+      "passed": false,
+      "step_time_ratio": 1.1548247619341212,
+      "initial_failed_ratio": 1.2358702642486852,
+      "tokens_per_second": 441991.9412021575,
+      "vanilla_tokens_per_second": 510423.2382755816,
+      "dev": 6.67663300037384,
+      "gpu": "NVIDIA H200"
+    },
+    "fused": {
+      "run_id": "b60ea957",
+      "formal_steps": 0,
+      "passed": true,
+      "step_time_ratio": 1.096360786870679,
+      "initial_failed_ratio": 1.2358702642486852,
+      "tokens_per_second": 465561.3775940241,
+      "vanilla_tokens_per_second": 510423.2382755816,
+      "dev": 6.676288485527039,
+      "gpu": "NVIDIA H200"
+    },
+    "claim": {
+      "old_job": "9326160.0",
+      "new_job": "9326215.0",
+      "run_id": "b60ea957",
+      "formal_steps_in_old_job": 0,
+      "commit": "529325d095183c33c3eedc7fc104c80b7bea10bf",
+      "original_slot": "slot2_2@gpu4004.chtc.wisc.edu"
+    }
+  },
+  "full_budget_comparison": null
+}

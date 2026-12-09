@@ -15,7 +15,9 @@
 - [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) · 已完成 2 · 已复核
   - **实测结论** 在零初速、seed 42 的同协议对照中，两项实验均完成 1,000,013,824 tokens。自由速度版最终验证 CE 为 3.200898，比仅做切向投影的基线 aa44a2d7（3.207224）低 0.006326；平行移动版为 3.207386，比基线高 0.000161。
   - **待验证** 若统一前瞻归一化公式，并在多个种子上配对训练，仅改变速度写入时是否保留径向分量，保留它能否稳定降低 1B tokens 终点的验证 CE？
-- [depth-area](depth-area/REPORT.md) · 排队 1
+- [depth-area](depth-area/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 训练后的 32 个配对验证点中，路径面积在 24 个点优于普通 vanilla。最后约一亿 tokens 的 13 个点，实验 CE 减去 vanilla 的平均差为 -0.00511。
+  - **待验证** 本次曲线截至 25.4% 预算，完整 1B 的效果未知。
 - [depth-coalescence](depth-coalescence/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 训练后的 32 个同 token 验证点均优于普通 vanilla，停止时改善为 0.02413。对固定分块 Block AttnRes，三组合并仅在 5 个点领先，停止时 CE 高出 0.03457。
   - **待验证** 已在 25.4% 预算处停止，当前只有早段学习曲线。
@@ -65,6 +67,7 @@
 - [residual-mechanisms](residual-mechanisms/REPORT.md) · 已完成 4 · 已复核
   - **实测结论** 5 个配置均以 seed 42 完成 1,000,013,824 tokens。在零输出初始化的 vanilla 主干上，基线最终验证 CE 为 3.29265，Chord Next、AttnRes 和 mHC 分别降至 3.19696、3.20451 和 3.23794，对应 ΔCE 为 −0.09569、−0.08814 和 −0.05472。Native 基线的 CE 为 3.16445，但其主干和注意力协议不同，本组缺少可单独衡量 residual 贡献的 native 配对对照。
   - **待验证** 若给 Chord 和 AttnRes 相同的 H100 训练时长，并用多个随机种子做配对复验，Chord 的最终验证 CE 是否仍稳定更低？
+- [secant-bracket](secant-bracket/REPORT.md) · 排队 1
 - [suffix-expert-evidence](suffix-expert-evidence/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后的共同验证点中，有 32 个低于 vanilla。最小 ΔCE 为 -0.44927（第 50 步），停止点 ΔCE 为 -0.00519。
   - **待验证** 本组在 25.4% 预算结束，完整 1B 的验证和测试结果留空。
