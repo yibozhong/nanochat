@@ -76,3 +76,38 @@ def test_bfloat16_aligned_rows_and_ordinary_single_sequence_inference(gpu):
         changed = x.clone()
         changed[:,7:] = (changed[:,7:]+7) % config.vocab_size
         torch.testing.assert_close(b[:,:7], model(changed)[:,:7], atol=.012, rtol=.02)
+
+
+def test_packed_training_updates_the_registered_parameter_groups(gpu):
+    from nanochat.connection_model import ConnectionConfig
+    from nanochat.packed_training import train_step
+    model = make(ConnectionConfig(depth=2, width=64, heads=2, sequence_length=16,
+                                 vocab_size=256, streams=1, residual_projection_init='zero'))
+    tokens = torch.randint(0, 256, (8, 17), device='cuda')
+    class Batch:
+        def batch(self, split, start, rows):
+            assert split == 'train'
+            sample = tokens[start:start+rows]
+            return sample[:,:-1].contiguous(), sample[:,1:].contiguous()
+
+    data = Batch()
+    opt = torch.optim.SGD(model.parameters(), lr=0.)
+    table = permutation_table('cuda')
+    expected_ce, expected_assignment = [], []
+    encoder, head = model.wte.weight, model.lm_head.weight
+    for start in (0,4):
+        x,y = data.batch('train', start, 4)
+        hidden = model.hidden(x)
+        expected_ce.append(model.readout(hidden.detach(), y))
+        expected_assignment.append(context_loss(hidden, y, head, table))
+    ce, allocation = torch.stack(expected_ce).mean(), torch.stack(expected_assignment).mean()
+    d_head, = torch.autograd.grad(ce, head)
+    d_encoder, = torch.autograd.grad(allocation, encoder)
+    assert d_head.norm() > 0 and d_encoder.norm() > 0
+    metrics = {}
+    measured = train_step(model, opt, data, 0, microbatch=4, batch_tokens=8*16,
+                          assignment_indices=table, assignment_metrics=metrics)
+    assert abs(measured-ce.item()) < 2e-5
+    assert abs(metrics['assignment_nll']-allocation.item()) < 2e-5
+    torch.testing.assert_close(head.grad.float(), d_head.float(), atol=1e-4, rtol=.015)
+    torch.testing.assert_close(encoder.grad.float(), d_encoder.float(), atol=1e-4, rtol=.015)
