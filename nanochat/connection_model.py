@@ -85,7 +85,6 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
-    prefix_frame_ffn: bool = False
     readout_inverse_feedback: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -95,15 +94,9 @@ class ConnectionConfig:
     def __post_init__(self):
         if self.readout_inverse_feedback and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.streams != 1 or self.attention_kernel != 'original'
-                or self.vanilla_value_embeddings or self.writer_expiry or self.frame_transport or self.prefix_frame_ffn
+                or self.vanilla_value_embeddings or self.writer_expiry or self.frame_transport
                 or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
             raise ValueError('Inverse readout feedback requires ordinary vanilla')
-        if self.prefix_frame_ffn and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.streams != 1 or self.width % 8
-                or self.attention_kernel != 'original' or self.vanilla_value_embeddings or self.writer_expiry
-                or self.frame_transport or self.depth_regression
-                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Prefix-frame FFN requires ordinary full-attention vanilla in eight-channel groups')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -409,6 +402,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('prefix_frame_ffn', False):
+            raise ValueError('Prefix-frame FFN checkpoints require their archived trainer revision')
         if config.pop('mention_origin', False):
             raise ValueError('Mention-origin checkpoints require their archived trainer revision')
         if config.pop('secant_bracket', False):
@@ -585,11 +580,7 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
-                frame_controls=None, ffn_frame=None):
-        if ffn_frame is not None:
-            from nanochat.prefix_frame_ffn import reflect
-            x = x + self.attention_branch(x, cos, sin, kv_cache)
-            return x + reflect(self.mlp_branch(reflect(x, ffn_frame)), ffn_frame)
+                frame_controls=None):
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -862,10 +853,6 @@ class ConnectionModel(nn.Module):
         if self.config.writer_expiry:
             zero = torch.zeros_like(x)
             x = (x, zero, zero, zero, zero)
-        ffn_frame = None
-        if self.config.prefix_frame_ffn:
-            from nanochat.prefix_frame_ffn import prefix_normals
-            ffn_frame = prefix_normals(x, kv_cache)
         value_ids = token_ids
         if self.config.lexical_signature_values and kv_cache is not None:
             if kv_cache.phrase_prefix is not None:
@@ -873,8 +860,6 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
-            if ffn_frame is not None:
-                ve_args['ffn_frame'] = ffn_frame
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:

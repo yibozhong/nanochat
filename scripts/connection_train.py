@@ -202,7 +202,6 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--readout-inverse-feedback', action='store_true', default=None)
-    p.add_argument('--prefix-frame-ffn', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
@@ -306,8 +305,6 @@ def main():
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
     if a.readout_inverse_feedback is None:
         a.readout_inverse_feedback = bool(a.resume and state['config'].get('readout_inverse_feedback'))
-    if a.prefix_frame_ffn is None:
-        a.prefix_frame_ffn = bool(a.resume and state['config'].get('prefix_frame_ffn'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -322,7 +319,7 @@ def main():
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
-    c=ConnectionConfig(**shape, readout_inverse_feedback=a.readout_inverse_feedback, prefix_frame_ffn=a.prefix_frame_ffn,
+    c=ConnectionConfig(**shape, readout_inverse_feedback=a.readout_inverse_feedback,
                        frame_transport=a.frame_transport, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
@@ -398,8 +395,6 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.readout_inverse_feedback != (source.get('model_variant') == 'readout_inverse_feedback'):
         p.error('Inverse readout feedback differs from the submission manifest')
-    if a.formal_training and c.prefix_frame_ffn != (source.get('model_variant') == 'prefix_frame_ffn'):
-        p.error('Prefix-frame FFN differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
         p.error('Frame transport differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') == 'expiry_horizon_read'):

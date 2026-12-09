@@ -225,10 +225,10 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial in ('prefix_frame_ffn', 'readout_inverse_feedback'):
+                if vanilla_trial == 'readout_inverse_feedback':
                     extra = 0
                     assert not shape['vanilla_value_embeddings']
-                    assert dict(shape, **{vanilla_trial: False}) == read(control/'config.json')['model']
+                    assert dict(shape, readout_inverse_feedback=False) == read(control/'config.json')['model']
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
