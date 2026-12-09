@@ -22,7 +22,7 @@ def gate(probe, controls):
     return (probe*controls[..., :-1]).sum(-1, keepdim=True)*GROUP_WIDTH**-0.5 + controls[..., -1:]
 
 
-def advance(state, force, proposal, review):
+def reference_advance(state, force, proposal, review):
     _, anchor, pending, start_slope = state
     h = anchor.float().unflatten(-1, (-1, GROUP_WIDTH))
     v = pending.float().unflatten(-1, (-1, GROUP_WIDTH))
@@ -44,3 +44,8 @@ def advance(state, force, proposal, review):
     new_slope = (free*new_pending.float()).mean(-1, keepdim=True)
     trial = retract(new_anchor.float(), new_pending.float()).to(force.dtype)
     return trial.flatten(-2), new_anchor.flatten(-2), new_pending.flatten(-2), new_slope
+
+
+def advance(state, force, proposal, review):
+    from nanochat.secant_fused import SecantUpdate
+    return SecantUpdate.apply(state[1], state[2], state[3], force, proposal, review)
