@@ -15,7 +15,10 @@
 - [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) · 已完成 2 · 已复核
   - **实测结论** 在零初速、seed 42 的同协议对照中，两项实验均完成 1,000,013,824 tokens。自由速度版最终验证 CE 为 3.200898，比仅做切向投影的基线 aa44a2d7（3.207224）低 0.006326；平行移动版为 3.207386，比基线高 0.000161。
   - **待验证** 若统一前瞻归一化公式，并在多个种子上配对训练，仅改变速度写入时是否保留径向分量，保留它能否稳定降低 1B tokens 终点的验证 CE？
-- [depth-coalescence](depth-coalescence/REPORT.md) · 准备中 1
+- [depth-area](depth-area/REPORT.md) · 排队 1
+- [depth-coalescence](depth-coalescence/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 训练后的 32 个同 token 验证点均优于普通 vanilla，停止时改善为 0.02413。对固定分块 Block AttnRes，三组合并仅在 5 个点领先，停止时 CE 高出 0.03457。
+  - **待验证** 已在 25.4% 预算处停止，当前只有早段学习曲线。
 - [depth-regression](depth-regression/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。按已有 LDM 路线的特化保留此方法与权重。
   - **待验证** 可用相同预算分别固定词元斜率或深度坐标，检验收益来源。当前对照使用 seed 42。
