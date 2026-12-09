@@ -85,7 +85,6 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
-    depth_coalescence: bool = False
     depth_area: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -97,15 +96,10 @@ class ConnectionConfig:
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.depth_area and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
-                or self.width % 4 or self.depth_coalescence or self.frame_transport or self.writer_expiry
+                or self.width % 4 or self.frame_transport or self.writer_expiry
                 or self.vanilla_value_embeddings or self.depth_regression or self.latent_feedback
                 or self.future_latent_prediction or self.chord_attnres):
             raise ValueError('Depth area requires plain vanilla and a width divisible by four')
-        if self.depth_coalescence and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
-                or self.frame_transport or self.vanilla_value_embeddings or self.writer_expiry
-                or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Depth coalescence uses the ordinary one-stream vanilla backbone')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.width % 2 or self.attention_kernel != 'original'
                 or self.vanilla_value_embeddings or self.writer_expiry or self.depth_regression
@@ -573,17 +567,12 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None, frame_controls=None,
-                coalescence_queries=None, area_controls=None):
+                area_controls=None):
         if area_controls is not None:
             from nanochat.depth_area import write
             update = self.attention_branch(x[0], cos, sin, kv_cache)
             x = write(x, update, area_controls[0])
             return write(x, self.mlp_branch(x[0]), area_controls[1])
-        if coalescence_queries is not None:
-            from nanochat.depth_coalescence import write
-            update = self.attention_branch(x[0], cos, sin, kv_cache)
-            x = write(x, update, coalescence_queries[0])
-            return write(x, self.mlp_branch(x[0]), coalescence_queries[1])
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -726,8 +715,6 @@ class ConnectionModel(nn.Module):
             controls = torch.zeros(2*config.depth, 2, config.width//4, 4)
             controls[:, 1].fill_(0.5)
             self.area_controls = nn.Parameter(controls)
-        if config.depth_coalescence:
-            self.coalescence_queries = nn.Parameter(torch.zeros(2*config.depth,config.heads,config.width//config.heads))
         if config.frame_transport:
             controls = torch.zeros(2*config.depth, 3)
             # Attention and FFN start with different views of the same feature plane.
@@ -842,7 +829,7 @@ class ConnectionModel(nn.Module):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
-                               or self.config.depth_coalescence or self.config.depth_area)
+                               or self.config.depth_area)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -860,9 +847,6 @@ class ConnectionModel(nn.Module):
         if self.config.depth_area:
             from nanochat.depth_area import initial_state
             x = initial_state(x)
-        if self.config.depth_coalescence:
-            from nanochat.depth_coalescence import initial_state
-            x = initial_state(x,self.config.heads)
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -878,8 +862,6 @@ class ConnectionModel(nn.Module):
             ve_args = {}
             if self.config.depth_area:
                 ve_args['area_controls'] = self.area_controls[2*i:2*i+2]
-            if self.config.depth_coalescence:
-                ve_args['coalescence_queries'] = self.coalescence_queries[2*i:2*i+2]
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -917,7 +899,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport or self.config.depth_coalescence or self.config.depth_area:
+        if self.config.frame_transport or self.config.depth_area:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -1022,8 +1004,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.depth_area:
         routing.append(model.area_controls)
-    if c.depth_coalescence:
-        routing.append(model.coalescence_queries)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:

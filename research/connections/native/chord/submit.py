@@ -30,7 +30,6 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_depth_area': 'depth_area',
-                  'vanilla_depth_coalescence': 'depth_coalescence',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
@@ -106,11 +105,6 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError('Depth area is registered on vanilla without extra embeddings')
         source.update(vanilla_value_embeddings=False, area_group_width=4, area_query_gain_init=0.5,
                       area_read_scale=0.5, area_rms_floor=0.05)
-    if recipe == 'vanilla_depth_coalescence':
-        if vanilla_value_embeddings:
-            raise ValueError('Depth coalescence is registered on vanilla without extra embeddings')
-        source.update(vanilla_value_embeddings=False, source_groups=3, merge_rule='adjacent_ward',
-                      read_rule='count_weighted_centroid', block_attnres_control='d38f2bd0')
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')

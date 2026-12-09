@@ -202,7 +202,6 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--depth-area', action='store_true', default=None)
-    p.add_argument('--depth-coalescence', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
@@ -302,8 +301,6 @@ def main():
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
     if a.depth_area is None:
         a.depth_area = bool(a.resume and state['config'].get('depth_area'))
-    if a.depth_coalescence is None:
-        a.depth_coalescence = bool(a.resume and state['config'].get('depth_coalescence'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -318,7 +315,7 @@ def main():
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
-    c=ConnectionConfig(**shape, depth_area=a.depth_area, depth_coalescence=a.depth_coalescence, frame_transport=a.frame_transport, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
+    c=ConnectionConfig(**shape, depth_area=a.depth_area, frame_transport=a.frame_transport, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry, lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
@@ -393,8 +390,6 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.depth_area != (source.get('model_variant') == 'depth_area'):
         p.error('Depth area differs from submission manifest')
-    if a.formal_training and c.depth_coalescence != (source.get('model_variant') == 'depth_coalescence'):
-        p.error('Depth coalescence differs from submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
         p.error('Frame transport differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') == 'expiry_horizon_read'):
@@ -608,7 +603,7 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
-    if a.formal_training and (c.depth_regression or c.lexical_signature_values or c.writer_expiry or c.frame_transport or c.depth_coalescence or c.depth_area):
+    if a.formal_training and (c.depth_regression or c.lexical_signature_values or c.writer_expiry or c.frame_transport or c.depth_area):
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']

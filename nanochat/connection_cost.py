@@ -42,13 +42,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         cost = batch*t*(sites*95+8)*(d//4)
         ve_component['depth_area'] = cost
         ve_flops += cost
-    coalescence_parameters = 0
-    if c.depth_coalescence:
-        coalescence_parameters = 2*depth*d
-        # Three Ward costs, three RMS-scaled key scores and one count-weighted read.
-        cost = batch*t*2*depth*(36*d+55*c.heads)
-        ve_component['depth_coalescence'] = cost
-        ve_flops += cost
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth
@@ -305,6 +298,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
-        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+coalescence_parameters+area_parameters) if ve_layers or expiry_parameters or frame_parameters or coalescence_parameters or area_parameters else {}),
+        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+area_parameters) if ve_layers or expiry_parameters or frame_parameters or area_parameters else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')
