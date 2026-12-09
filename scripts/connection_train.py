@@ -202,7 +202,6 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--context-assignment', action='store_true', default=None)
-    p.add_argument('--residual-admission', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
@@ -305,8 +304,6 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
-    if a.residual_admission is None:
-        a.residual_admission = bool(a.resume and state['config'].get('residual_admission'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -321,7 +318,7 @@ def main():
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
-    c=ConnectionConfig(**shape, residual_admission=a.residual_admission, frame_transport=a.frame_transport, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
+    c=ConnectionConfig(**shape, frame_transport=a.frame_transport, future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry, lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
@@ -404,8 +401,6 @@ def main():
             p.error('Context assignment needs plain packed vanilla and a microbatch divisible by four')
         from nanochat.context_assignment import permutation_table
         assignment_indices = permutation_table('cuda')
-    if a.formal_training and c.residual_admission != (source.get('model_variant') == 'residual_admission'):
-        p.error('Residual admission differs from submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
         p.error('Frame transport differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') == 'expiry_horizon_read'):

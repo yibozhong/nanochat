@@ -30,7 +30,6 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_context_assignment': 'context_assignment',
-                  'vanilla_residual_admission': 'residual_admission',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
@@ -105,11 +104,6 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if vanilla_value_embeddings:
             raise ValueError('Context assignment uses the vanilla input and output vocabulary only')
         source.update(vanilla_value_embeddings=False, assignment_group_size=4)
-    if recipe == 'vanilla_residual_admission':
-        if vanilla_value_embeddings:
-            raise ValueError('Residual admission is registered without extra embeddings')
-        source.update(vanilla_value_embeddings=False, admission_group_width=8, admission_direction_floor=.05,
-                      admission_initial_retention=.75, admission_initial_read=.5, writer_expiry_control='1f957f89')
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')

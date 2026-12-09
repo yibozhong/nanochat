@@ -232,9 +232,6 @@ def preflight(s, directory):
                     assert config['protocol']['context_assignment']['group_size'] == s['assignment_group_size'] == 4
                     assert 'context_assignment' not in read(control/'config.json')['protocol']
                     assert all(math.isfinite(row['assignment_nll']) for row in rows)
-                if vanilla_trial == 'residual_admission':
-                    assert not shape['vanilla_value_embeddings'] and d%8 == 0
-                    extra = sites*(4*d+2*(d//8))
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
