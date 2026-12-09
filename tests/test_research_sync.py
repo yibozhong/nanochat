@@ -392,6 +392,13 @@ class ReportsTest(unittest.TestCase):
                 states = sync.scheduler_states(root)
             statuses = [record(rid,'self',{},wb='',job=states[rid])['status'] for rid in ('a','b','c')]
             self.assertEqual(statuses, ['排队','准备中','排队'])
+            # The training process exited before its separate debug allocation was removed.
+            (folder/'STOPPED.json').write_text(json.dumps(dict(run_id='b', training_exit=1, tokens=300)))
+            with patch.object(sync.shutil, 'which', return_value=None):
+                failed = sync.scheduler_states(root)
+            b = record('b','baseline',{100:4.5},job=failed['b'])
+            self.assertEqual((b['status'],b['trained_tokens']), ('失败',300))
+            self.assertFalse(failed['a']['training_failed'])
 
     def test_suite_validates_all_before_training_and_resumes_in_order(self):
         import subprocess

@@ -86,7 +86,9 @@ def scheduler_states(jobs):
                 continue
             rid = s['run_id']
             explicit_stop = stop.get('run_id') == rid or rid in stop.get('run_ids', [])
+            failure = explicit_stop and stop.get('training_exit') not in (None, 0, 85)
             local[rid] = dict(source=s, job=state['job'], stopped=explicit_stop,
+                              training_failed=failure, failure_tokens=stop.get('tokens') if failure else None,
                               suite_wait='runs' in source and rid != active,
                               stop_reason=stop.get('reason') if explicit_stop else None)
     if not local or not shutil.which('condor_q'):
@@ -171,6 +173,8 @@ def make_record(rid, name, group, wb, cfg, summary, curve, job):
         status = '已完成'
     elif stopped_at_gate:
         status = '主动终止'
+    elif job.get('training_failed'):
+        status = '失败'
     elif job.get('stopped') or wb == 'killed' or state == 3:
         status = '主动终止' if job.get('stopped') else '已中断'
     elif job.get('suite_wait') and not wb and state in (1, 2, 5):
@@ -188,6 +192,8 @@ def make_record(rid, name, group, wb, cfg, summary, curve, job):
     else:
         status = '等待同步' if not wb or state == 4 and ad.get('ExitCode') == 0 else '已中断'
     trained = summary.get('training_tokens') if complete else summary.get('tokens', end)
+    if status == '失败' and job.get('failure_tokens') is not None:
+        trained = job['failure_tokens']
     seconds = summary.get('training_seconds') if complete else summary.get('perf/training_seconds')
     speed = trained/seconds if trained is not None and seconds and seconds > 0 else None
     # At evaluation-only rows W&B's global token counter may be ahead of the last perf sample.
