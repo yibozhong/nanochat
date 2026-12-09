@@ -42,6 +42,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
+    if getattr(c, 'depth_remainders', False):
+        # Each block transition has one wrap (5 scalar ops) and two reads (10 each).
+        remainder_cost = batch*t*(depth-1)*25*d
+        ve_flops += remainder_cost
+        ve_component['depth_remainders'] = remainder_cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.

@@ -89,8 +89,14 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
+    depth_remainders: bool = False
 
     def __post_init__(self):
+        if self.depth_remainders and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.vanilla_value_embeddings or self.frame_transport or self.writer_expiry
+                or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Depth remainders require the ordinary vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -513,6 +519,8 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
+        self.remainder_mode = 'decode' if config.depth_remainders else None
+        self.emit_remainder = config.depth_remainders and index + 1 < config.depth
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -581,6 +589,17 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
+        if self.remainder_mode is not None:
+            from nanochat.depth_remainders import encode, read
+            h, previous = x
+            query = norm(h)
+            message = None
+            if self.emit_remainder:
+                message = query if self.remainder_mode == 'literal' else encode(query)
+            attn_read = read(query, previous, self.remainder_mode)
+            h = h + self.attn(attn_read, None, (cos, sin), (-1, 0), kv_cache)
+            ffn_read = read(norm(h), previous, self.remainder_mode)
+            return h + self.mlp(ffn_read), message
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -832,7 +851,10 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
+        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry
+                               or self.config.frame_transport or self.config.depth_remainders)
+        if self.config.depth_remainders:
+            x = (x, None)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -897,7 +919,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport:
+        if self.config.frame_transport or self.config.depth_remainders:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
