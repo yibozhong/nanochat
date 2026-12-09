@@ -2,6 +2,7 @@
 from dataclasses import replace
 from itertools import combinations
 
+import pytest
 import torch
 
 from nanochat.connection_cost import model_cost
@@ -12,9 +13,10 @@ from nanochat.packed_training import seed_all
 from test_momentum import gpu, inputs, make
 
 
-def test_all_segment_pairs_and_gradients(gpu):
-    path = torch.randn(7, 5, 3, 4, device='cuda', requires_grad=True)
-    queries = torch.randn(6, 2, 3, 4, device='cuda', requires_grad=True)
+@pytest.mark.parametrize('tokens,groups', [(5,3), (11,35)])
+def test_all_segment_pairs_and_gradients(gpu, tokens, groups):
+    path = torch.randn(7, tokens, groups, 4, device='cuda', requires_grad=True)
+    queries = torch.randn(6, 2, groups, 4, device='cuda', requires_grad=True)
     state = initial_state(path[0].flatten(-2))
     actual, oracle = [], []
     pairs = list(combinations(range(4), 2))
@@ -32,7 +34,7 @@ def test_all_segment_pairs_and_gradients(gpu):
         offset, gain = query.double().unbind()
         probe = offset + gain*tip / (0.0025 + tip.square().mean(-1, keepdim=True)).sqrt()
         read = tip + 0.5*(skew @ probe.unsqueeze(-1)).squeeze(-1)/(0.0025 + power).sqrt()
-        torch.testing.assert_close(packed_area.double(), torch.stack([skew[...,j,i] for i,j in pairs], -1),
+        torch.testing.assert_close(packed_area.movedim(0,-1).double(), torch.stack([skew[...,j,i] for i,j in pairs], -1),
                                    rtol=2e-5, atol=3e-6)
         torch.testing.assert_close(endpoint.double(), tip.flatten(-2), rtol=2e-6, atol=1e-6)
         torch.testing.assert_close(energy.double(), power, rtol=2e-6, atol=1e-6)
