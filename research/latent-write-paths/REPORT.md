@@ -11,7 +11,23 @@
 **已有工作**　期望半环早已用于加权路径上一阶矩的精确递推。Latent Depth 学习 Transformer 的层选择，DepthSSD 用跨深度状态空间混合，Token-Selective Attention 在语言模型中做词元级选择。本次检索未找到在现代因果预训练中直接使用「针对连续子层的相关接受路径，以新证据重新估计先前加法」的相同实现。本仓库的 lexical-belief-transition 使用按词取出的特征观测，complementary-depth-writes 对历史写入组成的二元集合加权；本次状态表示有顺序的整条接受路径。[Expectation semirings](https://www.cs.jhu.edu/~jason/papers/eisner.fsmnlp01.pdf) · [Latent Depth](https://proceedings.neurips.cc/paper_files/paper/2020/hash/1325cdae3b6f0f91a1b629307bf2d498-Abstract.html) · [DepthSSD](https://proceedings.colm.cc/paper_files/paper/2026/file/c48dcd605cfb17d5b4f94ce106a915f7-Paper-Conference.pdf) · [Token-Selective Attention](https://arxiv.org/abs/2605.05222)
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-latent-write-paths-s42-1b](configs/8d40ed53.json) | 主动终止 | 253952000 | 3.69033 | -0.03761 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
 
 <!-- agent:begin -->
+
+<!-- reviewed: 8d40ed53@主动终止@253952000@3.69033@-0.03761 -->
+
+**实测结论**　H200 上第 7,750 步、253,952,000 tokens 的 dev CE 为 3.690330，比普通 vanilla 的 3.727936 低 0.037606。32 个非零配对点中有 31 个优于 vanilla，最近一亿 tokens 平均比 vanilla 低 0.037228。同卡单步耗时增加 5.37%，新增 8,320 个控制参数。主配对未达到改善 0.06 的继续门槛。
+
+**分析**　同权重 dev CE 分别为完整历史修正 3.690304，仅对当前写入使用门控 5.735146，相邻层接受状态独立 7.369830，普通相加 8.878510。相对仅门控当前写入，完整历史修正的 CE 低 2.044842。这一比较衡量已训练模型对回溯修正的依赖程度。
+
 <!-- agent:end -->
