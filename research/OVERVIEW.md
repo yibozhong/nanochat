@@ -66,6 +66,8 @@
 - [lexical-signature-values](lexical-signature-values/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，123 个低于普通 vanilla。在与普通 VE配对的 124 个点中，1 个低于该对照。1B 终点对普通 vanilla 的改善为 0.047672，占默认 Chord 对 vanilla 改善的 51.23%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
+- [lexical-tangent-chart](lexical-tangent-chart/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论**　第 7,750 步、253,952,000 tokens 时，候选验证 CE 为 3.750847，普通 vanilla 为 3.727936，候选高 0.022911。训练后的 32 个共同验证点只有 3 个领先 vanilla，最后一亿 tokens 平均高 0.023936。H100 同卡步时增加 6.92%，峰值 allocated 显存增加 1,028 MiB。按 0.06 门槛早停，保留完整曲线和实现提交 45cf971。[早停简表](../quarter-stops.csv)
 - [lexical-transition-operators](lexical-transition-operators/REPORT.md) · 主动终止 1 · 待 Agent 复核结论
 - [mention-origin](mention-origin/REPORT.md) · 主动终止 1 · 已复核
 - [merge-family-credit](merge-family-credit/REPORT.md) · 主动终止 1 · 已复核

@@ -42,12 +42,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
-    if getattr(c, 'lexical_tangent_chart', False):
-        # One anchor norm per token; a projection, an accumulated squared
-        # norm, and an inverse stereographic read after each branch.
-        chart_flops = batch*t*(2*d + 2*depth*(10*d+3))
-        ve_flops += chart_flops
-        ve_component['lexical_tangent_chart'] = chart_flops
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
