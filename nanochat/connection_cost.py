@@ -34,6 +34,15 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
+    secant_parameters = 0
+    if c.secant_bracket:
+        sites, groups = 2*depth, d//8
+        secant_parameters = (2*sites-1)*(d+groups)
+        # Each write normalizes its force, forms a proposal and retracts once.
+        # Each review also computes directional slopes, projection and retraction.
+        cost = batch*t*(sites*(13*d+8*groups) + (sites-1)*(15*d+12*groups))
+        ve_flops += cost
+        ve_component['secant_bracket'] = cost
     area_parameters = 0
     if c.depth_area:
         sites = 2*depth
@@ -298,6 +307,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
-        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+area_parameters) if ve_layers or expiry_parameters or frame_parameters or area_parameters else {}),
+        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters+area_parameters+secant_parameters) if ve_layers or expiry_parameters or frame_parameters or area_parameters or secant_parameters else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')
