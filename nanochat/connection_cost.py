@@ -1,7 +1,7 @@
 """Analytic matrix FLOPs for the retained full-attention vanilla model."""
 
 
-def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
+def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None, microbatch=None):
     c=config
     if c.architecture!='vanilla' or c.variant not in ('baseline','attnres','attnres_scale','skip_scale'):
         return None
@@ -34,12 +34,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
-    if getattr(c, 'prefix_frame_ffn', False):
-        # FMA=2. Build the strict prefix and two normalized vectors once per token.
-        # Each of the two reflections per FFN costs 4d multiplies/additions.
-        frame_cost = batch*((t-1)*d + t*((6+8*depth)*d - d//8))
-        ve_component['prefix_frame_ffn'] = frame_cost
-        ve_flops += frame_cost
     if c.nested_feature_bounds:
         # Scale u, update center, subtract |s| from one and multiply by radius. Excludes tanh/abs.
         cuts = 2 * depth * batch * t * d * 5
@@ -298,7 +292,15 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         predictor_flops = 2 * batch * t * params
         forward += predictor_flops
         ve_component['future_latent_predictors'] = predictor_flops
-    return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
+    feedback_cost = {}
+    extra_backward = 0
+    if c.readout_inverse_feedback:
+        chunks = batch // microbatch if microbatch is not None else 1
+        # Cost per Gram matrix, Cholesky and inverse from the factor, plus the tokenwise matrix product.
+        extra_backward = chunks * (2*c.vocab_size*d*d + d**3) + batch*t*(2*d*d + 5*d)
+        feedback_cost['readout_inverse_feedback_backward_flops'] = extra_backward
+    return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward + extra_backward,
+        **feedback_cost,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
         **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters) if ve_layers or expiry_parameters or frame_parameters else {}),
