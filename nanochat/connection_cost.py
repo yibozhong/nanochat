@@ -42,6 +42,14 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
+    if getattr(c, 'parity_marginal_residual', False):
+        # Per quartet: accumulate fields (4), squared mean and unit offset (9),
+        # scale four fields (4), six partial products plus full product (7),
+        # denominator offset (1), four marginal numerators (4), rescale (5),
+        # and restore the lexical offset (4). Root, reciprocal and tanh excluded.
+        parity_flops = batch*t*(2*depth)*(d//4)*38
+        ve_flops += parity_flops
+        ve_component['parity_marginal_residual'] = parity_flops
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
