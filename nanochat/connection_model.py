@@ -89,8 +89,15 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
+    ffn_overlap_credit: bool = False
 
     def __post_init__(self):
+        if self.ffn_overlap_credit and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.vanilla_value_embeddings or self.lexical_signature_values or self.writer_expiry
+                or self.frame_transport or self.depth_regression or self.latent_feedback
+                or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('FFN overlap credit requires the plain vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -508,9 +515,22 @@ def future_prediction_sum(prediction, normalized_target, valid):
     return ((predicted - normalized_target).square().mean(-1) * valid).sum()
 
 
+def allocate_pair_response(response, *, proportional=False):
+    """Split each pair's maximum between its two original output directions."""
+    left, right = response.chunk(2, dim=-1)
+    if proportional:
+        # Same total response as equal overlap credit, original direction ratio.
+        total = left.float() + right.float()
+        scale = torch.maximum(left, right).float() / torch.where(total > 0, total, 1.)
+        return torch.cat((left * scale, right * scale), dim=-1).to(response.dtype)
+    shared = 0.5 * torch.minimum(left, right)
+    return torch.cat((left - shared, right - shared), dim=-1)
+
+
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
+        self.overlap_allocation = 'equal' if config.ffn_overlap_credit else None
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
@@ -581,6 +601,11 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
+        if self.overlap_allocation is not None:
+            x = x + self.attention_branch(x, cos, sin, kv_cache)
+            response = self.mlp.output_features(norm(x))
+            response = allocate_pair_response(response, proportional=self.overlap_allocation == 'proportional')
+            return x + self.mlp.c_proj(response)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
