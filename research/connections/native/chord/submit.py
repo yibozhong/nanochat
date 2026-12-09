@@ -30,6 +30,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_readout_inverse_feedback': 'readout_inverse_feedback',
+                  'vanilla_surface_form_depth': 'surface_form_depth',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
@@ -105,6 +106,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError('Inverse feedback uses the ordinary full-vocabulary head and input embedding')
         source.update(vanilla_value_embeddings=False, readout_ridge_ratio=0.125,
                       readout_gradient_norm='match_per_token', readout_metric='raw_logits')
+    if recipe == 'vanilla_surface_form_depth':
+        if vanilla_value_embeddings:
+            raise ValueError('Surface-form depth is registered with ordinary vanilla embeddings')
+        source.update(vanilla_value_embeddings=False, surface_read_layer=4, surface_tokenizer_run='eqnd6jdz',
+                      surface_classes=24771, surface_class_members=12895, surface_max_class_size=7)
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')

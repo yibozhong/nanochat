@@ -34,6 +34,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None, microb
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
+    if c.surface_form_depth:
+        # Two target-class projections in addition to the full top head; seven padded rows.
+        form_cost = 2*2*batch*t*7*d
+        ve_component['target_class_projections'] = form_cost
+        ve_flops += form_cost
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth

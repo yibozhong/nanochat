@@ -84,6 +84,7 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
+    surface_form_depth: bool = False
     frame_transport: bool = False
     readout_inverse_feedback: bool = False
     future_latent_horizon: int = 1
@@ -97,6 +98,12 @@ class ConnectionConfig:
                 or self.vanilla_value_embeddings or self.writer_expiry or self.frame_transport
                 or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
             raise ValueError('Inverse readout feedback requires ordinary vanilla')
+        if self.surface_form_depth and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.streams != 1 or self.attention_kernel != 'original'
+                or self.vanilla_value_embeddings or self.writer_expiry or self.frame_transport or self.readout_inverse_feedback
+                or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres
+                or self.depth < 2 or self.depth % 2 or self.vocab_size != 32768):
+            raise ValueError('Surface-form depth needs full-attention vanilla, even depth and the registered vocabulary')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -671,6 +678,9 @@ class ConnectionModel(nn.Module):
         self.blocks = nn.ModuleList([ConnectionBlock(native, i, config) for i in range(config.depth)])
         self.lm_head = Linear(config.width, config.vocab_size, bias=False)
         self.reset_vocabulary_parameters()
+        if config.surface_form_depth:
+            from nanochat.surface_forms import SurfaceForms
+            self.surface_forms = SurfaceForms.from_tokenizer(config.vocab_size)
         s = math.sqrt(3 / config.width)
         for b in self.blocks:
             for p in (b.attn.c_q.weight, b.attn.c_k.weight, b.attn.c_v.weight):
@@ -794,6 +804,8 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
+        if self.config.surface_form_depth and compile_blocks:
+            self.form_conditional_ce = torch.compile(self.surface_forms.conditional_ce, dynamic=False, fullgraph=True)
         if self.config.depth_regression:
             self.depth_slope.to(dtype=dtype)
             if hasattr(self, 'stage_observations'):
@@ -822,9 +834,12 @@ class ConnectionModel(nn.Module):
         return self.hidden_from_embeddings(self.wte(idx), idx, kv_cache)
 
     def hidden_from_embeddings(self, embeddings, idx, kv_cache=None):
+        if self.config.surface_form_depth:
+            top, mid = self.backbone(norm(embeddings), kv_cache, token_ids=idx, return_midpoint=True)
+            return torch.cat((norm(top), norm(mid)), dim=-1)
         return norm(self.backbone(norm(embeddings), kv_cache, token_ids=idx))
 
-    def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None, prediction_mask=None):
+    def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None, prediction_mask=None, return_midpoint=False):
         """Unnormalized top state, also used by detached latent feedback passes."""
         start = 0 if kv_cache is None else kv_cache.get_pos()
         if start + x.shape[1] > self.config.sequence_length:
@@ -833,6 +848,7 @@ class ConnectionModel(nn.Module):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport)
+        midpoint = None
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -892,6 +908,8 @@ class ConnectionModel(nn.Module):
             if predictions is not None:
                 x, prediction = x
                 predictions.append(prediction)
+            if return_midpoint and i + 1 == self.config.depth // 2:
+                midpoint = x
             if i in self.residual_grad_hooks:
                 block_total = x[0] if has_auxiliary_state else x
                 block_total.register_hook(self.residual_grad_hooks[i])
@@ -913,6 +931,8 @@ class ConnectionModel(nn.Module):
             target = F.rms_norm(future.float(), (x.size(-1),), eps=1e-6)
             sums = [self.prediction_sum(p, target, prediction_mask) for p in predictions]
             return x, torch.stack(sums).mean()
+        if return_midpoint:
+            return x, midpoint
         return (x, torch.stack(states, dim=2)) if return_layers else x
 
     def future_latent_losses(self, ids, targets, valid):
@@ -922,29 +942,44 @@ class ConnectionModel(nn.Module):
         top, prediction_sum = self.backbone(norm(self.wte(ids)), token_ids=ids, prediction_mask=valid)
         return self.readout(norm(top), targets), prediction_sum
 
-    def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction="mean", *, input_embeddings=None):
+    def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction="mean", *, input_embeddings=None, form_metrics=None):
         h = (self.hidden(idx, kv_cache) if input_embeddings is None else
              self.hidden_from_embeddings(input_embeddings, idx, kv_cache))
-        return self.readout(h, targets, dense, loss_reduction)
+        return self.readout(h, targets, dense, loss_reduction, form_metrics=form_metrics)
 
-    def readout(self, h, targets=None, dense=False, loss_reduction="mean", *, class_ids=None):
+    def readout(self, h, targets=None, dense=False, loss_reduction="mean", *, class_ids=None, form_metrics=None):
+        mid = None
+        if self.config.surface_form_depth:
+            h, mid = h.chunk(2, dim=-1)
+            h = h.contiguous()
         w = self.lm_head.weight.to(h.dtype)
-        if class_ids is not None:
+        if class_ids is not None and mid is None:
             from nanochat.procedural_objective import task_logits
             return task_logits(h, w, class_ids)
         if self.config.readout_inverse_feedback and self.training and torch.is_grad_enabled() and h.requires_grad:
             from nanochat.readout_inverse_feedback import readout_input
             h = readout_input(h, w)
-        if targets is None or dense:
+        if targets is None or dense or class_ids is not None:
             logits = 15 * torch.tanh(F.linear(h, w).float() / 15)
+            if mid is not None:
+                logits = self.surface_forms.adjust_logits(logits, mid, w)
+            if class_ids is not None:
+                return logits.index_select(-1, class_ids)
             if targets is None:
                 return logits
             loss = F.cross_entropy(logits.flatten(0, 1), targets.flatten(), reduction=loss_reduction)
             return loss.view_as(targets) if loss_reduction == "none" else loss
         from cut_cross_entropy import linear_cross_entropy
-        return linear_cross_entropy(h, w, targets, softcap=15., shift=0,
+        base = linear_cross_entropy(h, w, targets, softcap=15., shift=0,
             reduction=loss_reduction, filter_eps=None, filter_e_grad=False, filter_c_grad=False,
             accum_e_fp32=True, accum_c_fp32=True)
+        if mid is None:
+            return base
+        conditional = getattr(self, 'form_conditional_ce', self.surface_forms.conditional_ce)
+        top_ce, form_ce = conditional(h, mid, w, targets, loss_reduction)
+        if form_metrics is not None:
+            form_metrics.update(class_ce=(base - top_ce).detach(), form_ce=form_ce.detach())
+        return base + (form_ce - top_ce)
 
 
 def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=1., arc_beta=.5, arc_direction='raw',

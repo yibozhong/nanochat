@@ -229,6 +229,10 @@ def preflight(s, directory):
                     extra = 0
                     assert not shape['vanilla_value_embeddings']
                     assert dict(shape, readout_inverse_feedback=False) == read(control/'config.json')['model']
+                if vanilla_trial == 'surface_form_depth':
+                    extra = 0
+                    assert not shape['vanilla_value_embeddings']
+                    assert dict(shape, surface_form_depth=False) == read(control/'config.json')['model']
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites

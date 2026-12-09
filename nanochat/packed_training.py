@@ -73,17 +73,23 @@ def future_prediction_mask(ids, bos, horizon):
 
 
 @torch.no_grad()
-def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metrics=None,**forward_options):
+def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metrics=None,surface_metrics=None,**forward_options):
     was_training=model.training
     model.eval()
     total=0.; count=0
+    part_sums = {'class_ce': 0., 'form_ce': 0.} if surface_metrics is not None else None
     if prediction_metrics is not None:
         mse_sum = torch.zeros((), device='cuda')
         pair_count = torch.zeros((), device='cuda', dtype=torch.long)
     limit=len(data.arrays[split]) if max_rows is None else min(max_rows,len(data.arrays[split]))
     for start in range(0,limit,microbatch):
         x,y=data.batch(split,start,min(microbatch,limit-start))
-        if prediction_metrics is None:
+        if part_sums is not None:
+            measured = {}
+            loss = model(x, y, form_metrics=measured, **forward_options)
+            for key in part_sums:
+                part_sums[key] += measured[key].item()*y.numel()
+        elif prediction_metrics is None:
             loss=model(x,y,**forward_options)
         else:
             valid = future_prediction_mask(x, data.bos_token_id, model.config.future_latent_horizon)
@@ -92,6 +98,10 @@ def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metri
             pair_count += valid.sum()
         total += loss.item()*y.numel(); count+=y.numel()
     model.train(was_training)
+    if part_sums is not None:
+        surface_metrics.update({k: v/count for k,v in part_sums.items()})
+        if not math.isclose(sum(surface_metrics.values()), total/count, abs_tol=3e-6):
+            raise ValueError('Spelling-class and conditional CE do not sum to the evaluated token CE')
     if prediction_metrics is not None:
         prediction_metrics['prediction_mse'] = (mse_sum / pair_count.clamp_min(1)).item()
     return total/count,count
