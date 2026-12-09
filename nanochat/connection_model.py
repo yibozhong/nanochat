@@ -89,8 +89,14 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
+    depth_read_budget: bool = False
 
     def __post_init__(self):
+        if self.depth_read_budget and (self.depth < 2 or self.architecture != 'vanilla'
+                or self.variant != 'baseline' or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.vanilla_value_embeddings or self.frame_transport or self.writer_expiry or self.depth_regression
+                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Depth read budgets require at least two plain vanilla blocks')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -513,6 +519,10 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
+        self.budget_mode = 'spend' if config.depth_read_budget else None
+        if config.depth_read_budget:
+            self.budget_last = index == config.depth - 1
+            self.register_buffer('future_readers', torch.tensor(float(config.depth-index)), persistent=False)
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -580,7 +590,22 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
-                frame_controls=None):
+                frame_controls=None, budget_query=None):
+        if self.budget_mode is not None:
+            from nanochat.depth_read_budget import allocate
+            base, attention_bank, ffn_bank = x
+            if budget_query is None:
+                attn = self.attention_branch(base, cos, sin, kv_cache)
+                ffn = self.mlp_branch(base + attn)
+                return (base + attn) + ffn, attn, ffn
+            read, carry, attention_bank, ffn_bank = allocate(
+                base, attention_bank, ffn_bank, budget_query, self.future_readers, self.budget_mode)
+            attn = self.attention_branch(read, cos, sin, kv_cache)
+            ffn = self.mlp_branch(read + attn)
+            carry = (carry + attn) + ffn
+            if self.budget_last:
+                return carry, None, None
+            return carry, attention_bank + attn, ffn_bank + ffn
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -741,6 +766,9 @@ class ConnectionModel(nn.Module):
             from nanochat.lexical_signature import phrase_values
             self.phrase_values = phrase_values
         self.prediction_sum = future_prediction_sum
+        if config.depth_read_budget:
+            self.budget_queries = nn.Parameter(torch.zeros(
+                config.depth-1, 2, config.heads, config.width//config.heads+1))
         if config.depth_regression:
             from nanochat.depth_regression import DepthRead, DepthSite
             groups = 2*config.heads
@@ -832,7 +860,10 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
+        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry
+                               or self.config.frame_transport or self.config.depth_read_budget)
+        if self.config.depth_read_budget:
+            x = (x, None, None)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -860,6 +891,8 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if self.config.depth_read_budget and i:
+                ve_args['budget_query'] = self.budget_queries[i-1]
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -897,7 +930,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport:
+        if self.config.frame_transport or self.config.depth_read_budget:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -1000,6 +1033,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+    if c.depth_read_budget:
+        routing.append(model.budget_queries)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:
