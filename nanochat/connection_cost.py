@@ -42,6 +42,12 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
+    if getattr(c, 'interval_area_values', False):
+        # Per plane: edge determinant/half/scan (5), sender scale/subtract (2),
+        # closing determinant/half plus prefix, scale and write (7).
+        area_cost = batch*t*depth*(d//4)*14
+        ve_component['interval_area_values'] = area_cost
+        ve_flops += area_cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.

@@ -122,6 +122,11 @@ class CausalSelfAttention(nn.Module):
             gate = 3 * torch.sigmoid(self.ve_gate(x[..., :self.ve_gate_channels]))  # (B, T, n_kv_head), range (0, 3)
             v = v + gate.unsqueeze(-1) * ve
 
+        area_mode = getattr(self, 'interval_area_mode', 'plain')
+        if area_mode != 'plain':
+            from nanochat.interval_area_values import encode_values, decode_values
+            v, area_state = encode_values(v, self.area_logits, area_mode, kv_cache, self.layer_idx)
+
         # Apply Rotary Embeddings to queries and keys to get relative positional encoding
         cos, sin = cos_sin
         q, k = apply_rotary_emb(q, cos, sin), apply_rotary_emb(k, cos, sin)
@@ -167,6 +172,8 @@ class CausalSelfAttention(nn.Module):
             if self.layer_idx == kv_cache.n_layers - 1:
                 kv_cache.advance(T)
 
+        if area_mode != 'plain':
+            y = decode_values(y, area_state)
         return y.contiguous().view(B, T, -1)
 
 
