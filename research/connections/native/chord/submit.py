@@ -29,6 +29,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
+                  'vanilla_depth_area': 'depth_area',
                   'vanilla_depth_coalescence': 'depth_coalescence',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
@@ -100,6 +101,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
                       ce_gate=dict(step=7750, min_improvement=0.03), max_paired_step_time_ratio=1.15)
+    if recipe == 'vanilla_depth_area':
+        if vanilla_value_embeddings:
+            raise ValueError('Depth area is registered on vanilla without extra embeddings')
+        source.update(vanilla_value_embeddings=False, area_group_width=4, area_query_gain_init=0.5,
+                      area_read_scale=0.5, area_rms_floor=0.05)
     if recipe == 'vanilla_depth_coalescence':
         if vanilla_value_embeddings:
             raise ValueError('Depth coalescence is registered on vanilla without extra embeddings')

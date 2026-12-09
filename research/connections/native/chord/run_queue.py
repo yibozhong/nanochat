@@ -225,6 +225,9 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if vanilla_trial == 'depth_area':
+                    assert not shape['vanilla_value_embeddings'] and d%4 == 0
+                    extra = sites*2*d
                 if vanilla_trial == 'depth_coalescence':
                     assert not shape['vanilla_value_embeddings']
                     extra = sites*d

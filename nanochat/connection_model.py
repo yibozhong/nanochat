@@ -86,6 +86,7 @@ class ConnectionConfig:
     expiry_horizon_read: bool = False
     frame_transport: bool = False
     depth_coalescence: bool = False
+    depth_area: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
     depth_slope_values: bool = False
@@ -94,6 +95,12 @@ class ConnectionConfig:
     def __post_init__(self):
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
+        if self.depth_area and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.width % 4 or self.depth_coalescence or self.frame_transport or self.writer_expiry
+                or self.vanilla_value_embeddings or self.depth_regression or self.latent_feedback
+                or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Depth area requires plain vanilla and a width divisible by four')
         if self.depth_coalescence and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
                 or self.frame_transport or self.vanilla_value_embeddings or self.writer_expiry
@@ -566,7 +573,12 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None, frame_controls=None,
-                coalescence_queries=None):
+                coalescence_queries=None, area_controls=None):
+        if area_controls is not None:
+            from nanochat.depth_area import write
+            update = self.attention_branch(x[0], cos, sin, kv_cache)
+            x = write(x, update, area_controls[0])
+            return write(x, self.mlp_branch(x[0]), area_controls[1])
         if coalescence_queries is not None:
             from nanochat.depth_coalescence import write
             update = self.attention_branch(x[0], cos, sin, kv_cache)
@@ -710,6 +722,10 @@ class ConnectionModel(nn.Module):
                 block.future_predictor = nn.Sequential(
                     Linear(config.width, bottleneck, bias=False), nn.SiLU(),
                     Linear(bottleneck, config.width, bias=False))
+        if config.depth_area:
+            controls = torch.zeros(2*config.depth, 2, config.width//4, 4)
+            controls[:, 1].fill_(0.5)
+            self.area_controls = nn.Parameter(controls)
         if config.depth_coalescence:
             self.coalescence_queries = nn.Parameter(torch.zeros(2*config.depth,config.heads,config.width//config.heads))
         if config.frame_transport:
@@ -825,6 +841,8 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
+        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
+                               or self.config.depth_coalescence or self.config.depth_area)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -839,6 +857,9 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
+        if self.config.depth_area:
+            from nanochat.depth_area import initial_state
+            x = initial_state(x)
         if self.config.depth_coalescence:
             from nanochat.depth_coalescence import initial_state
             x = initial_state(x,self.config.heads)
@@ -855,6 +876,8 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if self.config.depth_area:
+                ve_args['area_controls'] = self.area_controls[2*i:2*i+2]
             if self.config.depth_coalescence:
                 ve_args['coalescence_queries'] = self.coalescence_queries[2*i:2*i+2]
             if self.config.frame_transport:
@@ -890,11 +913,11 @@ class ConnectionModel(nn.Module):
                 x, prediction = x
                 predictions.append(prediction)
             if i in self.residual_grad_hooks:
-                block_total = x[0] if self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport or self.config.depth_coalescence else x
+                block_total = x[0] if has_auxiliary_state else x
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
-                states.append(x[0] if self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport or self.config.depth_coalescence else x)
-        if self.config.frame_transport or self.config.depth_coalescence:
+                states.append(x[0] if has_auxiliary_state else x)
+        if self.config.frame_transport or self.config.depth_coalescence or self.config.depth_area:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -997,6 +1020,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+    if c.depth_area:
+        routing.append(model.area_controls)
     if c.depth_coalescence:
         routing.append(model.coalescence_queries)
     if c.frame_transport:
