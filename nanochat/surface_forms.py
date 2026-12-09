@@ -15,10 +15,13 @@ class SurfaceForms(nn.Module):
         # Column zero is always the target itself. Encode padding as -target-1.
         table = [[i, *([-i-1] * (width-1))] for i in range(vocab_size)]
         seen = set()
-        token_ids, class_ids = [], []
-        for k, members in enumerate(groups):
+        token_ids = []
+        self.size_counts = {}
+        for members in sorted(groups, key=len):
             if len(members) < 2 or len(set(members)) != len(members):
                 raise ValueError('Expected a nontrivial class of distinct IDs')
+            size = len(members)
+            self.size_counts[size] = self.size_counts.get(size, 0) + 1
             for i in members:
                 if not 0 <= i < vocab_size or i in seen:
                     raise ValueError('A spelling class contains an unknown or repeated token ID')
@@ -26,12 +29,10 @@ class SurfaceForms(nn.Module):
                 row = [i, *(j for j in members if j != i)]
                 table[i][:len(row)] = row
                 token_ids.append(i)
-                class_ids.append(k)
         self.count = len(groups)
         # Constants come from the archived tokenizer, have no optimizer state and move with the module.
         self.register_buffer('rows', torch.tensor(table, dtype=torch.int32), persistent=False)
         self.register_buffer('member_ids', torch.tensor(token_ids, dtype=torch.long), persistent=False)
-        self.register_buffer('class_ids', torch.tensor(class_ids, dtype=torch.long), persistent=False)
 
     @classmethod
     def from_tokenizer(cls, vocab_size):
@@ -69,9 +70,13 @@ class SurfaceForms(nn.Module):
         top = top_logits.index_select(-1, self.member_ids)
         selected = weight.index_select(0, self.member_ids)
         form = 15 * (F.linear(mid, selected).float()/15).tanh()
-        idx = self.class_ids.expand_as(form)
-        zeros = torch.zeros((*form.shape[:-1], self.count), dtype=form.dtype, device=form.device)
-        top_mass = zeros.scatter_add(-1, idx, top.exp())
-        mid_mass = zeros.scatter_add(-1, idx, form.exp())
-        shift = (top_mass.log() - mid_mass.log()).index_select(-1, self.class_ids)
-        return top_logits.index_copy(-1, self.member_ids, form + shift)
+        # Contiguous classes of equal size permit a fixed-order reduction within each class.
+        adjusted, start = [], 0
+        for size, count in self.size_counts.items():
+            end = start + size * count
+            t = top[..., start:end].unflatten(-1, (count, size))
+            m = form[..., start:end].unflatten(-1, (count, size))
+            shift = t.logsumexp(-1, keepdim=True) - m.logsumexp(-1, keepdim=True)
+            adjusted.append((m + shift).flatten(-2))
+            start = end
+        return top_logits.index_copy(-1, self.member_ids, torch.cat(adjusted, dim=-1))
