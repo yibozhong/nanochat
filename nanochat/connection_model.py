@@ -518,7 +518,12 @@ def future_prediction_sum(prediction, normalized_target, valid):
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
-        self.exchange_stride = (1 << (index % (config.width - 1).bit_length())) if config.conservative_residual else None
+        indices = None
+        if config.conservative_residual:
+            from nanochat.conservative_residual import cyclic_indices
+            stride = 1 << (index % (config.width - 1).bit_length())
+            indices = cyclic_indices(config.width, stride)
+        self.register_buffer('exchange_indices', indices, persistent=False)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
@@ -589,11 +594,11 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
-        if self.exchange_stride is not None:
+        if self.exchange_indices is not None:
             from nanochat.conservative_residual import exchange
             attn = self.attention_branch(x[0], cos, sin, kv_cache)
-            x = exchange(x, attn, 0)
-            return exchange(x, self.mlp_branch(x[0]), self.exchange_stride)
+            x = exchange(x, attn)
+            return exchange(x, self.mlp_branch(x[0]), self.exchange_indices)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)

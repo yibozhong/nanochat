@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 import torch
 
-from nanochat.conservative_residual import exchange, initial_state
+from nanochat.conservative_residual import cyclic_indices, exchange, initial_state
 from nanochat.connection_model import ConnectionConfig
 from nanochat.engine import KVCache
 from nanochat.packed_training import seed_all
@@ -15,7 +15,8 @@ def test_odds_transfer_and_gradients(gpu, shift):
     h = torch.randn(4, 16, device='cuda', requires_grad=True)
     total = (h.detach().abs() + .1 + torch.rand_like(h)).requires_grad_()
     force = torch.randn_like(h, requires_grad=True)
-    measured = torch.stack(exchange((h,total),force,shift))
+    indices = cyclic_indices(16,shift,device=h.device) if shift else None
+    measured = torch.stack(exchange((h,total),force,indices))
     # Explicitly enumerate nonnegative edge masses, then renormalize tilted odds.
     x, t, f = h.double(), total.double(), force.double()
     plus, minus = (t+x)/2, (t-x)/2
@@ -31,7 +32,7 @@ def test_odds_transfer_and_gradients(gpu, shift):
     for got,want in zip(torch.autograd.grad((measured*weight).sum(),variables),
                         torch.autograd.grad((reference*weight).sum(),variables)):
         torch.testing.assert_close(got,want,rtol=2e-5,atol=2e-6)
-    no_force = exchange((h,total),torch.zeros_like(force),shift)
+    no_force = exchange((h,total),torch.zeros_like(force),indices)
     assert torch.equal(no_force[0],h) and torch.equal(no_force[1],total)
 
 
@@ -41,7 +42,8 @@ def test_mass_after_machine_precision_writes(gpu):
     total=state[1].float().sum(-1)
     for i in range(8):
         for shift in (0,1<<i):
-            state=exchange(state,3*torch.randn_like(h),shift)
+            indices=cyclic_indices(512,shift,device=h.device) if shift else None
+            state=exchange(state,3*torch.randn_like(h),indices)
             assert torch.isfinite(state[0]).all() and torch.isfinite(state[1]).all()
             assert (state[1]>=state[0].abs()).all()
     torch.testing.assert_close(state[1].float().sum(-1),total,rtol=.003,atol=.02)

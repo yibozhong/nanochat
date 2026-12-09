@@ -744,7 +744,8 @@ def main():
                 paired.load_state_dict(model.state_dict(), strict=True)
                 with_transfer, _ = evaluate(paired, data, microbatch=a.microbatch)
                 for block in paired.blocks:
-                    block.exchange_stride = 0
+                    channels = torch.arange(c.width, device=block.exchange_indices.device)
+                    block.exchange_indices.copy_(channels.expand_as(block.exchange_indices))
                 within_feature, _ = evaluate(paired, data, microbatch=a.microbatch)
                 assert math.isfinite(within_feature) and abs(with_transfer - dev) < .005
                 del paired
