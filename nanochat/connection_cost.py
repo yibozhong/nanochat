@@ -34,6 +34,12 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
+    if getattr(c, 'prefix_frame_ffn', False):
+        # FMA=2. Build the strict prefix and two normalized vectors once per token.
+        # Each of the two reflections per FFN costs 4d multiplies/additions.
+        frame_cost = batch*((t-1)*d + t*((6+8*depth)*d - d//8))
+        ve_component['prefix_frame_ffn'] = frame_cost
+        ve_flops += frame_cost
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth

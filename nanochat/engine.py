@@ -105,6 +105,7 @@ class KVCache:
         self.prev_embedding = None
         self.phrase_prefix = None
         self.mention_ids = None
+        self.frame_sum = None
 
     def reset(self):
         """Reset cache to empty state."""
@@ -112,6 +113,7 @@ class KVCache:
         self.prev_embedding = None
         self.phrase_prefix = None
         self.mention_ids = None
+        self.frame_sum = None
 
     def get_pos(self):
         """Get current position (assumes all batch elements at same position)."""
@@ -147,6 +149,8 @@ class KVCache:
             self.gate_cache[:, :, :other_pos] = other.gate_cache[:, :, :other_pos]
         self.cache_seqlens.fill_(other_pos)
         # Copy smear state: expand batch=1 prev_embedding to num_samples
+        self.frame_sum = (None if other.frame_sum is None else
+                          other.frame_sum.expand(self.batch_size, -1, -1).clone())
         self.mention_ids = (None if other.mention_ids is None else
                             other.mention_ids.expand(self.batch_size, -1).clone())
         self.phrase_prefix = (None if other.phrase_prefix is None else
