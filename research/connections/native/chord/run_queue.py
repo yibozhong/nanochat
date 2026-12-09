@@ -228,14 +228,6 @@ def preflight(s, directory):
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
-                if vanilla_trial == 'depth_read_budget':
-                    assert not shape['vanilla_value_embeddings'] and control_params == 58_720_256
-                    comparison = read(out/f'depth-read-budget-{nsteps}.json')
-                    assert comparison['run_id'] == 'smoke-' + s['run_id'] and comparison['step'] == nsteps
-                    assert comparison['compiled_ce'] == summary['final_dev_ce']
-                    assert set(comparison['paired_ce']) == {'spend', 'renew', 'plain', 'reverse'}
-                    report['budget_comparison'] = comparison
-                    extra = 2*(shape['depth']-1)*(d+shape['heads'])
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6

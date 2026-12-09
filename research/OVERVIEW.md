@@ -26,6 +26,8 @@
 - [depth-coalescence](depth-coalescence/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 训练后的 32 个同 token 验证点均优于普通 vanilla，停止时改善为 0.02413。对固定分块 Block AttnRes，三组合并仅在 5 个点领先，停止时 CE 高出 0.03457。
   - **待验证** 已在 25.4% 预算处停止，当前只有早段学习曲线。
+- [depth-read-budget](depth-read-budget/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论** 在 H200 上从零训练至第 7,750 步（253,952,000 tokens），验证 CE 为 3.696625，同点普通 vanilla 为 3.727936，改善 0.031311。训练后的 32 个配对点中有 31 个领先，最后一亿 tokens 的 13 个配对点平均改善 0.028093。第 7,750 步所需改善为 0.06，本次已早停。
 - [depth-regression](depth-regression/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 初始化后 124 个同 token 验证点全部优于 vanilla，最后一亿 tokens 中 14 个配对点平均改善 0.03830。终点 dev CE 改善 0.03808，test CE 改善 0.04121。对照默认 Chord 的 dev 改善 0.09305，本实验达到其 40.93%。按已有 LDM 路线的特化保留此方法与权重。
   - **待验证** 可用相同预算分别固定词元斜率或深度坐标，检验收益来源。当前对照使用 seed 42。
