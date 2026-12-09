@@ -89,15 +89,8 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
-    complementary_depth_writes: bool = False
 
     def __post_init__(self):
-        if self.complementary_depth_writes and (
-                self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
-                or self.attention_kernel != 'original' or self.heads < 1 or self.width % (2*self.heads)
-                or self.vanilla_value_embeddings or self.frame_transport or self.writer_expiry or self.depth_regression
-                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Complementary depth writes require a plain vanilla model and even head width')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -520,13 +513,6 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
-        if config.complementary_depth_writes:
-            groups = 2*config.heads
-            ctrl = torch.zeros(2, 2, groups, config.width//groups + 1)
-            ctrl[:, 1, :, :-1] = 1
-            self.depth_pair_controls = nn.Parameter(ctrl)
-            self.depth_pair_mode = 'complementary'
-            self.register_buffer('prior_source_count', torch.tensor(1. + 2*index), persistent=False)
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -595,14 +581,6 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
-        if hasattr(self, 'depth_pair_controls'):
-            from nanochat.complementary_depth_writes import source_metadata, add_source
-            update = self.attention_branch(x[0], cos, sin, kv_cache)
-            weight, role = source_metadata(update, self.depth_pair_controls[0])
-            x = add_source(x, update, weight, role, self.prior_source_count+1, self.depth_pair_mode)
-            update = self.mlp_branch(x[0])
-            weight, role = source_metadata(update, self.depth_pair_controls[1])
-            return add_source(x, update, weight, role, self.prior_source_count+2, self.depth_pair_mode)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -854,8 +832,7 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or
-                               self.config.frame_transport or self.config.complementary_depth_writes)
+        has_auxiliary_state = self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -870,9 +847,6 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
-        if self.config.complementary_depth_writes:
-            from nanochat.complementary_depth_writes import initial_state
-            x = initial_state(x, 2*self.config.heads)
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -923,7 +897,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport or self.config.complementary_depth_writes:
+        if self.config.frame_transport:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -1025,7 +999,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
-                or name in ('attn_skip_scale', 'mlp_skip_scale', 'depth_pair_controls') else matrices).append(p)
+                or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:

@@ -18,6 +18,8 @@
 - [chord-velocity-geometry](chord-velocity-geometry/REPORT.md) · 已完成 2 · 已复核
   - **实测结论** 在零初速、seed 42 的同协议对照中，两项实验均完成 1,000,013,824 tokens。自由速度版最终验证 CE 为 3.200898，比仅做切向投影的基线 aa44a2d7（3.207224）低 0.006326；平行移动版为 3.207386，比基线高 0.000161。
   - **待验证** 若统一前瞻归一化公式，并在多个种子上配对训练，仅改变速度写入时是否保留径向分量，保留它能否稳定降低 1B tokens 终点的验证 CE？
+- [complementary-depth-writes](complementary-depth-writes/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论**　H100 上第 7,750 步累计 253,952,000 tokens，验证 CE 3.728568，普通 vanilla 同点为 3.727936，候选高 0.000632。32 个非零配对验证点中有 8 个领先，最近 1 亿 tokens 的 13 个点平均高 0.001506。候选与 vanilla 的同卡吞吐量为 435,223 和 489,968 tokens/s，步时增加 12.58%。完整预算与测试集均未评估。
 - [conservative-residual](conservative-residual/REPORT.md) · 失败 1 · 已复核
 - [context-assignment](context-assignment/REPORT.md) · 主动终止 1 · 已复核
 - [counterfactual-key-normalization](counterfactual-key-normalization/REPORT.md) · 主动终止 1 · 已复核

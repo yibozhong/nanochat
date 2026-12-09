@@ -228,14 +228,6 @@ def preflight(s, directory):
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
-                if vanilla_trial == 'complementary_depth_writes':
-                    assert not shape['vanilla_value_embeddings'] and control_params == 58_720_256
-                    comparison = read(out/f'complementary-depth-writes-{nsteps}.json')
-                    assert comparison['run_id'] == 'smoke-' + s['run_id'] and comparison['step'] == nsteps
-                    assert comparison['compiled_ce'] == summary['final_dev_ce']
-                    assert set(comparison['paired_ce']) == {'complementary', 'quality', 'plain', 'similar'}
-                    report['pair_comparison'] = comparison
-                    extra = 2*sites*(d+2*shape['heads'])
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6

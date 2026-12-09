@@ -42,11 +42,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
-    if getattr(c, 'complementary_depth_writes', False):
-        # Group RMS and two dots, three vector moments, quadratic marginal and normalization.
-        pair_cost = batch*t*(2*depth)*(25*d+28*2*c.heads)
-        ve_component['complementary_depth_writes'] = pair_cost
-        ve_flops += pair_cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
