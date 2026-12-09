@@ -84,7 +84,6 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
-    source_covariance: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -92,13 +91,6 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
-        if self.source_covariance and (
-                self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
-                or self.attention_kernel != 'original' or self.vanilla_value_embeddings or self.writer_expiry
-                or self.depth_regression or self.frame_transport or self.future_latent_prediction
-                or self.latent_feedback or self.chord_attnres or self.lexical_signature_values
-                or self.heads <= 0 or self.width % (4 * self.heads)):
-            raise ValueError('Source covariance requires ordinary vanilla and a head width divisible by four')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -519,7 +511,6 @@ def future_prediction_sum(prediction, normalized_target, valid):
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
-        self.attn.source_covariance = config.source_covariance
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
