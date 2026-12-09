@@ -201,7 +201,6 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
-    p.add_argument('--nested-feature-bounds', action='store_true', default=None)
     p.add_argument('--surface-form-depth', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -304,8 +303,6 @@ def main():
         p.error('--residual-grad-every must be nonnegative')
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
-    if a.nested_feature_bounds is None:
-        a.nested_feature_bounds = bool(a.resume and state['config'].get('nested_feature_bounds'))
     if a.surface_form_depth is None:
         a.surface_form_depth = bool(a.resume and state['config'].get('surface_form_depth'))
     if a.frame_transport is None:
@@ -322,7 +319,7 @@ def main():
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
-    c=ConnectionConfig(**shape, surface_form_depth=a.surface_form_depth, nested_feature_bounds=a.nested_feature_bounds, frame_transport=a.frame_transport,
+    c=ConnectionConfig(**shape, surface_form_depth=a.surface_form_depth, frame_transport=a.frame_transport,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
@@ -396,8 +393,6 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
-    if a.formal_training and c.nested_feature_bounds != (source.get('model_variant') == 'nested_feature_bounds'):
-        p.error('Nested feature bounds differ from the submission manifest')
     if a.formal_training and c.surface_form_depth != (source.get('model_variant') == 'surface_form_depth'):
         p.error('Surface-form depth differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):

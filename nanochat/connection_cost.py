@@ -34,11 +34,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
-    if c.nested_feature_bounds:
-        # Scale u, update center, subtract |s| from one and multiply by radius. Excludes tanh/abs.
-        cuts = 2 * depth * batch * t * d * 5
-        ve_component['nested_feature_bounds'] = cuts
-        ve_flops += cuts
     if c.surface_form_depth:
         # Two target-class projections in addition to the full top head; seven padded rows.
         form_cost = 2*2*batch*t*7*d

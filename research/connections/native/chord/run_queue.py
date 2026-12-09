@@ -225,10 +225,6 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial == 'nested_feature_bounds':
-                    extra = 0
-                    assert not shape['vanilla_value_embeddings']
-                    assert dict(shape, nested_feature_bounds=False) == read(control/'config.json')['model']
                 if vanilla_trial == 'surface_form_depth':
                     extra = 0
                     assert not shape['vanilla_value_embeddings']
