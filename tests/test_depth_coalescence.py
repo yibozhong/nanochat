@@ -3,6 +3,7 @@ from dataclasses import replace
 import math
 
 import torch
+import pytest
 
 from nanochat.connection_cost import model_cost
 from nanochat.connection_model import ConnectionConfig, optimizer_for
@@ -12,8 +13,9 @@ from nanochat.packed_training import seed_all
 from test_momentum import gpu, inputs, make
 
 
-def test_streaming_partitions_reads_and_derivatives(gpu):
-    tokens, groups, width, sites = 7, 2, 8, 9
+@pytest.mark.parametrize('tokens',[7,8])
+def test_streaming_partitions_reads_and_derivatives(gpu, tokens):
+    groups, width, sites = 2, 8, 9
     hist = torch.randn(sites+1,tokens,groups,width,device='cuda',requires_grad=True)
     queries = torch.randn(sites,groups,width,device='cuda',requires_grad=True)
     state = initial_state(hist[0].flatten(-2),groups)

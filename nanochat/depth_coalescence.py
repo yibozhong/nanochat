@@ -7,19 +7,19 @@ import triton.language as tl
 @triton.jit
 def _ward(a, b, na, nb, D: tl.constexpr):
     diff = a/tl.maximum(na,1.) - b/tl.maximum(nb,1.)
-    return na*nb/tl.maximum(na+nb,1.) * tl.sum(diff*diff,0)/D
+    return na*nb/tl.maximum(na+nb,1.) * tl.sum(diff*diff,1)[:,None]/D
 
 
 @triton.jit
 def _key(s, n, q, D: tl.constexpr):
-    inv = tl.rsqrt(tl.sum(s*s,0)/D + .0025*tl.maximum(n,1.)*tl.maximum(n,1.))
-    return inv, tl.sum(s*q,0)*inv*(1./D**.5)
+    inv = tl.rsqrt(tl.sum(s*s,1)[:,None]/D + .0025*tl.maximum(n,1.)*tl.maximum(n,1.))
+    return inv, tl.sum(s*q,1)[:,None]*inv*(1./D**.5)
 
 
 @triton.jit
-def _coalesce_fwd(S, N, U, Q, NS, NN, R, CHOICE, G: tl.constexpr, D: tl.constexpr, B: tl.constexpr):
-    row = tl.program_id(0)
-    x = tl.arange(0,B)
+def _coalesce_fwd(S, N, U, Q, NS, NN, R, CHOICE, G: tl.constexpr, D: tl.constexpr, B: tl.constexpr, TILE: tl.constexpr):
+    row = (tl.program_id(0)*TILE + tl.arange(0,TILE))[:,None]
+    x = tl.arange(0,B)[None,:]
     base = row*3*D+x
     a = tl.load(S+base, x<D, 0).to(tl.float32)
     b = tl.load(S+base+D, x<D, 0).to(tl.float32)
@@ -62,16 +62,16 @@ def _coalesce_fwd(S, N, U, Q, NS, NN, R, CHOICE, G: tl.constexpr, D: tl.constexp
 @triton.jit
 def _source_grad(v,n,q,inv,logit,w,total,dr,rr,dg,D:tl.constexpr):
     # dr is the incoming read gradient, rr = dot(dr, read) before final BF16 rounding.
-    dl = w*(total*tl.sum(dr*v,0)-n*rr)
+    dl = w*(total*tl.sum(dr*v,1)[:,None]-n*rr)
     st = inv*(1./D**.5)
     grad = dg + (total*w)*dr + dl*(st*q - v*(logit*inv*inv/D))
     return grad, (dl*st)*v
 
 
 @triton.jit
-def _coalesce_bwd(S,N,Q,CHOICE,DR,DS,DS_OLD,DU,DQ,G:tl.constexpr,D:tl.constexpr,B:tl.constexpr):
-    row = tl.program_id(0)
-    x = tl.arange(0,B)
+def _coalesce_bwd(S,N,Q,CHOICE,DR,DS,DS_OLD,DU,DQ,G:tl.constexpr,D:tl.constexpr,B:tl.constexpr,TILE:tl.constexpr):
+    row = (tl.program_id(0)*TILE + tl.arange(0,TILE))[:,None]
+    x = tl.arange(0,B)[None,:]
     base = row*3*D+x
     v0 = tl.load(S+base,x<D,0).to(tl.float32)
     v1 = tl.load(S+base+D,x<D,0).to(tl.float32)
@@ -90,7 +90,7 @@ def _coalesce_bwd(S,N,Q,CHOICE,DR,DS,DS_OLD,DU,DQ,G:tl.constexpr,D:tl.constexpr,
     w0,w1,w2 = w0*iz,w1*iz,w2*iz
     total = n0+n1+n2
     dr = tl.load(DR+row*D+x,x<D,0).to(tl.float32)
-    rr = total*tl.sum(dr*(w0*v0+w1*v1+w2*v2),0)
+    rr = total*tl.sum(dr*(w0*v0+w1*v1+w2*v2),1)[:,None]
     g0,q0 = _source_grad(v0,n0,q,i0,l0,w0,total,dr,rr,tl.load(DS+base,x<D,0).to(tl.float32),D)
     g1,q1 = _source_grad(v1,n1,q,i1,l1,w1,total,dr,rr,tl.load(DS+base+D,x<D,0).to(tl.float32),D)
     g2,q2 = _source_grad(v2,n2,q,i2,l2,w2,total,dr,rr,tl.load(DS+base+2*D,x<D,0).to(tl.float32),D)
@@ -109,8 +109,9 @@ class Coalesce(torch.autograd.Function):
         rows = update.numel()//width
         out, mass, read = torch.empty_like(sums), torch.empty_like(counts), torch.empty_like(update)
         choice = counts.new_empty((rows,), dtype=torch.uint8)
-        _coalesce_fwd[(rows,)](sums,counts,update.contiguous(),query,out,mass,read,choice,groups,width,
-                               triton.next_power_of_2(width))
+        tile = 8 if rows%8 == 0 else 1
+        _coalesce_fwd[(rows//tile,)](sums,counts,update.contiguous(),query,out,mass,read,choice,groups,width,
+                               triton.next_power_of_2(width),tile)
         ctx.save_for_backward(out,mass,query,choice)
         ctx.mark_non_differentiable(mass)
         return read,out,mass
@@ -123,8 +124,9 @@ class Coalesce(torch.autograd.Function):
         ds = torch.empty_like(sums)
         du = torch.empty_like(grad_read, memory_format=torch.contiguous_format)
         dq = query.new_empty((rows//groups,groups,width))
-        _coalesce_bwd[(rows,)](sums,counts,query,choice,grad_read.contiguous(),grad_sums.contiguous(),
-                               ds,du,dq,groups,width,triton.next_power_of_2(width))
+        tile = 8 if rows%8 == 0 else 1
+        _coalesce_bwd[(rows//tile,)](sums,counts,query,choice,grad_read.contiguous(),grad_sums.contiguous(),
+                               ds,du,dq,groups,width,triton.next_power_of_2(width),tile)
         return ds,None,du,dq.sum(0)
 
 
