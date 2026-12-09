@@ -84,8 +84,6 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
-    conservative_residual: bool = False
-    conservative_fp32: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -93,14 +91,6 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
-        if self.conservative_fp32 and not self.conservative_residual:
-            raise ValueError('FP32 mass state requires conservative residual')
-        if self.conservative_residual and (
-                self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
-                or self.attention_kernel != 'original' or self.width < 2 or self.vanilla_value_embeddings
-                or self.writer_expiry or self.depth_regression or self.frame_transport or self.latent_feedback
-                or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Conservative residual requires ordinary vanilla with at least two channels')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -521,12 +511,6 @@ def future_prediction_sum(prediction, normalized_target, valid):
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
-        indices = None
-        if config.conservative_residual:
-            from nanochat.conservative_residual import cyclic_indices
-            stride = 1 << (index % (config.width - 1).bit_length())
-            indices = cyclic_indices(config.width, stride)
-        self.register_buffer('exchange_indices', indices, persistent=False)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
@@ -597,11 +581,6 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
-        if self.exchange_indices is not None:
-            from nanochat.conservative_residual import exchange
-            attn = self.attention_branch(x[0].to(cos.dtype), cos, sin, kv_cache)
-            x = exchange(x, attn)
-            return exchange(x, self.mlp_branch(x[0].to(cos.dtype)), self.exchange_indices)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -853,8 +832,7 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry
-                               or self.config.frame_transport or self.config.conservative_residual)
+        has_auxiliary_state = self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -869,9 +847,6 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
-        if self.config.conservative_residual:
-            from nanochat.conservative_residual import initial_state
-            x = initial_state(x.float() if self.config.conservative_fp32 else x)
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -922,9 +897,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.conservative_residual:
-            x = x[0].to(cos.dtype)
-        elif self.config.frame_transport:
+        if self.config.frame_transport:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)

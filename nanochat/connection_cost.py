@@ -34,12 +34,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
-    if getattr(c, 'conservative_residual', False):
-        # Arithmetic including one division per update, excluding tanh, clamps,
-        # BF16 casts and permutations as for the other residual estimates.
-        cost = batch*t*d*(3 + depth*(9 + 14))
-        ve_flops += cost
-        ve_component['conservative_residual'] = cost
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth

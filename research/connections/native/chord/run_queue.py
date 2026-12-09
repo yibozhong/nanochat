@@ -76,8 +76,6 @@ def train_args(s, *, smoke=False):
         flags += ['--attention-kernel', 'channel_normalized']
     if s['recipe'] in VANILLA_TRIALS:
         flags.append('--' + VANILLA_TRIALS[s['recipe']].replace('_', '-'))
-        if s['recipe'] == 'vanilla_conservative_residual' and s.get('mass_state_dtype') == 'float32':
-            flags.append('--conservative-fp32')
     if s.get('future_latent_lambda') is not None:
         if s.get('future_latent_target') != 'final_block_output':
             raise ValueError('Replay the same-layer objective with its pinned source commit')
@@ -227,12 +225,6 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial == 'conservative_residual':
-                    assert s['mass_exchange'] == 'local_attention_cyclic_ffn' and s['odds_bias_limit'] == .95
-                    assert not shape['vanilla_value_embeddings']
-                    assert shape['conservative_fp32'] == (s.get('mass_state_dtype') == 'float32')
-                    assert dict(shape, conservative_residual=False, conservative_fp32=False) == read(control/'config.json')['model']
-                    extra = 0
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
@@ -321,12 +313,7 @@ def finished(s, out, ckpt):
         return True
     if (out/'progress.json').exists():
         progress = read(out/'progress.json')
-        assert progress['run_id'] == s['run_id']
-        if progress['source'] != s:
-            from nanochat.conservative_residual import repair_parent
-            assert s.get('mass_precision_repair') and progress['source'] == repair_parent(s)
-            assert progress['step'] == s['mass_precision_repair']['step']
-            assert progress['tokens'] == progress['step'] * BATCH_TOKENS
+        assert progress['source'] == s and progress['run_id'] == s['run_id']
         assert all((ckpt/name).stat().st_size for name in ('latest.pt', 'best.pt'))
     return False
 
