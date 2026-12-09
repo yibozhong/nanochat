@@ -196,7 +196,6 @@ def preflight(s, directory):
             if vanilla_trial:
                 control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
                 control_source.pop('ce_gate')
-                control_source.pop('assignment_group_size', None)
                 control_source.pop('merge_family_tokenizer', None)
                 save(Path('source.json'), control_source)
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
@@ -232,17 +231,11 @@ def preflight(s, directory):
                     assert config['protocol']['merge_family_credit']['tokenizer_run'] == s['merge_family_tokenizer']
                     assert shape == read(control/'config.json')['model'] and not shape['vanilla_value_embeddings']
                     assert 'merge_family_credit' not in read(control/'config.json')['protocol']
-                if vanilla_trial == 'context_assignment':
-                    extra = 0
-                    assert not shape['vanilla_value_embeddings']
-                    assert config['protocol']['context_assignment']['group_size'] == s['assignment_group_size'] == 4
-                    assert 'context_assignment' not in read(control/'config.json')['protocol']
-                    assert all(math.isfinite(row['assignment_nll']) for row in rows)
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
                 assert config['parameters'] == control_params + extra
-                if vanilla_trial not in ('context_assignment', 'merge_family_credit'):
+                if vanilla_trial != 'merge_family_credit':
                     assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params,
