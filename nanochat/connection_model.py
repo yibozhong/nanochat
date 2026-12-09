@@ -89,15 +89,8 @@ class ConnectionConfig:
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
-    ffn_delayed_write: bool = False
 
     def __post_init__(self):
-        if self.ffn_delayed_write and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
-                or self.vanilla_value_embeddings or self.lexical_signature_values or self.writer_expiry
-                or self.frame_transport or self.depth_regression or self.latent_feedback
-                or self.future_latent_prediction or self.chord_attnres):
-            raise ValueError('Delayed FFN writes require the plain vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -518,7 +511,6 @@ def future_prediction_sum(prediction, normalized_target, valid):
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
-        self.delay_mode = 'source' if config.ffn_delayed_write else None
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
@@ -588,15 +580,7 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
-                frame_controls=None, delay_controls=None):
-        if delay_controls is not None and self.delay_mode != 'immediate':
-            from nanochat.delayed_write import distribute_write
-            x = x + self.attention_branch(x, cos, sin, kv_cache)
-            z = norm(x)
-            update = self.mlp(z)
-            pending = None if kv_cache is None else kv_cache.ffn_pending
-            return x + distribute_write(update, z, delay_controls, self.delay_mode,
-                                        pending, self.attn.layer_idx)
+                frame_controls=None):
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -742,13 +726,6 @@ class ConnectionModel(nn.Module):
             controls[::2, 1], controls[1::2, 1] = .35, -.35
             controls[:, 2] = -math.log(7)
             self.frame_controls = nn.Parameter(controls)
-        if config.ffn_delayed_write:
-            groups = 2 * config.heads
-            if config.width % groups:
-                raise ValueError('Delayed writes require evenly sized channel groups')
-            controls = torch.zeros(config.depth, groups, config.width // groups + 1)
-            controls[:, :, -1] = -math.log(3.)
-            self.delay_controls = nn.Parameter(controls)
         if config.writer_expiry:
             from nanochat.writer_expiry import permanent_read
             self.expiry_readout = permanent_read
@@ -883,8 +860,6 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
-            if self.config.ffn_delayed_write:
-                ve_args['delay_controls'] = self.delay_controls[i]
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -1025,8 +1000,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
-    if c.ffn_delayed_write:
-        routing.append(model.delay_controls)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:

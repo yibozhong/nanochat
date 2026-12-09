@@ -39,6 +39,8 @@
 - [ffn-depth-memory](ffn-depth-memory/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后共同验证点中，仅第 50 步低于 vanilla，改善 0.00156。其余 31 个点的 CE 均更高，到停止点高 0.02162。
   - **待验证** 本实验在 25.4% 预算结束，完整 1B 结果留空。
+- [ffn-delayed-write](ffn-delayed-write/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论**　从零训练的 32 个非零同点均优于普通 vanilla。最大优势出现在第 500 步（CE 降低 0.154871），最近一亿 tokens 的 13 个同点平均降低 0.011540。第 7,750 步候选为 3.718115，普通 vanilla 为 3.727936，改善 0.009821，按 0.06 门槛早停。H100 的同卡步时增加 0.69%，峰值 allocated 显存增加 264 MiB。[早停简表](../quarter-stops.csv)
 - [ffn-evidence-consumption](ffn-evidence-consumption/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 第 7,750 步（253,952,000 tokens），限制 FFN 自我强化的验证 CE 为 3.732864，普通 vanilla 为 3.727936，默认 Chord 为 3.637295。实验比 vanilla 高 0.004928，未达到至少降低 0.06 的门槛，作业已停止。初始化后的 32 个配对点中实验有 4 个领先；最近一亿 tokens 的 13 个点平均比 vanilla 高 0.005604。[早停简表](../quarter-stops.csv)
 - [ffn-overlap-credit](ffn-overlap-credit/REPORT.md) · 主动终止 1 · 已复核

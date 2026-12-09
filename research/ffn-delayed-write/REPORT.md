@@ -18,10 +18,26 @@ w 起始为零，b 初始为 −ln(3)，因此每组初始延迟四分之一的�
 
 Wu 等的动态卷积已在语言建模中根据当前接收位置选择卷积核，对历史状态加权。Primer 在因果预训练中对注意力的 Q、K、V 投影做深度卷积。RWKV 的 time-mix / channel-mix 也使用前一时刻的特征。空间可变滤波已有由源端决定分散位置及幅度的做法。本实验具体检验源位置能否提前分配一次 FFN 残差写入，使当前与未来两处的份额相加仍为原写入。检索了 causal LM pretraining、source-conditioned scatter convolution、FFN activation delay、token shift 及 future-position routing 的交叉文献，在核对的工作中未见该配对。[Dynamic Convolution](https://arxiv.org/abs/1901.10430) · [Primer](https://arxiv.org/abs/2109.08668) · [RWKV](https://arxiv.org/abs/2305.13048) · [Scattering and Gathering for Spatially Varying Blurs](https://arxiv.org/abs/2303.05687)
 
+已有因果模型也会跨位置传送特征。LFM2 使用门控短卷积混合词元；Context-Ready Transformer 把上一位置块输出与当前输入组合，用于修正当前词的初始表示。关于预先计算特征的工作还直接区分了两种解释：源位置可以专门为未来计算，也可能只是向未来提供了当前就有用的线索。本实验从每一层已有的 FFN 输出中扣下一个由源位置决定的份额，按固定时距送达。完整同权重的三种读出检验这种分配和单纯跨位置传递各自的作用。[LFM2](https://arxiv.org/abs/2511.23404) · [Context-Ready Transformer](https://arxiv.org/abs/2606.27538) · [Do Language Models Plan Ahead for Future Tokens?](https://arxiv.org/abs/2404.00859)
+
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-ffn-delayed-write-s42-1b](configs/330ea590.json) | 主动终止 | 253952000 | 3.71811 | -0.00982 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
+
+[完整验证曲线数据](curves.csv)
 
 <!-- sync:end -->
 
 <!-- agent:begin -->
+
+<!-- reviewed: 330ea590@主动终止@253952000@3.71811@-0.00982 -->
+
+**实测结论**　从零训练的 32 个非零同点均优于普通 vanilla。最大优势出现在第 500 步（CE 降低 0.154871），最近一亿 tokens 的 13 个同点平均降低 0.011540。第 7,750 步候选为 3.718115，普通 vanilla 为 3.727936，改善 0.009821，按 0.06 门槛早停。H100 的同卡步时增加 0.69%，峰值 allocated 显存增加 264 MiB。[早停简表](../quarter-stops.csv)
+
+**同权重干预**　在同一 eager 前向入口，按源词元分配、固定比例、全部立即写回的 dev CE 分别为 3.718348、4.029949、5.170120。去掉源词元对比例的调制，CE 上升 0.311601；把原本定时送达的内容全部写回当下，CE 上升 1.451772。模型使用了跨位置路径，并且对如何分配写入很敏感。独立训练的普通 vanilla 在早停点仅落后 0.009821。保留配置、曲线及 Git 实现 39dee7e，专属 checkpoint 按早停约定清理。
 
 <!-- agent:end -->

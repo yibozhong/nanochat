@@ -42,13 +42,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
-    delay_parameters = 0
-    if getattr(c, 'ffn_delayed_write', False):
-        delay_parameters = depth * (d + 2*c.heads)
-        # Per-channel local dot product with bias, then split, subtract and receive.
-        cost = 5*batch*t*depth*d
-        ve_component['ffn_delayed_write'] = cost
-        ve_flops += cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
@@ -294,10 +287,9 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         predictor_flops = 2 * batch * t * params
         forward += predictor_flops
         ve_component['future_latent_predictors'] = predictor_flops
-    extra_parameters = ve_parameters + expiry_parameters + frame_parameters + delay_parameters
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
-        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=extra_parameters) if extra_parameters else {}),
+        **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters) if ve_layers or expiry_parameters or frame_parameters else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')

@@ -202,7 +202,6 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-transport', action='store_true', default=None)
-    p.add_argument('--ffn-delayed-write', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
     p.add_argument('--lexical-signature-values', action='store_true', default=None)
@@ -305,8 +304,6 @@ def main():
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
-    if a.ffn_delayed_write is None:
-        a.ffn_delayed_write = bool(a.resume and state['config'].get('ffn_delayed_write'))
     if a.writer_expiry is None:
         a.writer_expiry = a.expiry_horizon_read or bool(a.resume and state['config'].get('writer_expiry'))
     if a.lexical_signature_values is None:
@@ -319,7 +316,7 @@ def main():
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
-    c=ConnectionConfig(**shape, frame_transport=a.frame_transport, ffn_delayed_write=a.ffn_delayed_write,
+    c=ConnectionConfig(**shape, frame_transport=a.frame_transport,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
@@ -395,8 +392,6 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') == 'frame_transport'):
         p.error('Frame transport differs from submission manifest')
-    if a.formal_training and c.ffn_delayed_write != (source.get('model_variant') == 'ffn_delayed_write'):
-        p.error('Delayed FFN writes differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') == 'expiry_horizon_read'):
         p.error('Expiry horizon read differs from submission manifest')
     if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read')):
@@ -738,22 +733,6 @@ def main():
             vanilla_ce = baseline_ce[step*BATCH_TOKENS]
             metrics.update({'dev/vanilla_ce':vanilla_ce, 'dev/ce_minus_vanilla':dev-vanilla_ce})
             print(f'PAIRED_DEV step={step} ce={dev:.8f} vanilla={vanilla_ce:.8f} delta={dev-vanilla_ce:+.8f}', flush=True)
-        if c.ffn_delayed_write and (step == a.steps or (a.formal_training and step == 7750)):
-            with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
-                paired = build_connection_model(c).prepare(compile_blocks=False)
-                paired.load_state_dict(model.state_dict(), strict=True)
-                comparisons = {}
-                for mode in ('source', 'fixed', 'immediate'):
-                    for block in paired.blocks:
-                        block.delay_mode = mode
-                    measured, _ = evaluate(paired, data, microbatch=a.microbatch)
-                    assert math.isfinite(measured)
-                    comparisons[mode] = measured
-                del paired
-            assert abs(comparisons['source'] - dev) < .005
-            json_write(out/f'ffn-delay-{step}.json', dict(step=step, run_id=run_id,
-                       compiled_ce=dev, paired_ce=comparisons))
-            metrics.update({f'dev/ffn_{key}_ce': value for key, value in comparisons.items()})
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:
