@@ -86,12 +86,18 @@ class ConnectionConfig:
     expiry_horizon_read: bool = False
     frame_transport: bool = False
     prefix_frame_ffn: bool = False
+    readout_inverse_feedback: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.readout_inverse_feedback and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.streams != 1 or self.attention_kernel != 'original'
+                or self.vanilla_value_embeddings or self.writer_expiry or self.frame_transport or self.prefix_frame_ffn
+                or self.depth_regression or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Inverse readout feedback requires ordinary vanilla')
         if self.prefix_frame_ffn and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.streams != 1 or self.width % 8
                 or self.attention_kernel != 'original' or self.vanilla_value_embeddings or self.writer_expiry
@@ -941,6 +947,9 @@ class ConnectionModel(nn.Module):
         if class_ids is not None:
             from nanochat.procedural_objective import task_logits
             return task_logits(h, w, class_ids)
+        if self.config.readout_inverse_feedback and self.training and torch.is_grad_enabled() and h.requires_grad:
+            from nanochat.readout_inverse_feedback import readout_input
+            h = readout_input(h, w)
         if targets is None or dense:
             logits = 15 * torch.tanh(F.linear(h, w).float() / 15)
             if targets is None:
