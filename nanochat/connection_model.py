@@ -84,6 +84,7 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
+    observation_residual: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -91,6 +92,12 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.observation_residual and (
+                self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
+                or self.attention_kernel != 'original' or self.width % 2 or self.vanilla_value_embeddings
+                or self.writer_expiry or self.depth_regression or self.frame_transport or self.latent_feedback
+                or self.future_latent_prediction or self.chord_attnres):
+            raise ValueError('Observation residual requires ordinary vanilla with even width')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -511,6 +518,8 @@ def future_prediction_sum(prediction, normalized_target, valid):
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
+        self.observation_residual = config.observation_residual
+        self.isotropic_observations = False
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
@@ -581,6 +590,11 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
+        if self.observation_residual:
+            from nanochat.observation_residual import observe
+            write = self.attention_branch(x[0].to(cos.dtype), cos, sin, kv_cache)
+            x = observe(x, write, self.isotropic_observations)
+            return observe(x, self.mlp_branch(x[0].to(cos.dtype)), self.isotropic_observations)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -832,7 +846,8 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
+        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry
+                               or self.config.frame_transport or self.config.observation_residual)
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -847,6 +862,9 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
+        if self.config.observation_residual:
+            from nanochat.observation_residual import initial_state
+            x = initial_state(x)
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -897,7 +915,9 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport:
+        if self.config.observation_residual:
+            x = x[0].to(cos.dtype)
+        elif self.config.frame_transport:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
