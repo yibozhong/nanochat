@@ -111,3 +111,27 @@ def test_decoder_parameters_causality_and_cache(gpu):
     model(ids, labels).backward()
     grad = model.arc_controls.grad
     assert torch.isfinite(grad).all() and grad.abs().sum((1, 2, 3)).min() > 0
+
+
+def test_fused_read_matches_overlap_for_duplicate_knots_and_partial_tiles(gpu):
+    from nanochat.arc_interval import overlap_read
+
+    for dtype in (torch.float32, torch.bfloat16):
+        xs = tuple(torch.randn(1, 7, 30, device='cuda', dtype=dtype).requires_grad_() for _ in range(4))
+        # Three groups of width ten, 21 rows. Duplicate a vertex between knots.
+        vertices = (xs[0], xs[1], xs[1], xs[2], xs[3])
+        knots = distances(tuple(x.float() for x in vertices), 3)
+        left = torch.full((1, 7, 3), .13, device='cuda', requires_grad=True)
+        width = torch.full_like(left, .64, requires_grad=True)
+        got = read(vertices, knots, left, width)
+        want = overlap_read(vertices, knots, left, width)
+        torch.testing.assert_close(got.float(), want.float(), rtol=.008, atol=.002)
+        grad = torch.randn_like(got).float()
+        args = (*xs, left, width)
+        g_out = torch.autograd.grad((got.float()*grad).sum(), args, retain_graph=True)
+        w_out = torch.autograd.grad((want.float()*grad).sum(), args)
+        for gv, wv in zip(g_out, w_out):
+            if dtype==torch.float32:
+                torch.testing.assert_close(gv, wv, rtol=1e-4, atol=3e-5)
+            else:
+                assert (gv.float()-wv.float()).norm() < .025*wv.float().norm()+1e-5

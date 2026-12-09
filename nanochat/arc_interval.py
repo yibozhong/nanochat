@@ -22,7 +22,7 @@ def bounds(endpoint, controls):
     return left, width
 
 
-def read(vertices, distances, left, width):
+def overlap_read(vertices, distances, left, width):
     """Integrate path displacement over [left, left+width] in normalized arc length."""
     groups = left.size(-1)
     total = distances[-1]
@@ -43,6 +43,14 @@ def read(vertices, distances, left, width):
     first = vertices[0].float().unflatten(-1, (groups, -1))
     selected = first + (mixed + previous.unsqueeze(-1)*raw) / width.unsqueeze(-1)
     return torch.where((total > 0).unsqueeze(-1), selected, raw).flatten(-2).to(vertices[-1].dtype)
+
+
+
+def read(vertices, distances, left, width):
+    if vertices[0].is_cuda:
+        from nanochat.arc_interval_kernels import IntervalRead
+        return IntervalRead.apply(left, width, *vertices, *distances)
+    return overlap_read(vertices, distances, left, width)
 
 
 def advance(state, update, controls):

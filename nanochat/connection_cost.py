@@ -40,9 +40,9 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         reads = sites - 1
         segments = sites*(sites+1)//2 - 1
         arc_parameters = reads*2*(d + groups)
-        # Distance per write, two grouped queries per read, and a vector
-        # multiply-add for each earlier segment in the overlap form.
-        cost = batch*t*(sites*(3*d+2*groups) + reads*(11*d+12*groups) + segments*(2*d+8*groups))
+        # One length per write; two grouped queries and two interpolated
+        # endpoints per read. Locating the endpoints scans scalar knots.
+        cost = batch*t*(sites*(3*d+2*groups) + reads*(18*d+12*groups) + segments*10*groups)
         ve_flops += cost
         ve_component['arc_interval'] = cost
     secant_parameters = 0
