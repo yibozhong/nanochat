@@ -38,6 +38,7 @@
 - [ffn-depth-memory](ffn-depth-memory/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 32 个训练后共同验证点中，仅第 50 步低于 vanilla，改善 0.00156。其余 31 个点的 CE 均更高，到停止点高 0.02162。
   - **待验证** 本实验在 25.4% 预算结束，完整 1B 结果留空。
+- [ffn-evidence-consumption](ffn-evidence-consumption/REPORT.md) · 主动终止 1 · 待 Agent 复核结论
 - [frame-transport](frame-transport/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，123 个低于普通 vanilla。对照组（球面单流）共 124 个配对点，实验在其中 123 个点领先。1B 终点对普通 vanilla 的改善为 0.059228，占默认 Chord 对 vanilla 改善的 63.65%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
