@@ -42,6 +42,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_cost = batch*t*sites*(28*d+46)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
+    if getattr(c, 'event_age_ffn', False):
+        # Estimate for three gain products/sums per FFN channel, plus the event clocks.
+        age_cost = batch*t*depth*(6*4*d + 32*16)
+        ve_component['event_age_ffn'] = age_cost
+        ve_flops += age_cost
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
