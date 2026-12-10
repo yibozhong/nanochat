@@ -11,7 +11,10 @@
 
 Expire-Span 学习跨序列位置的记忆时长。DepthSSD 学习跨网络深度的信息传播。本次核查没有找到直接匹配这组「固定／每个写入层学习／由写入内容预测连续的有限深度寿命，保留永久份额」的现代预训练比较。[Expire-Span](https://proceedings.mlr.press/v139/sukhbaatar21a.html) · [DepthSSD](https://proceedings.colm.cc/paper_files/paper/2026/file/c48dcd605cfb17d5b4f94ce106a915f7-Paper-Conference.pdf) · [固定四次对照](../expiry-horizon-read/REPORT.md)
 
-<!-- sync:summary-only -->
+## 同一预算下的速度优化
+
+旧实现分开计算寿命门、两次到期投递、状态更新和下一次读取，中间的短消息、四维状态中的临时读数和梯度多次进出显存。优化版本 4fe44a8 在一次 Triton 写入中完成分配、投递、状态更新与下一读者的加权输入，反向传播重算两个门并一次归约参数梯度。队列初始清零合并发起。两版寿命分配、BF16 状态、FP32 队列和损失口径相同。H 卡分配内选择线程分组，再用独立的普通 vanilla 端到端短测判定 15% 开销门槛。上一次的同卡测量保存在 [首次速度预检](preflight-comparison.json)。
+
 <!-- sync:begin -->
 <!-- sync:end -->
 <!-- agent:begin -->
