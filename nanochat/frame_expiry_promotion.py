@@ -45,17 +45,20 @@ def block_forward(block,state,cos,sin,kv_cache,frame,expiry,gains):
 def timing_control(model, data, batch):
     from nanochat.packed_training import evaluate
     compiled=model.compiled_steps
+    settings=[(block.fuse_frame_expiry,block.promotion_evidence) for block in model.blocks]
     model.compiled_steps=None
     try:
         values={}
         for timing in ('early','late'):
             for block in model.blocks:
+                block.fuse_frame_expiry=False
                 block.promotion_evidence=timing
             values[timing],tokens=evaluate(model,data,microbatch=batch)
             assert tokens==131072
         return dict(tokens=tokens,early_ce=values['early'],late_ce=values['late'],
                     early_minus_late=values['early']-values['late'],l1_fraction=.25)
     finally:
-        for block in model.blocks:
-            block.promotion_evidence='late'
+        for block,(fused,timing) in zip(model.blocks,settings):
+            block.fuse_frame_expiry=fused
+            block.promotion_evidence=timing
         model.compiled_steps=compiled
