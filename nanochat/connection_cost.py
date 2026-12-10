@@ -43,6 +43,8 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         if c.writer_expiry:
             # Full-branch RMS plus the grouped permanent projection; the head reads h directly.
             frame_cost += batch*t*(sites*(4*d+2*groups)-4*d)
+        if c.frame_message_transport:
+            frame_cost += batch*t*sites*(55*d+32)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
     forward=projections+head+attention+ve_flops

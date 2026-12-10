@@ -85,12 +85,15 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
+    frame_message_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
     depth_slope_values: bool = False
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.frame_message_transport and not (self.frame_transport and self.expiry_horizon_read):
+            raise ValueError('frame-message-transport requires the frame and finite-lifetime reader')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -524,6 +527,8 @@ class ConnectionBlock(Block):
                                or (config.chord_component_gates and self.residual_mode == 'lookahead_only'))
         self.compiled_attention = self.compiled_mlp = None
         self.fuse_frame_expiry = False
+        self.frame_message_transport = config.frame_message_transport
+        self.message_rotation = .25
         if config.residual_mode != 'vanilla':
             from nanochat.momentum import residual_update
             self.attn_residual = residual_update(config, fixed_unit_mu=index == 0 and config.fixed_first_attention_mu)
@@ -586,6 +591,9 @@ class ConnectionBlock(Block):
                 frame_controls=None):
         if frame_controls is not None and expiry_controls is not None:
             from nanochat.frame_write_expiry import normalized_read, write
+            if self.frame_message_transport:
+                from nanochat.frame_message_transport import block_forward
+                return block_forward(self, x, cos, sin, kv_cache, frame_controls, expiry_controls, horizon_gains)
             query = normalized_read(x, frame_controls[0], horizon_gains[0], fused=self.fuse_frame_expiry)
             attention = self.attn(query, None, (cos, sin), (-1, 0), kv_cache)
             x = write(x, attention, frame_controls[0], expiry_controls[0], fused=self.fuse_frame_expiry)

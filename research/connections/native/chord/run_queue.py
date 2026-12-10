@@ -225,7 +225,7 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial == 'frame_write_expiry':
+                if vanilla_trial in ('frame_write_expiry','frame_message_transport'):
                     assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites + sites*2*(d+groups) + (sites-1)*2*d
@@ -327,6 +327,16 @@ def main(run_id, recipe):
     runs = manifest_runs(read(ROOT/'source.json'), run_id, recipe)
     suite = recipe in SUITES
     folders = [RESULTS/s['run_id'] if suite else RESULTS for s in runs]
+    if recipe == 'vanilla_frame_message_transport':
+        result = RESULTS/'transport-screen.json'
+        if not result.exists():
+            subprocess.run([sys.executable,'-m','research.connections.frame_message_screen',str(result)],
+                           env=dict(environment(runs[0]), WANDB_MODE='disabled'),check=True,timeout=1200)
+        screen = read(result)
+        assert screen['run_id'] == run_id and screen['parent'] == runs[0]['parent_frame_expiry']
+        if not screen['passed']:
+            print('TRANSPORT_SCREEN_STOP', run_id, flush=True)
+            return 0
     reports = [preflight(s, folder) for s, folder in zip(runs, folders)]
     if recipe == SUITE:
         ref = reports[0]['first_gradients']['output_projection_norms']
