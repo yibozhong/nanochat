@@ -24,7 +24,32 @@ Expire-Span 学习跨序列位置的记忆时长。DepthSSD 学习跨网络深�
 
 两版随后各自从零开始 1B 正式训练，首步均处理 32,768 tokens，loss 为 10.397918。第 7,750 步按同 token 验证 CE 判定是否继续。
 
+## 25% 配对结果
+
+<!-- duration-result-e03a418a -->
+<!-- duration-result-c97e4cae -->
+
+两版均在第 7,750 步、253,952,000 tokens 触发早停。普通 vanilla 同点验证 CE 为 3.727936，过线需要改善至少 0.06。
+
+| 寿命设置 | 验证 CE | 较 vanilla 降低 | 相对固定四次的 CE 差 |
+|---|---:|---:|---:|
+| 固定四次 | 3.668474 | 0.059462 | — |
+| 每个子层学一个寿命 | 3.674412 | 0.053523 | +0.005939 |
+| 按 token 内容预测 | 3.668944 | 0.058991 | +0.000471 |
+
+在本次 seed 42 配对中，按 token 预测比层共享低 0.005468，与固定四次相差 0.000471。冻结内容版的权重，在相同位置跨样本交换预测寿命，131,072 个 dev tokens 上的 CE 从 3.668929 升到 3.677985（+0.009055）。这说明该模型已经利用内容与寿命的对应关系。本次两种放开寿命的做法均未在同点超过固定四次。[层共享诊断](e03a418a-comparison.json) · [按 token 诊断](c97e4cae-comparison.json)
+
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-expiry-layer-duration-s42-1b](configs/e03a418a.json) | 主动终止 | 253952000 | 3.67441 | -0.05352 | a2793a7e |
+| [vanilla-expiry-token-duration-s42-1b](configs/c97e4cae.json) | 主动终止 | 253952000 | 3.66894 | -0.05899 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
 <!-- agent:begin -->
 
