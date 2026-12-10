@@ -32,11 +32,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             ve_flops -= batch*t*depth*(8*d+9*groups)
             cost -= batch*t*depth*(8*d+9*groups)
             expiry_parameters -= depth*2*(d+groups)
-        if c.expiry_private_kv:
-            # Four pending-message subtractions and a second RMSNorm at noninitial attention sites.
-            public_cost = batch*t*(depth-1)*8*d
-            ve_component['expiry_private_kv'] = public_cost
-            ve_flops += public_cost
         ve_component['writer_expiry'] = cost
         if c.expiry_horizon_read:
             reads = 2*depth - 1

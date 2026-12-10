@@ -32,7 +32,6 @@ VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_frame_write_expiry': 'frame_write_expiry',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
-                  'vanilla_expiry_private_kv': 'expiry_private_kv',
                   'vanilla_expiry_typed_ffn': 'expiry_typed_ffn',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
                   'vanilla_lexical_depth_observation': 'lexical_depth_observation',
@@ -114,17 +113,14 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     if recipe == 'vanilla_frame_write_expiry':
         source.update(frame_control='2d390a25', expiry_horizon_control='1c26e3e8',
                       rotation_normalization='full_branch_rms', permanent_readout='first_frame_axis')
-    if recipe == 'vanilla_expiry_private_kv':
-        source.update(expiry_horizon_control='1c26e3e8', kv_read='permanent', query_read='horizon',
-                      probe_checkpoint='osdf:///chtc/staging/y/yzhong239/nanochat-checkpoints/nanochat-1b-expiry-horizon-read--vanilla-expiry-horizon-read-s42-1b/train-9323608.0-checkpoints.tar')
     if recipe == 'vanilla_expiry_typed_ffn':
         source.update(expiry_horizon_control='1c26e3e8', ffn_lifetime_fractions=[0.25, 0.25, 0.5],
                       ffn_lifetime_assignment='pre_projection_neuron_groups')
-    if recipe in ('vanilla_expiry_horizon_read', 'vanilla_frame_write_expiry', 'vanilla_expiry_private_kv', 'vanilla_expiry_typed_ffn'):
+    if recipe in ('vanilla_expiry_horizon_read', 'vanilla_frame_write_expiry', 'vanilla_expiry_typed_ffn'):
         if vanilla_value_embeddings:
             raise ValueError('The expiry horizon trial is paired on the plain vanilla backbone')
         source.update(writer_expiry_control='1f957f89', horizon_bins=[[1], [2,3,4]])
-    if VANILLA_TRIALS.get(recipe) in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry', 'expiry_private_kv', 'expiry_typed_ffn'):
+    if VANILLA_TRIALS.get(recipe) in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry', 'expiry_typed_ffn'):
         source.update(vanilla_value_embeddings=vanilla_value_embeddings, expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
     if recipe == 'vanilla_lexical_depth_observation':
         source.update(depth_slope_control='5227dfb4', lexical_capacity_control='ff02097b',
@@ -309,8 +305,6 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         line = line.replace('nanochat-depth-diagnostic', key)
         if line.startswith('transfer_input_files'):
             line = line.replace('bundles/gate-data.tar,bundles/inputs.sha256', data['data_uri']+','+str(HOME/'.netrc'))
-            if source.get('probe_checkpoint'):
-                line += ',' + source['probe_checkpoint']
         elif large_checkpoints and line.startswith('request_memory'):
             line = 'request_memory = 32GB'
         elif large_checkpoints and line.startswith('gpus_minimum_memory'):

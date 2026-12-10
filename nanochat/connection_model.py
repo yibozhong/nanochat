@@ -84,7 +84,6 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
-    expiry_private_kv: bool = False
     expiry_typed_ffn: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
@@ -93,11 +92,10 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
-        if self.expiry_private_kv or self.expiry_typed_ffn:
-            if not self.expiry_horizon_read or self.frame_transport or (self.expiry_private_kv and self.expiry_typed_ffn):
-                raise ValueError('Select one expiry experiment on the ordinary horizon-read backbone')
-            if self.expiry_typed_ffn and self.ffn_width % 4:
-                raise ValueError('Typed FFN expiry needs four equal neuron quarters')
+        if self.expiry_typed_ffn and (not self.expiry_horizon_read or self.frame_transport):
+            raise ValueError('This expiry experiment requires the ordinary horizon-read backbone')
+        if self.expiry_typed_ffn and self.ffn_width % 4:
+            raise ValueError('Typed FFN expiry needs four equal neuron quarters')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -520,10 +518,7 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
-        self.expiry_private_kv = config.expiry_private_kv
         self.expiry_typed_ffn = config.expiry_typed_ffn
-        self.expiry_query_fraction = 1.
-        self.expiry_kv_fraction = 0.
         self.expiry_merge_ffn = False
         self.variant = config.variant
         self.residual_mode = config.residual_mode
@@ -611,13 +606,7 @@ class ConnectionBlock(Block):
             from nanochat.writer_expiry import horizon_read, write
             attn_gain, mlp_gain = (None, None) if horizon_gains is None else horizon_gains
             local = horizon_read(x, attn_gain)
-            if self.expiry_private_kv and attn_gain is not None:
-                from nanochat.expiry_visibility import attention_inputs
-                query, public = attention_inputs(x, local, self.expiry_query_fraction, self.expiry_kv_fraction)
-                features = self.attn.output_features(query, None, (cos,sin), (-1,0), kv_cache, kv_input=public)
-                update = self.attn.c_proj(features)
-            else:
-                update = self.attn(norm(local), ve, (cos,sin), (-1,0), kv_cache)
+            update = self.attn(norm(local), ve, (cos,sin), (-1,0), kv_cache)
             x = write(x, update, expiry_controls[0])
             mlp_input = horizon_read(x, mlp_gain)
             if self.expiry_typed_ffn:

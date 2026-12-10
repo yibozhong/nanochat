@@ -114,9 +114,6 @@ def preflight(s, directory):
     if vanilla_trial:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', f'tests/test_{vanilla_trial}.py'],
                        env=env, check=True, timeout=900)
-    if vanilla_trial == 'expiry_private_kv':
-        subprocess.run([sys.executable, '-m', 'research.connections.expiry_visibility_probe',
-                        str(directory/'parent-visibility.json')], env=env, check=True, timeout=900)
     if channel_normalized:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_channel_normalized_attention.py'],
                        env=env, check=True, timeout=1200)
@@ -228,10 +225,10 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial in ('expiry_private_kv', 'expiry_typed_ffn'):
+                if vanilla_trial == 'expiry_typed_ffn':
                     assert shape['writer_expiry'] and shape['expiry_horizon_read'] and not shape['vanilla_value_embeddings']
                     assert not shape['frame_transport']
-                    gates = sites if vanilla_trial == 'expiry_private_kv' else shape['depth']
+                    gates = shape['depth']
                     extra = gates*2*(d+groups) + (sites-1)*2*d
                 if vanilla_trial == 'frame_write_expiry':
                     assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']

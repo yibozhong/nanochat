@@ -380,10 +380,11 @@ def review_ended(folder, stamp, rows):
     atomic(report, a + start + '\n\n' + body + '\n\n' + end + b)
 
 
-def include_archived_runs(records, root):
+def include_archived_runs(records, root, *, index=None):
     """Restore frozen 1B results even when the original W&B runs are unavailable."""
-    archive = root/'legacy-chord-1b'
-    index = archive/'runs.json'
+    if index is None:
+        index = root/'legacy-chord-1b'/'runs.json'
+    archive = index.parent
     if not index.exists():
         return records
     facts = json.loads(index.read_text())
@@ -439,6 +440,8 @@ def restore_quarter_stops(records, root):
 
 
 def publish(records, root, reviewer=None, *, synced_at=None):
+    for index in sorted(root.glob('*/manual-stops.json')):
+        records = include_archived_runs(records, root, index=index)
     records = restore_quarter_stops(include_archived_runs(records, root), root)
     # A research question can be re-paired after launch. Keep the training manifest intact.
     pairings = root/'analysis_baselines.json'
