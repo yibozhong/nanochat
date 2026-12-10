@@ -133,11 +133,62 @@ def history(run, cache, refresh):
     return points
 
 
-def fetch(jobs, cache, refresh=False):
+def remove_quarter_stops(runs, root, jobs):
+    """Remove only runs with an archived, matched quarter-budget stop receipt."""
+    index = root/'quarter-stops.csv'
+    if not index.is_file():
+        return set()
+    with index.open() as handle:
+        facts = {row['run_id']: row for row in csv.DictReader(handle)}
+    removed = set()
+    for run in runs:
+        fact = facts.get(run.id)
+        if fact is None:
+            continue
+        source = run.config.get('source', {})
+        if (run.group != fact['group'] or source.get('run_id') != run.id
+                or source.get('wandb_project') != PROJECT or not source.get('formal_training')
+                or run.summary.get('complete') is True
+                or (run.summary.get('tokens') or 0) > int(fact['tokens'])):
+            raise ValueError(f'{run.id}: remote run disagrees with archived gate result')
+        folder = root/fact['group']
+        cfg = json.loads((folder/'configs'/f'{run.id}.json').read_text())['source']
+        if (cfg['run_id'], cfg['group'], cfg['wandb_project'], cfg['plan']) != (
+                run.id, run.group, PROJECT, source.get('plan')):
+            raise ValueError(f'{run.id}: archived run identity mismatch')
+        stop = json.loads((jobs/cfg['plan']/'STOPPED.json').read_text())
+        step, tokens = int(fact['step']), int(fact['tokens'])
+        ce, baseline, threshold = (float(fact[k]) for k in ('validation_ce','baseline_ce','min_improvement'))
+        gate = cfg['ce_gate']
+        if (stop.get('passed') is not False or stop['run_id'] != run.id
+                or stop['step'] != step or step != gate['step']
+                or stop['tokens'] != tokens or tokens != step*cfg['batch_tokens']
+                or stop['baseline_run'] != fact['baseline_run'] or cfg['baseline_run'] != fact['baseline_run']
+                or stop['validation_ce'] != ce or stop['baseline_ce'] != baseline
+                or stop['min_improvement'] != threshold or gate['min_improvement'] != threshold
+                or threshold <= 0 or not baseline - ce < threshold
+                or not math.isclose(baseline - ce, float(fact['improvement']), abs_tol=1e-12)):
+            raise ValueError(f'{run.id}: local receipt does not confirm the archived gate failure')
+        with (folder/'curves.csv').open() as handle:
+            points = {int(p['tokens']): float(p['validation_ce']) for p in csv.DictReader(handle)
+                      if p['run_id'] == run.id}
+        if not points or max(points) != tokens or not math.isclose(points[tokens], ce, abs_tol=1e-7):
+            raise ValueError(f'{run.id}: local validation curve does not match the gate')
+        run.delete()
+        removed.add(run.id)
+        print(f'Removed quarter-gate run {PROJECT}/{run.id}', flush=True)
+    return removed
+
+
+def fetch(jobs, cache, refresh=False, *, archive=None):
     import wandb
     local = scheduler_states(jobs)
     records = []
-    for run in wandb.Api(timeout=90).runs(f'{ENTITY}/{PROJECT}', per_page=100):
+    runs = list(wandb.Api(timeout=90).runs(f'{ENTITY}/{PROJECT}', per_page=100))
+    removed = remove_quarter_stops(runs, archive, jobs) if archive is not None else set()
+    for run in runs:
+        if run.id in removed:
+            continue
         points = history(run, cache, refresh)
         records.append(make_record(run.id, run.name, run.group, run.state, run.config, run.summary,
                                    points, local.pop(run.id, {})))
@@ -494,7 +545,7 @@ def main():
     lock.parent.mkdir(exist_ok=True,parents=True)
     with lock.open('a') as handle:
         fcntl.flock(handle,fcntl.LOCK_EX)
-        records = fetch(args.jobs_dir, lock.parent/PROJECT, args.refresh)
+        records = fetch(args.jobs_dir, lock.parent/PROJECT, args.refresh, archive=REPO/'research')
         def reviewer(folder, stamp, rows):
             retry = lock.parent/(folder.name+'.retry')
             if retry.exists():
