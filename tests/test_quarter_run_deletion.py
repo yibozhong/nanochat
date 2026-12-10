@@ -34,6 +34,13 @@ class QuarterRunDeletion(unittest.TestCase):
         self.curve = folder/'curves.csv'
         self.curve.write_text('run_id,tokens,validation_ce\ntrial1,253952000,3.71\n')
 
+    def test_distinct_primary_and_quarter_baselines(self):
+        source = self.run.config['source']
+        source.update(baseline_run='chord', gate_baseline_run='vanilla')
+        (self.root/'candidate/configs/trial1.json').write_text(json.dumps({'source': source}))
+        self.assertEqual(remove_quarter_stops([self.run], self.root, self.jobs), {'trial1'})
+        self.run.delete.assert_called_once()
+
     def test_deletes_archived_failure_only(self):
         other = Mock(id='vanilla')
         self.assertEqual(remove_quarter_stops([other, self.run], self.root, self.jobs), {'trial1'})

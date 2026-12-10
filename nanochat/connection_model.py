@@ -82,6 +82,7 @@ class ConnectionConfig:
     chord_soft_force_tau: float = 0.0
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
+    chord_expiry: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
@@ -200,6 +201,13 @@ class ConnectionConfig:
             raise ValueError('Token chord gates require positive split steps and learned velocity decay')
         if self.chord_state_dtype is None:
             self.chord_state_dtype = 'bfloat16' if supported_six_geometry else 'float32'
+        if self.chord_expiry and (self.residual_dynamics != 'ngpt_lookahead' or self.architecture != 'vanilla'
+                or self.variant != 'baseline' or self.chord_six_controls != 'learned_dynamic'
+                or not self.chord_update_based or self.chord_soft_force_tau != .05
+                or self.chord_state_dtype != 'bfloat16' or self.velocity_init != 'token'
+                or self.chord_velocity_geometry != 'project_only' or self.width % (2*self.heads)
+                or self.chord_attnres or self.writer_expiry or self.frame_transport or self.vanilla_value_embeddings):
+            raise ValueError('Chord expiry uses the default token-dependent Chord backbone')
         if (self.fuse_chord_read_norm or self.recompute_chord_force) and (
                 self.chord_state_dtype != 'bfloat16' or not supported_six_geometry):
             raise ValueError('Fused Chord reads require BF16 and a supported velocity geometry')
@@ -708,15 +716,16 @@ class ConnectionModel(nn.Module):
             controls[::2, 1], controls[1::2, 1] = .35, -.35
             controls[:, 2] = -math.log(7)
             self.frame_controls = nn.Parameter(controls)
-        if config.writer_expiry:
-            from nanochat.writer_expiry import permanent_read
-            self.expiry_readout = permanent_read
+        if config.writer_expiry or config.chord_expiry:
+            if config.writer_expiry:
+                from nanochat.writer_expiry import permanent_read
+                self.expiry_readout = permanent_read
             groups = 2*config.heads
             data = torch.zeros(2*config.depth, groups, 2, config.width//groups + 1)
             data[:,:,0,-1] = -math.log(3)
             data[:,:,1,-1] = -math.log(2)
             self.expiry_controls = nn.Parameter(data)
-            if config.expiry_horizon_read:
+            if config.expiry_horizon_read or config.chord_expiry:
                 # The first attention site has no outstanding writes.
                 self.horizon_gains = nn.Parameter(torch.zeros(2*config.depth-1, 2, config.width))
         self.prediction_sum = future_prediction_sum
@@ -919,9 +928,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.frame_transport:
         routing.append(model.frame_controls)
-    if c.writer_expiry:
+    if c.writer_expiry or c.chord_expiry:
         routing.append(model.expiry_controls)
-        if c.expiry_horizon_read:
+        if c.expiry_horizon_read or c.chord_expiry:
             routing.append(model.horizon_gains)
     if model.stream_head is not None:
         routing.extend(model.stream_head.parameters())

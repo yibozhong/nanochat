@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, save
+from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
 from nanochat.experiment_logging import PROJECT
 
 ROOT = Path('..')
@@ -46,6 +46,9 @@ def manifest_runs(manifest, run_id, recipe):
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
         if s['recipe'] in ABLATION_ARGS or s['recipe'] in TOKEN_COMPONENTS:
             assert s['model_args'] == chord_args(s['recipe'])
+        if s['recipe'] == 'chord_expiry':
+            assert s['chord_expiry'] and s['model_args'] == chord_args('chord_next_bf16') + ['--chord-expiry']
+            assert (s['baseline_run'], s['gate_baseline_run']) == ('7337b20d', 'a2793a7e')
         if s['recipe'] in CHORD_ARGS:
             geometry = args['chord-velocity-geometry']
             assert geometry == s.get('chord_velocity_geometry', geometry)
@@ -98,6 +101,11 @@ def train_args(s, *, smoke=False):
             '--microbatch', str(s['microbatch']), '--data-dir', '../data']
 
 
+def expiry_control(s, recipe):
+    data = dict(data_uri=s['data_uri'], manifest=dict(dataset_revision=s['dataset_revision'], tokenizer=s['tokenizer']))
+    return make_source(recipe, s['plan'], 0, s['group'], recipe, 'self', s['commit'], data)
+
+
 def preflight(s, directory):
     marker = directory/'preflight.json'
     if marker.exists():
@@ -110,6 +118,10 @@ def preflight(s, directory):
     env = dict(environment(s), WANDB_MODE='disabled')
     future_prediction = s.get('future_latent_lambda') is not None
     channel_normalized = bool(s.get('channel_normalized_attention'))
+    chord_expiry = s['recipe'] == 'chord_expiry'
+    if chord_expiry:
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_chord_expiry.py'],
+                       env=env, check=True, timeout=900)
     vanilla_trial = VANILLA_TRIALS.get(s['recipe'])
     if vanilla_trial:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', f'tests/test_{vanilla_trial}.py'],
@@ -151,7 +163,7 @@ def preflight(s, directory):
     # Diagnostic checkpoints and optimizer state live only in scratch.
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='residual-smoke-') as tmp:
         out = Path(tmp)
-        paired_run = bool(lookahead_strength) or future_prediction or channel_normalized or bool(vanilla_trial)
+        paired_run = bool(lookahead_strength) or future_prediction or channel_normalized or bool(vanilla_trial) or chord_expiry
         nsteps = 40 if paired_run else 4
         args = [*train_args(s, smoke=True), '--output-dir', tmp, '--steps', str(nsteps), '--run-id', 'smoke-'+s['run_id']]
         first_stop = 1 if s.get('procedural') else 2
@@ -193,6 +205,9 @@ def preflight(s, directory):
         if paired_run:
             control = out/'vanilla'
             control_source = dict(s, lookahead_strength=0., future_latent_lambda=None, channel_normalized_attention=False)
+            if chord_expiry:
+                control_source = expiry_control(s, 'vanilla_baseline')
+                save(Path('source.json'), control_source)
             if vanilla_trial:
                 control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
                 control_source.pop('ce_gate')
@@ -200,7 +215,7 @@ def preflight(s, directory):
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
                            env=env, check=True, timeout=2400)
-            if vanilla_trial:
+            if vanilla_trial or chord_expiry:
                 save(Path('source.json'), s)
             control_rows = [json.loads(line) for line in (control/'steps.jsonl').read_text().splitlines()]
             baseline = read(control/'summary.json')
@@ -208,7 +223,23 @@ def preflight(s, directory):
             # preserve sub-ULP differences between two clean GPU evaluations.
             assert len(control_rows) == nsteps and all(math.isfinite(r['loss']) for r in control_rows)
             control_params = read(control/'config.json')['parameters']
-            if vanilla_trial:
+            measurements = [('vanilla', control_rows, baseline)]
+            if chord_expiry:
+                parent = out/'chord'
+                parent_source = expiry_control(s, 'chord_next_bf16')
+                save(Path('source.json'), parent_source)
+                subprocess.run([*train_args(parent_source, smoke=True), '--steps', str(nsteps),
+                                '--output-dir', str(parent), '--run-id', 'chord-'+s['run_id']],
+                               env=env, check=True, timeout=2400)
+                save(Path('source.json'), s)
+                parent_rows = [json.loads(line) for line in (parent/'steps.jsonl').read_text().splitlines()]
+                parent_stats = read(parent/'summary.json')
+                assert len(parent_rows) == nsteps and all(math.isfinite(r['loss']) for r in parent_rows)
+                assert math.isfinite(parent_stats['final_dev_ce']) and config['model']['chord_expiry']
+                assert config['parameters'] - read(parent/'config.json')['parameters'] == 32000
+                assert abs(parent_stats['initial_dev_ce'] - summary['initial_dev_ce']) < 2e-6
+                measurements.append(('chord', parent_rows, parent_stats))
+            elif vanilla_trial:
                 shape = config['model']
                 d, v = shape['width'], shape['vocab_size']
                 groups, sites = 2*shape['heads'], 2*shape['depth']
@@ -260,18 +291,23 @@ def preflight(s, directory):
             label = 'channel_normalized' if channel_normalized else ('future_latent' if future_prediction else 'lookahead')
             if vanilla_trial:
                 label = vanilla_trial
-            for name, steps, stats in [('vanilla', control_rows, baseline), (label, rows, summary)]:
+            if chord_expiry:
+                label = 'chord_expiry'
+            measurements.append((label, rows, summary))
+            for name, steps, stats in measurements:
                 timed = steps[10:-1]
                 paired[name] = dict(tokens_per_second=len(timed)*BATCH_TOKENS / sum(r['seconds'] for r in timed),
                                     peak_allocated_bytes=stats['peak_allocated_bytes'], clean_dev_ce=stats['final_dev_ce'])
             report.update(paired=paired, timing_steps=[11, nsteps-1], clean_dev_tokens_trained=nsteps*BATCH_TOKENS)
             print(label.upper() + '_PAIRED_PREFLIGHT', json.dumps(paired), flush=True)
-            if vanilla_trial:
+            if chord_expiry:
+                report['step_time_ratio_vs_chord'] = paired['chord']['tokens_per_second'] / paired[label]['tokens_per_second']
+            if vanilla_trial or chord_expiry:
                 ratio = paired['vanilla']['tokens_per_second'] / paired[label]['tokens_per_second']
                 save(directory/'speed-comparison.json', dict(paired=paired, step_time_ratio=ratio,
                                                            max_ratio=s['max_paired_step_time_ratio']))
                 if not ratio <= s['max_paired_step_time_ratio']:
-                    raise RuntimeError(f'{vanilla_trial} paired step time exceeds budget: {ratio:.3f}x')
+                    raise RuntimeError(f'{label} paired step time exceeds budget: {ratio:.3f}x')
         if s.get('vanilla_value_embeddings'):
             m = config['model']
             assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'
@@ -297,7 +333,7 @@ def finished(s, out, ckpt):
     stop = out/'STOPPED.json'
     if stop.exists():
         record = read(stop)
-        assert s['recipe'] in VANILLA_TRIALS and record['run_id'] == s['run_id'] and record['source'] == s
+        assert s['recipe'] in (*VANILLA_TRIALS, 'chord_expiry') and record['run_id'] == s['run_id'] and record['source'] == s
         assert record['step'] == s['ce_gate']['step'] and record['passed'] is False
         assert record['validation_ce'] > record['baseline_ce'] - s['ce_gate']['min_improvement']
         # This individual run has finished its registered early-stop decision.

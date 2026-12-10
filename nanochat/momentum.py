@@ -205,6 +205,9 @@ class MomentumModel(ConnectionModel):
     def __init__(self, config):
         super().__init__(config)
         # Allocate after the backbone to preserve seed-matched initialization.
+        if config.chord_expiry:
+            from nanochat.chord_expiry import message_read, split_write
+            self.expiry_read, self.expiry_split = message_read, split_write
         self.velocity_embedding = None
         self.velocity_position_embedding = None
         self.velocity_projection = None
@@ -240,6 +243,10 @@ class MomentumModel(ConnectionModel):
         if compile_lookahead_branches and self.config.residual_mode != 'lookahead_only':
             raise ValueError('Separate lookahead branch compilation requires lookahead_only')
         super().prepare(device, dtype, compile_blocks=False)
+        if self.config.chord_expiry and compile_blocks:
+            from nanochat.chord_expiry import message_read, split_write
+            self.expiry_read = torch.compile(message_read, dynamic=False, fullgraph=True)
+            self.expiry_split = torch.compile(split_write, dynamic=False, fullgraph=True)
         if self.velocity_embedding is not None:
             self.velocity_embedding.to(dtype=dtype)
         if self.velocity_position_embedding is not None:
@@ -295,6 +302,9 @@ class MomentumModel(ConnectionModel):
             raise ValueError('Input exceeds configured context length')
         h, v = self.initial_state(x, token_ids, start)
         state = (h, v)
+        if self.config.chord_expiry:
+            zero = torch.zeros_like(h)
+            state = (h, v, (zero, zero, zero, zero))
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         states = [] if return_layers else None
         for i, b in enumerate(self.blocks):
@@ -302,6 +312,11 @@ class MomentumModel(ConnectionModel):
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
                 ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             fn = self.compiled_steps[i] if self.compiled_steps is not None and kv_cache is None else b.momentum_forward
+            if self.config.chord_expiry:
+                from nanochat.chord_expiry import expiry_block
+                fn = partial(expiry_block, b, route=self.expiry_controls[2*i:2*i+2],
+                             gains=(self.horizon_gains[2*i-1] if i else None, self.horizon_gains[2*i]),
+                             read=self.expiry_read, split=self.expiry_split)
             if self.config.activation_checkpoint and self.training and torch.is_grad_enabled():
                 if kv_cache is not None:
                     raise ValueError('Activation checkpointing cannot mutate a KV cache')

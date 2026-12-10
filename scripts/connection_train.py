@@ -113,6 +113,7 @@ def main():
     p.add_argument('--native-chord-write', choices=('tied','three_scalar','token_vnorm','token_bounded','token_h'))
     p.add_argument('--native-chord-control-lr', type=float,
                    help='Absolute peak AdamW LR for Chord controls, excluding the velocity embedding')
+    p.add_argument('--chord-expiry', action='store_true', default=None)
     p.add_argument('--chord-query-only-lookahead', action='store_true', help='Read attention Q at the Chord preview and K/V at the current state')
     p.add_argument('--chord-attnres', action='store_true', help='Mix Chord previews with completed block endpoints before each branch')
     p.add_argument('--chord-history-correction', action='store_true',
@@ -307,7 +308,9 @@ def main():
         a.writer_expiry = a.expiry_horizon_read or bool(a.resume and state['config'].get('writer_expiry'))
     if a.vanilla_value_embeddings is None:
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
-    c=ConnectionConfig(**shape, frame_transport=a.frame_transport,
+    if a.chord_expiry is None:
+        a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
+    c=ConnectionConfig(**shape, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
@@ -366,6 +369,8 @@ def main():
         source = state['source'].copy()
     else:
         source=dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip())
+    if a.formal_training and c.chord_expiry != bool(source.get('chord_expiry')):
+        p.error('Chord expiry configuration differs from the submission manifest')
     if source.get('model_variant') in ARCHIVED_VANILLA_TRIALS:
         p.error('Replay this archived trial with its original trainer revision')
     if 'vanilla_value_embeddings' in source and source['vanilla_value_embeddings'] != c.vanilla_value_embeddings:
@@ -587,6 +592,7 @@ def main():
         validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
+    vanilla_gate_curve = {}
     if a.formal_training and source.get('ce_gate') is not None:
         ce_gate = source['ce_gate']
         assert config['actual_attention_backend'] == reference['protocol']['attention']
@@ -606,6 +612,14 @@ def main():
             assert shared == target['protocol']
             gate_baseline = target['run_id']
             gate_reference = target['ce_by_tokens'][str(gate_step * BATCH_TOKENS)]
+        elif c.chord_expiry:
+            target = json.loads(Path(source['gate_curve']).read_text())
+            assert target['project'] == reference['project'] and reference['run_id'] == '7337b20d'
+            assert target['run_id'] == source['gate_baseline_run'] == 'a2793a7e'
+            assert target['protocol'] == reference['protocol']
+            gate_baseline = target['run_id']
+            vanilla_gate_curve = {int(k): v for k, v in target['ce_by_tokens'].items()}
+            gate_reference = vanilla_gate_curve[gate_step * BATCH_TOKENS]
     if c.match_velocity_table_with_ffn and 'parameter_match' in source:
         match = source['parameter_match']
         assert config['parameters'] == match['total_parameters']
@@ -714,9 +728,15 @@ def main():
         nonlocal procedural_val_ce
         metrics={'dev/ce':dev, **token_counts()}
         if step*BATCH_TOKENS in baseline_ce:
-            vanilla_ce = baseline_ce[step*BATCH_TOKENS]
-            metrics.update({'dev/vanilla_ce':vanilla_ce, 'dev/ce_minus_vanilla':dev-vanilla_ce})
-            print(f'PAIRED_DEV step={step} ce={dev:.8f} vanilla={vanilla_ce:.8f} delta={dev-vanilla_ce:+.8f}', flush=True)
+            paired_ce = baseline_ce[step*BATCH_TOKENS]
+            label = 'chord' if c.chord_expiry else 'vanilla'
+            metrics.update({f'dev/{label}_ce': paired_ce, f'dev/ce_minus_{label}': dev-paired_ce})
+            print(f'PAIRED_DEV step={step} ce={dev:.8f} {label}={paired_ce:.8f} delta={dev-paired_ce:+.8f}', flush=True)
+        if step*BATCH_TOKENS in vanilla_gate_curve:
+            vanilla_ce = vanilla_gate_curve[step*BATCH_TOKENS]
+            metrics.update({'dev/vanilla_ce': vanilla_ce, 'dev/ce_minus_vanilla': dev-vanilla_ce})
+            with (out/'paired-dev.jsonl').open('a') as handle:
+                handle.write(json.dumps(dict(step=step, tokens=step*BATCH_TOKENS, validation_ce=dev)) + '\n')
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:
