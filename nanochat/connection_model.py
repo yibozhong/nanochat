@@ -11,11 +11,12 @@ from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from nanochat.gpt import Block, GPTConfig, Linear, has_ve, norm
+from nanochat.gpt import Block, GPTConfig, Linear, norm
 from nanochat.nvidia_connections import NvidiaHyperConnection, NvidiaHyperHead, expand_streams, check_nvidia_device
 from nanochat.optim import MuonAdamW
 
 CONNECTION_VARIANTS = ('baseline', 'mhc', 'mhc_no_sinkhorn', 'mhc_channel_no_sinkhorn', 'attnres', 'scaled_hc', 'scaled_hc_all', 'skip_scale', 'attnres_scale')
+ARCHIVED_VANILLA_TRIALS = ('depth_regression', 'depth_slope_values', 'lexical_depth_observation', 'lexical_signature_values')
 
 
 @dataclass
@@ -81,41 +82,24 @@ class ConnectionConfig:
     chord_soft_force_tau: float = 0.0
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
-    lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
-    depth_regression: bool = False
-    depth_slope_values: bool = False
-    lexical_depth_observation: bool = False
 
     def __post_init__(self):
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.width % 2 or self.attention_kernel != 'original'
-                or self.vanilla_value_embeddings or (self.writer_expiry and not self.expiry_horizon_read) or self.depth_regression
+                or self.vanilla_value_embeddings or (self.writer_expiry and not self.expiry_horizon_read)
                 or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
             raise ValueError('Frame transport requires a plain vanilla backbone and even width')
         if self.writer_expiry and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.width % (2*self.heads)
-                or self.attention_kernel != 'original' or self.depth_regression or self.lexical_signature_values
+                or self.attention_kernel != 'original'
                 or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
             raise ValueError('Writer expiry requires the ordinary vanilla backbone with even head width')
-        if self.lexical_signature_values and (not self.vanilla_value_embeddings or self.width % 8
-                                              or self.residual_mode != 'vanilla'):
-            raise ValueError('Lexical signatures require vanilla value embeddings and width divisible by eight')
-        if self.lexical_depth_observation and not self.depth_slope_values:
-            raise ValueError('Lexical depth observations require the depth-slope value model')
-        if self.depth_slope_values and not self.depth_regression:
-            raise ValueError('Depth-slope values require the streaming regression state')
-        if self.depth_regression and self.width % (2*self.heads):
-            raise ValueError('Depth regression requires even per-head width and the plain value path')
-        if self.depth_regression and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.latent_feedback or self.future_latent_prediction
-                or self.chord_attnres or self.vanilla_value_embeddings or self.attention_kernel != 'original'):
-            raise ValueError('These vanilla trials require ordinary attention and a single residual stream')
         if type(self.future_latent_horizon) is not int or self.future_latent_horizon < 1:
             raise ValueError('Future latent prediction horizon must be a positive integer')
         if self.future_latent_prediction and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -396,6 +380,9 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        for field in ARCHIVED_VANILLA_TRIALS:
+            if config.pop(field, False):
+                raise ValueError(f'{field} checkpoints require their archived trainer revision')
         if config.pop('expiry_private_kv', False):
             raise ValueError('Private KV checkpoints require their archived trainer revision')
         if config.pop('nested_feature_bounds', False):
@@ -581,9 +568,8 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
-                depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
-                frame_controls=None):
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False,
+                expiry_controls=None, horizon_gains=None, frame_controls=None):
         if frame_controls is not None and expiry_controls is not None:
             from nanochat.frame_write_expiry import normalized_read, write
             query = normalized_read(x, frame_controls[0], horizon_gains[0], fused=self.fuse_frame_expiry)
@@ -603,21 +589,6 @@ class ConnectionBlock(Block):
             update = self.attn(norm(horizon_read(x, attn_gain)), ve, (cos,sin), (-1,0), kv_cache)
             x = write(x, update, expiry_controls[0])
             return write(x, self.mlp_branch(horizon_read(x, mlp_gain)), expiry_controls[1])
-        if depth_controls is not None:
-            attention_control, mlp_control = depth_controls
-            if depth_value_gain is None:
-                query = self.regression_attention.read(x, attention_control, observation=depth_observation)
-                update = self.attention_branch(query, cos, sin, kv_cache)
-            else:
-                query, slope = self.regression_attention.read(
-                    x, attention_control, return_slope=True, observation=depth_observation)
-                value_offset = (slope.tanh()*depth_value_gain).to(query.dtype)
-                features = self.attn.output_features(norm(query), None, (cos,sin), (-1,0), kv_cache,
-                                                     value_offset=value_offset)
-                update = self.attn.c_proj(features)
-            x = self.regression_attention.write(x, update, attention_control)
-            query = self.regression_mlp.read(x, mlp_control, observation=depth_observation)
-            return self.regression_mlp.write(x, self.mlp_branch(query), mlp_control)
         if hasattr(self, 'future_predictor'):
             prediction = self.future_predictor(x)
             output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
@@ -748,36 +719,7 @@ class ConnectionModel(nn.Module):
             if config.expiry_horizon_read:
                 # The first attention site has no outstanding writes.
                 self.horizon_gains = nn.Parameter(torch.zeros(2*config.depth-1, 2, config.width))
-        if config.lexical_signature_values:
-            from nanochat.lexical_signature import phrase_values
-            self.phrase_values = phrase_values
         self.prediction_sum = future_prediction_sum
-        if config.depth_regression:
-            from nanochat.depth_regression import DepthRead, DepthSite
-            groups = 2*config.heads
-            sites = 2*config.depth
-            # Allocate after all shared parameters, on a separate random stream.
-            generator = torch.Generator(device=self.wte.weight.device)
-            generator.manual_seed((torch.initial_seed()+1) % (1 << 64))
-            weight = torch.empty_like(self.wte.weight).normal_(std=.4, generator=generator)
-            self.depth_slope = nn.Embedding.from_pretrained(weight, freeze=False)
-            if config.lexical_depth_observation and config.depth > 2:
-                # Stage zero reuses the parent's slope. Later stages have independent lexical rows.
-                extra_stages = (config.depth - 1)//2
-                shape = (config.vocab_size, extra_stages*config.width)
-                observations = weight.new_empty(shape).normal_(std=.4, generator=generator)
-                self.stage_observations = nn.Embedding.from_pretrained(observations, freeze=False)
-            for i, block in enumerate(self.blocks):
-                block.regression_attention = DepthSite(config.width, groups, 2*i, sites)
-                block.regression_mlp = DepthSite(config.width, groups, 2*i+1, sites)
-            self.depth_readout = DepthRead(config.width, groups, sites+2)
-            group_width = config.width//groups
-            # All controls share the same elementwise AdamW settings. Pack them once
-            # to avoid a finite-gradient check and optimizer launch per small tensor.
-            self.depth_control_sizes = [2*group_width+1]*sites + [group_width+1]
-            self.depth_controls = nn.Parameter(torch.zeros(groups, sum(self.depth_control_sizes)))
-            if config.depth_slope_values:
-                self.depth_value_gains = nn.Parameter(torch.full(((config.depth+1)//2, config.width), .5))
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -805,19 +747,11 @@ class ConnectionModel(nn.Module):
                 raise ValueError('NVIDIA mHC kernels require BF16 activations')
         self.to(device)
         self.wte.to(dtype=dtype)
-        if self.config.depth_regression:
-            self.depth_slope.to(dtype=dtype)
-            if hasattr(self, 'stage_observations'):
-                self.stage_observations.to(dtype=dtype)
-            if compile_blocks:
-                self.compiled_depth_readout = torch.compile(self.depth_readout.forward, dynamic=False, fullgraph=True)
         if self.config.writer_expiry and self.config.frame_transport:
             for block in self.blocks:
                 block.fuse_frame_expiry = compile_blocks
         elif self.config.writer_expiry and compile_blocks:
             self.expiry_readout = torch.compile(self.expiry_readout, dynamic=False, fullgraph=True)
-        if self.config.lexical_signature_values and compile_blocks:
-            self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -846,21 +780,9 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
+        has_auxiliary_state = self.config.writer_expiry or self.config.frame_transport
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
-        if self.config.depth_regression:
-            from nanochat.depth_regression import lexical_prior
-            if token_ids is None:
-                raise ValueError('Depth regression requires token IDs for its lexical prior')
-            initial_slope = self.depth_slope(token_ids)
-            x = lexical_prior(x, initial_slope, 2*self.config.heads)
-            if self.config.lexical_depth_observation:
-                observations = (initial_slope,)
-                if hasattr(self, 'stage_observations'):
-                    stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
-                    observations += stages.unbind(-2)
-            controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -870,11 +792,6 @@ class ConnectionModel(nn.Module):
         elif self.config.writer_expiry:
             zero = torch.zeros_like(x)
             x = (x, zero, zero, zero, zero)
-        value_ids = token_ids
-        if self.config.lexical_signature_values and kv_cache is not None:
-            if kv_cache.phrase_prefix is not None:
-                value_ids = torch.cat((kv_cache.phrase_prefix, token_ids), dim=1)
-            kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
             if self.config.frame_transport:
@@ -884,19 +801,10 @@ class ConnectionModel(nn.Module):
                 if self.config.expiry_horizon_read:
                     attn_gain = self.horizon_gains[2*i-1] if i else None
                     ve_args['horizon_gains'] = (attn_gain, self.horizon_gains[2*i])
-            if self.config.depth_regression:
-                ve_args['depth_controls'] = controls[2*i:2*i+2]
-                if self.config.lexical_depth_observation:
-                    ve_args['depth_observation'] = observations[i//2]
-                if self.config.depth_slope_values and has_ve(i, self.config.depth):
-                    ve_args['depth_value_gain'] = self.depth_value_gains[i//2]
             if prediction_mask is not None:
                 ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
-                value = self.value_embeds[str(i)](value_ids)
-                if self.config.lexical_signature_values:
-                    value = self.phrase_values(value)[:, -x.size(1):]
-                ve_args['ve'] = value
+                ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             # Cache positions mutate across calls and stay outside static
             # fullgraph training capture; attention keeps its GPU kernels.
             fn = self.compiled_steps[i] if self.compiled_steps is not None and kv_cache is None else b.forward
@@ -918,9 +826,6 @@ class ConnectionModel(nn.Module):
             x = x[0]
         elif self.config.writer_expiry:
             x = self.expiry_readout(x)
-        if self.config.depth_regression:
-            readout = getattr(self, 'compiled_depth_readout', self.depth_readout)
-            x = readout(x, controls[-1])
         if self.stream_head is not None:
             x = self.stream_head(x)
         if predictions is not None:
@@ -997,11 +902,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if c.vanilla_value_embeddings:
         groups.append(dict(groups[1], params=list(model.value_embeds.parameters()),
                            lr=.5*groups[1]['lr'], weight_decay=.01, name='attention_value_embeddings'))
-    if c.depth_regression:
-        groups[1]['params'].append(model.depth_slope.weight)
-        if hasattr(model, 'stage_observations'):
-            groups.append(dict(groups[1], params=[model.stage_observations.weight], lr=.5*groups[1]['lr'],
-                               weight_decay=.01, name='lexical_depth_observations'))
     if velocity_table is not None:
         if velocity_embedding_lr is None:
             groups[1]['params'].append(velocity_table.weight)
@@ -1023,10 +923,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         routing.append(model.expiry_controls)
         if c.expiry_horizon_read:
             routing.append(model.horizon_gains)
-    if c.depth_regression:
-        routing.append(model.depth_controls)
-        if c.depth_slope_values:
-            routing.append(model.depth_value_gains)
     if model.stream_head is not None:
         routing.extend(model.stream_head.parameters())
     if c.variant in ('attnres','attnres_scale') or c.chord_attnres:

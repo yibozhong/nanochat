@@ -1,5 +1,7 @@
 # 词元观测能否同时校正跨深度回归的截距与斜率？
 
+2026-12-10 已从主分支撤下该训练配方。本次完整 1B 记录为 `e8597468`，复现使用[当次训练版本](https://github.com/yibozhong/nanochat/tree/fae86398061d59528cc8f88cabfefb806737c375)。
+
 组名 `lexical-depth-observation`，归入残差连接与词元记忆。已有深度斜率模型在 1B 的验证 CE 为 3.250969，它将上下文分支写入拟合为深度坐标的一条直线。本组检验在读取时给这条线增加一个来自词元身份的观测，是否有助于区分相同上下文消息对不同词的含义。主对照是普通 vanilla，另与原深度斜率模型及具有相同词元表容量的普通 value embedding 比较。[深度斜率父模型](../depth-slope-values/REPORT.md) · [普通 VE](../chord-value-embeddings/REPORT.md)
 
 ## 模型

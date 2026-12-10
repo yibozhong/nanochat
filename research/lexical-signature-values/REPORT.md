@@ -1,5 +1,7 @@
 # 让注意力 value 记住一个短语中词元出现的先后
 
+2026-12-10 已从主分支撤下该训练配方。本次完整 1B 记录为 `683a4773`，复现使用[当次训练版本](https://github.com/yibozhong/nanochat/tree/c16dfe3590f4b8bcc376f47935b915a50f545180)。
+
 组名 `lexical-signature-values`，归入词元组合与注意力 value。已有的 vanilla + VE 让每个注意力源从一个词元查表。它在 1B tokens 的验证 CE 为 3.230541，比普通 vanilla 低 0.062112。本组检验一个额外问题：在表的大小、优化器和 attention 完全相同的条件下，把最近三个词元合成一个有序 value，能否继续降低验证 CE？[普通 VE 对照](../chord-value-embeddings/REPORT.md)
 
 ## 唯一的架构改动

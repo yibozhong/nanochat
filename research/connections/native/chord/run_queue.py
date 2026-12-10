@@ -212,24 +212,20 @@ def preflight(s, directory):
                 shape = config['model']
                 d, v = shape['width'], shape['vocab_size']
                 groups, sites = 2*shape['heads'], 2*shape['depth']
-                extra = v*d + sites*(2*d+groups) + d + groups
-                if vanilla_trial == 'lexical_depth_observation':
-                    extra += ((shape['depth']-1)//2)*v*d
-                if vanilla_trial in ('depth_slope_values', 'lexical_depth_observation'):
-                    extra += ((shape['depth']+1)//2)*d
-                if vanilla_trial in ('lexical_signature_values', 'writer_expiry', 'expiry_horizon_read'):
+                if vanilla_trial in ('writer_expiry', 'expiry_horizon_read'):
                     assert shape['vanilla_value_embeddings'] == s['vanilla_value_embeddings']
                     extra = ((shape['depth']+1)//2)*(v*d+12*shape['heads']) if s['vanilla_value_embeddings'] else 0
-                    if shape['writer_expiry']:
-                        extra += sites*2*(d+groups)
+                    assert shape['writer_expiry']
+                    extra += sites*2*(d+groups)
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial == 'frame_write_expiry':
+                elif vanilla_trial == 'frame_write_expiry':
                     assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites + sites*2*(d+groups) + (sites-1)*2*d
-                if vanilla_trial == 'frame_transport':
+                else:
+                    assert vanilla_trial == 'frame_transport'
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
                 assert config['parameters'] == control_params + extra

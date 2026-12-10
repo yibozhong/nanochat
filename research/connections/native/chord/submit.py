@@ -27,15 +27,12 @@ CHORD_ARGS = {
 RESIDUAL_STUDY = ('vanilla_baseline', 'native_baseline', 'vanilla_attnres', 'vanilla_mhc', *CHORD_ARGS)
 TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sphere_only.args',
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
-VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
+VE_TRIALS = {'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_frame_write_expiry': 'frame_write_expiry',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
-                  'vanilla_expiry_horizon_read': 'expiry_horizon_read',
-                  'vanilla_lexical_depth_observation': 'lexical_depth_observation',
-                  'vanilla_depth_regression': 'depth_regression',
-                  'vanilla_depth_slope_values': 'depth_slope_values'}
+                  'vanilla_expiry_horizon_read': 'expiry_horizon_read'}
 RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
@@ -118,11 +115,6 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(writer_expiry_control='1f957f89', horizon_bins=[[1], [2,3,4]])
     if VANILLA_TRIALS.get(recipe) in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry'):
         source.update(vanilla_value_embeddings=vanilla_value_embeddings, expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
-    if recipe == 'vanilla_lexical_depth_observation':
-        source.update(depth_slope_control='5227dfb4', lexical_capacity_control='ff02097b',
-                      observation_offset=1., observation_weight=1., observation_blocks_per_stage=2)
-    if recipe == 'vanilla_depth_slope_values':
-        source['depth_regression_control'] = '51e54c84'
     if future_latent_lambda is not None:
         source.update(future_latent_lambda=future_latent_lambda, future_latent_horizon=future_latent_horizon,
                       future_latent_target='final_block_output')
@@ -280,8 +272,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength
-                             or recipe == 'vanilla_lexical_depth_observation')
+    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength)
     collection = 'nanochat-checkpoints'
     if lookahead_strength:
         collection = 'nanochat-1b-lookahead-data'

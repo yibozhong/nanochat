@@ -19,7 +19,7 @@ import torch
 from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, PROJECT, STEPS, training_run
 from nanochat.procedural import DYCK, GENERATOR, TASKS, ProceduralData
 
-from nanochat.connection_model import ConnectionConfig, build_connection_model, optimizer_for, schedule, CONNECTION_VARIANTS
+from nanochat.connection_model import ARCHIVED_VANILLA_TRIALS, CONNECTION_VARIANTS, ConnectionConfig, build_connection_model, optimizer_for, schedule
 from nanochat.packed_training import PackedData, seed_all, evaluate, evaluate_procedural, train_step, snapshot, atomic_save, restore_rng, json_write
 from nanochat.connection_experiment import configure_attention, match_vanilla_initialization
 from nanochat.union_reference import ReferenceAdamW, ReferenceUnion
@@ -205,10 +205,6 @@ def main():
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
-    p.add_argument('--lexical-signature-values', action='store_true', default=None)
-    p.add_argument('--lexical-depth-observation', action='store_true', default=None)
-    p.add_argument('--depth-slope-values', action='store_true', default=None)
-    p.add_argument('--depth-regression', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
     p.add_argument('--run-id', default=None)
     p.add_argument('--resume', default=None)
@@ -309,21 +305,12 @@ def main():
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
         a.writer_expiry = a.expiry_horizon_read or bool(a.resume and state['config'].get('writer_expiry'))
-    if a.lexical_signature_values is None:
-        a.lexical_signature_values = bool(a.resume and state['config'].get('lexical_signature_values'))
     if a.vanilla_value_embeddings is None:
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
-    if a.lexical_depth_observation is None:
-        a.lexical_depth_observation = bool(a.resume and state['config'].get('lexical_depth_observation'))
-    if a.depth_slope_values is None:
-        a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
-    if a.depth_regression is None:
-        a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
     c=ConnectionConfig(**shape, frame_transport=a.frame_transport,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
-                       lexical_depth_observation=a.lexical_depth_observation,
-                       depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
-                       expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry, lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
+                       expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
+                       vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
                        attention_kernel=a.attention_kernel,
@@ -379,6 +366,8 @@ def main():
         source = state['source'].copy()
     else:
         source=dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip())
+    if source.get('model_variant') in ARCHIVED_VANILLA_TRIALS:
+        p.error('Replay this archived trial with its original trainer revision')
     if 'vanilla_value_embeddings' in source and source['vanilla_value_embeddings'] != c.vanilla_value_embeddings:
         p.error('Value embedding configuration differs from the submission manifest')
     if source.get('model_shape', shape) != shape:
@@ -399,14 +388,6 @@ def main():
         p.error('Expiry horizon read differs from submission manifest')
     if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry')):
         p.error('Writer expiry differs from submission manifest')
-    if a.formal_training and c.lexical_signature_values != (source.get('model_variant') == 'lexical_signature_values'):
-        p.error('Lexical signature setting differs from submission manifest')
-    if a.formal_training and c.lexical_depth_observation != (source.get('model_variant') == 'lexical_depth_observation'):
-        p.error('Lexical depth observation setting differs from submission manifest')
-    if a.formal_training and c.depth_slope_values != (source.get('model_variant') in ('depth_slope_values', 'lexical_depth_observation')):
-        p.error('Depth-slope value setting differs from submission manifest')
-    if a.formal_training and c.depth_regression != (source.get('model_variant') in ('depth_regression','depth_slope_values','lexical_depth_observation')):
-        p.error('Depth regression differs from submission manifest')
     if a.formal_training and source.get('historical_strength'):
         p.error('Historical manifests require their pinned trainer revision')
     if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:

@@ -198,7 +198,7 @@ class ReportsTest(unittest.TestCase):
 
     def test_ce_early_stop_is_terminal_only_for_its_own_run(self):
         data = dict(data_uri='test', manifest=dict(dataset_revision='v', tokenizer={}))
-        s = launcher.make_source('vanilla_depth_regression', 'key', STEPS, 'depth-regression',
+        s = launcher.make_source('vanilla_writer_expiry_no_ve', 'key', STEPS, 'writer-expiry',
                                  'test', 'a2793a7e', 'fixture', data)
         rid = s['run_id']
         gate = dict(step=7750, tokens=7750*BATCH_TOKENS, run_id=rid, passed=False,
@@ -268,9 +268,8 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
-            'vanilla_lexical_depth_observation', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
+            'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
-            'vanilla_depth_regression', 'vanilla_depth_slope_values', 'vanilla_lexical_signature_values',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()
