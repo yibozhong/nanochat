@@ -95,7 +95,7 @@ class ConnectionConfig:
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.width % 2 or self.attention_kernel != 'original'
-                or self.vanilla_value_embeddings or self.writer_expiry or self.depth_regression
+                or self.vanilla_value_embeddings or (self.writer_expiry and not self.expiry_horizon_read) or self.depth_regression
                 or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
             raise ValueError('Frame transport requires a plain vanilla backbone and even width')
         if self.writer_expiry and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -581,6 +581,12 @@ class ConnectionBlock(Block):
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
+        if frame_controls is not None and expiry_controls is not None:
+            from nanochat.frame_write_expiry import read, write
+            attention = self.attention_branch(read(x, frame_controls[0], horizon_gains[0]), cos, sin, kv_cache)
+            x = write(x, attention, frame_controls[0], expiry_controls[0])
+            mlp = self.mlp_branch(read(x, frame_controls[1], horizon_gains[1]))
+            return write(x, mlp, frame_controls[1], expiry_controls[1])
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -850,7 +856,10 @@ class ConnectionModel(nn.Module):
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
-        if self.config.writer_expiry:
+            if self.config.writer_expiry:
+                zero = torch.zeros_like(x[0])
+                x = (*x, zero, zero, zero, zero)
+        elif self.config.writer_expiry:
             zero = torch.zeros_like(x)
             x = (x, zero, zero, zero, zero)
         value_ids = token_ids
@@ -899,7 +908,7 @@ class ConnectionModel(nn.Module):
                 states.append(x[0] if has_auxiliary_state else x)
         if self.config.frame_transport:
             x = x[0]
-        if self.config.writer_expiry:
+        elif self.config.writer_expiry:
             x = self.expiry_readout(x)
         if self.config.depth_regression:
             readout = getattr(self, 'compiled_depth_readout', self.depth_readout)

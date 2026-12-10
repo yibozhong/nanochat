@@ -225,11 +225,16 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if vanilla_trial == 'frame_write_expiry':
+                    assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']
+                    assert not shape['vanilla_value_embeddings']
+                    extra = 3*sites + sites*2*(d+groups) + (sites-1)*2*d
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
                 assert config['parameters'] == control_params + extra
-                assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
+                variant_flag = 'frame_transport' if vanilla_trial == 'frame_write_expiry' else vanilla_trial
+                assert shape[variant_flag] and not read(control/'config.json')['model'][variant_flag]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params,
                               initial_clean_dev_ce=[baseline['initial_dev_ce'], summary['initial_dev_ce']])

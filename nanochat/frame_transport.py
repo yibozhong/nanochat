@@ -14,7 +14,7 @@ def read(frame, control):
     return (angle.cos()*h.float() + angle.sin()*companion.float()).to(h.dtype)
 
 
-def write(frame, proposal, control):
+def write(frame, proposal, control, *, unscaled_power=None):
     """Apply the rank-two Cayley map without materializing a feature-space matrix."""
     h, companion = frame
     a, b, u = h.float(), companion.float(), proposal.float()
@@ -22,7 +22,8 @@ def write(frame, proposal, control):
     p = angle.cos()*a + angle.sin()*b
     # The analytic soft-normalization keeps the rotation differentiable at u=0.
     uu = u.square().mean(-1, keepdim=True)
-    scale = control[2].sigmoid() * torch.rsqrt(.05**2 + uu)
+    power = uu if unscaled_power is None else unscaled_power
+    scale = control[2].sigmoid() * torch.rsqrt(.05**2 + power)
     pu = (p*u).mean(-1, keepdim=True)
     pp = p.square().mean(-1, keepdim=True)
     denom = 1 + scale.square()*(pp*uu - pu.square()).clamp_min(0)

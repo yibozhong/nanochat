@@ -4,19 +4,25 @@ import math
 import torch
 
 
+def gate_values(update, controls):
+    groups = controls.shape[0]
+    u = update.float().unflatten(-1, (groups, -1))
+    inv_rms = torch.rsqrt(.25 + u.square().mean(-1, keepdim=True))
+    scale = inv_rms / math.sqrt(u.size(-1))
+    w0, w1 = controls.unbind(1)
+    z0 = (u*w0[:,:-1]).sum(-1,keepdim=True)*scale + w0[:,-1:]
+    z1 = (u*w1[:,:-1]).sum(-1,keepdim=True)*scale + w1[:,-1:]
+    short, conditional = z0.sigmoid(), z1.sigmoid()
+    return short, conditional, inv_rms
+
+
 class _ExpiryParts(torch.autograd.Function):
     """Save the BF16 message and grouped scalars, then reconstruct both gate derivatives."""
 
     @staticmethod
     def forward(ctx, update, controls, due_two):
-        groups = controls.shape[0]
-        u = update.float().unflatten(-1, (groups, -1))
-        inv_rms = torch.rsqrt(.25 + u.square().mean(-1, keepdim=True))
-        scale = inv_rms / math.sqrt(u.size(-1))
-        w0, w1 = controls.unbind(1)
-        z0 = (u*w0[:,:-1]).sum(-1,keepdim=True)*scale + w0[:,-1:]
-        z1 = (u*w1[:,:-1]).sum(-1,keepdim=True)*scale + w1[:,-1:]
-        short, conditional = z0.sigmoid(), z1.sigmoid()
+        short, conditional, inv_rms = gate_values(update, controls)
+        u = update.float().unflatten(-1, (controls.shape[0], -1))
         ctx.save_for_backward(update,controls,short,conditional,inv_rms)
         return ((due_two.float()+(short*u).flatten(-2)).to(update.dtype),
                 ((1-short)*conditional*u).flatten(-2).to(update.dtype))

@@ -29,6 +29,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
+                  'vanilla_frame_write_expiry': 'frame_write_expiry',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read',
@@ -99,7 +100,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
                       ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=1.15)
-    if recipe == 'vanilla_frame_transport':
+    if recipe in ('vanilla_frame_transport', 'vanilla_frame_write_expiry'):
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')
         source.update(vanilla_value_embeddings=False, frame_init='fixed_pair_quarter_turn',
@@ -108,11 +109,14 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         vanilla_value_embeddings = True
         source.update(baseline_curve='research/lexical-signature-values/vanilla-ve-1b.json',
                       gate_baseline_run='a2793a7e', gate_curve='research/channel-normalized-attention/vanilla-1b.json')
-    if recipe == 'vanilla_expiry_horizon_read':
+    if recipe == 'vanilla_frame_write_expiry':
+        source.update(frame_control='2d390a25', expiry_horizon_control='1c26e3e8',
+                      rotation_normalization='full_branch_rms', permanent_readout='first_frame_axis')
+    if recipe in ('vanilla_expiry_horizon_read', 'vanilla_frame_write_expiry'):
         if vanilla_value_embeddings:
             raise ValueError('The expiry horizon trial is paired on the plain vanilla backbone')
         source.update(writer_expiry_control='1f957f89', horizon_bins=[[1], [2,3,4]])
-    if VANILLA_TRIALS.get(recipe) in ('writer_expiry', 'expiry_horizon_read'):
+    if VANILLA_TRIALS.get(recipe) in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry'):
         source.update(vanilla_value_embeddings=vanilla_value_embeddings, expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
     if recipe == 'vanilla_lexical_depth_observation':
         source.update(depth_slope_control='5227dfb4', lexical_capacity_control='ff02097b',

@@ -40,6 +40,9 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         frame_parameters = 3*sites
         # Two mixed axes, seven row inner products, and two rank-two updates.
         frame_cost = batch*t*sites*(28*d+46)
+        if c.writer_expiry:
+            # Full-branch RMS plus the grouped permanent projection; the head reads h directly.
+            frame_cost += batch*t*(sites*(4*d+2*groups)-4*d)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
     forward=projections+head+attention+ve_flops
