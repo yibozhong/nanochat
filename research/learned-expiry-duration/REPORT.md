@@ -11,7 +11,16 @@
 
 Expire-Span 学习跨序列位置的记忆时长。DepthSSD 学习跨网络深度的信息传播。本次核查没有找到直接匹配这组「固定／每个写入层学习／由写入内容预测连续的有限深度寿命，保留永久份额」的现代预训练比较。[Expire-Span](https://proceedings.mlr.press/v139/sukhbaatar21a.html) · [DepthSSD](https://proceedings.colm.cc/paper_files/paper/2026/file/c48dcd605cfb17d5b4f94ce106a915f7-Paper-Conference.pdf) · [固定四次对照](../expiry-horizon-read/REPORT.md)
 
+<!-- sync:summary-only -->
 <!-- sync:begin -->
 <!-- sync:end -->
 <!-- agent:begin -->
+
+| 配置 | GPU | vanilla ms/步 | 候选 ms/步 | 步时开销 | 40 步验证 CE（候选 / vanilla） |
+|---|---|---:|---:|---:|---:|
+| 层共享 | NVIDIA H200 | 64.64 | 80.85 | +25.12% | 6.677896 / 6.669269 |
+| 按 token 预测 | NVIDIA H100 80GB HBM3 | 67.41 | 85.38 | +26.61% | 6.677970 / 6.669157 |
+
+两版各通过 4 项 GPU 检查及 2→40 步恢复，随后超过 15% 的同卡步时门槛。两个正式 run 都是 0 步。内容版中，后面至少还有四次读取机会的 12 个写入位置，平均寿命为 4.010–4.024；在 131,072 个 dev token 上，保持每个位置寿命分布并交换对应 token，CE 从 6.67796957 变为 6.67797518。这些是 40 步短测的结果。
+
 <!-- agent:end -->
