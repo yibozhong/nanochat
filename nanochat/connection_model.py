@@ -521,6 +521,7 @@ class ConnectionBlock(Block):
         self.token_controls = (config.ngpt_velocity_mode == 'lookahead_token_single' or config.dynamic_chord_controls
                                or (config.chord_component_gates and self.residual_mode == 'lookahead_only'))
         self.compiled_attention = self.compiled_mlp = None
+        self.fuse_frame_expiry = False
         if config.residual_mode != 'vanilla':
             from nanochat.momentum import residual_update
             self.attn_residual = residual_update(config, fixed_unit_mu=index == 0 and config.fixed_first_attention_mu)
@@ -584,9 +585,9 @@ class ConnectionBlock(Block):
         if frame_controls is not None and expiry_controls is not None:
             from nanochat.frame_write_expiry import read, write
             attention = self.attention_branch(read(x, frame_controls[0], horizon_gains[0]), cos, sin, kv_cache)
-            x = write(x, attention, frame_controls[0], expiry_controls[0])
+            x = write(x, attention, frame_controls[0], expiry_controls[0], fused=self.fuse_frame_expiry)
             mlp = self.mlp_branch(read(x, frame_controls[1], horizon_gains[1]))
-            return write(x, mlp, frame_controls[1], expiry_controls[1])
+            return write(x, mlp, frame_controls[1], expiry_controls[1], fused=self.fuse_frame_expiry)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -806,7 +807,10 @@ class ConnectionModel(nn.Module):
                 self.stage_observations.to(dtype=dtype)
             if compile_blocks:
                 self.compiled_depth_readout = torch.compile(self.depth_readout.forward, dynamic=False, fullgraph=True)
-        if self.config.writer_expiry and compile_blocks:
+        if self.config.writer_expiry and self.config.frame_transport:
+            for block in self.blocks:
+                block.fuse_frame_expiry = compile_blocks
+        elif self.config.writer_expiry and compile_blocks:
             self.expiry_readout = torch.compile(self.expiry_readout, dynamic=False, fullgraph=True)
         if self.config.lexical_signature_values and compile_blocks:
             self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)

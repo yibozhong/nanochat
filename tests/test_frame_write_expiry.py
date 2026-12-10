@@ -91,3 +91,25 @@ def test_model_geometry_cache_initialization_and_optimizer(gpu):
     assert not model.value_embeds and all(b.attn.ve_gate is None for b in model.blocks)
     model(ids,targets).backward()
     assert all(p.grad is not None and p.grad.isfinite().all() and p.grad.norm()>0 for p in params)
+
+
+def test_fused_write_matches_reference_and_backward(gpu):
+    from nanochat.frame_write_expiry import write
+
+    def sample(*shape, dtype=torch.bfloat16):
+        return torch.randn(*shape, device='cuda', dtype=dtype, requires_grad=True)
+
+    # A partial final tile exercises masks in the cross-token parameter gradients.
+    state = tuple(sample(3, 7, 128) for _ in range(6))
+    for force in (sample(3,7,128), torch.zeros_like(state[0], requires_grad=True)):
+        control, expiry = sample(3,dtype=torch.float32), sample(4,2,33,dtype=torch.float32)
+        got = write(state, force, control, expiry, fused=True)
+        ref = write(state, force, control, expiry)
+        probes = tuple(torch.randn_like(p) for p in got)
+        for lhs, rhs in zip(got,ref):
+            torch.testing.assert_close(lhs,rhs,rtol=.008,atol=.008)
+        variables = state[0],state[1],state[3],force,control,expiry
+        dg = torch.autograd.grad(got,variables,probes)
+        dr = torch.autograd.grad(ref,variables,probes)
+        for lhs,rhs in zip(dg,dr):
+            assert (lhs.float()-rhs.float()).norm() <= .007*rhs.float().norm() + 2e-5

@@ -1,4 +1,6 @@
 """Keep permanent writes in an orthogonal frame and temporary writes in a depth queue."""
+import torch
+
 from nanochat import frame_transport
 from nanochat.writer_expiry import gate_values
 
@@ -13,8 +15,14 @@ def read(state, control, gains):
     return (long_read + a*near.float() + b*later).to(h.dtype)
 
 
-def write(state, update, control, expiry):
+def write(state, update, control, expiry, *, fused=False):
     h, t, _, due_two, due_three, due_four = state
+    groups, width = expiry.size(0), expiry.size(-1) - 1
+    if (fused and update.is_cuda and update.dtype == torch.bfloat16
+            and (groups & (groups-1)) == 0 and (width & (width-1)) == 0):
+        from nanochat.frame_expiry_triton import FrameExpiryWrite
+        h, t, near, last = FrameExpiryWrite.apply(h, t, update, due_two, control, expiry)
+        return h, t, near, due_three, due_four, last
     u = update.float().unflatten(-1, (expiry.size(0), -1))
     short, conditional, _ = gate_values(update, expiry)
     medium = (1-short)*conditional
