@@ -84,6 +84,7 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
+    expiry_duration: str = "fixed"
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -91,6 +92,10 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.expiry_duration not in ('fixed','layer','token'):
+            raise ValueError('Unknown medium expiry duration')
+        if self.expiry_duration != 'fixed' and (not self.expiry_horizon_read or self.frame_transport):
+            raise ValueError('Learned lifetimes require additive expiry with horizon reads')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -583,7 +588,10 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
-                frame_controls=None):
+                frame_controls=None, duration_controls=None):
+        if duration_controls is not None:
+            from nanochat.learned_expiry import block_forward
+            return block_forward(self, x, cos, sin, kv_cache, expiry_controls, horizon_gains, duration_controls)
         if frame_controls is not None and expiry_controls is not None:
             from nanochat.frame_write_expiry import normalized_read, write
             query = normalized_read(x, frame_controls[0], horizon_gains[0], fused=self.fuse_frame_expiry)
@@ -745,6 +753,12 @@ class ConnectionModel(nn.Module):
             data[:,:,0,-1] = -math.log(3)
             data[:,:,1,-1] = -math.log(2)
             self.expiry_controls = nn.Parameter(data)
+            if config.expiry_duration != 'fixed':
+                from nanochat import learned_expiry
+                size = config.width+1 if config.expiry_duration == 'token' else 1
+                self.duration_controls = nn.Parameter(torch.zeros(2*config.depth, size))
+                self.expiry_readout = learned_expiry.readout
+                learned_expiry.configure(self, False)
             if config.expiry_horizon_read:
                 # The first attention site has no outstanding writes.
                 self.horizon_gains = nn.Parameter(torch.zeros(2*config.depth-1, 2, config.width))
@@ -822,7 +836,10 @@ class ConnectionModel(nn.Module):
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
             self.prediction_sum = torch.compile(future_prediction_sum, dynamic=False, fullgraph=True)
-        if compile_blocks and self.config.variant in ('baseline', 'skip_scale'):
+        if self.config.expiry_duration != 'fixed':
+            from nanochat.learned_expiry import configure
+            configure(self, compile_blocks)
+        elif compile_blocks and self.config.variant in ('baseline', 'skip_scale'):
             self.compiled_steps = [torch.compile(b.forward, dynamic=False, fullgraph=True) for b in self.blocks]
         elif compile_blocks:
             # NVIDIA TE supplies its own kernels and custom backward.
@@ -867,6 +884,9 @@ class ConnectionModel(nn.Module):
             if self.config.writer_expiry:
                 zero = torch.zeros_like(x[0])
                 x = (*x, zero, zero, zero, zero)
+        elif self.config.expiry_duration != 'fixed':
+            from nanochat.learned_expiry import initial
+            x = initial(x, 2*self.config.depth)
         elif self.config.writer_expiry:
             zero = torch.zeros_like(x)
             x = (x, zero, zero, zero, zero)
@@ -881,6 +901,8 @@ class ConnectionModel(nn.Module):
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
                 ve_args['expiry_controls'] = self.expiry_controls[2*i:2*i+2]
+                if self.config.expiry_duration != 'fixed':
+                    ve_args['duration_controls'] = self.duration_controls[2*i:2*i+2]
                 if self.config.expiry_horizon_read:
                     attn_gain = self.horizon_gains[2*i-1] if i else None
                     ve_args['horizon_gains'] = (attn_gain, self.horizon_gains[2*i])
@@ -1021,6 +1043,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         routing.append(model.frame_controls)
     if c.writer_expiry:
         routing.append(model.expiry_controls)
+        if c.expiry_duration != 'fixed':
+            routing.append(model.duration_controls)
         if c.expiry_horizon_read:
             routing.append(model.horizon_gains)
     if c.depth_regression:
@@ -1046,7 +1070,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
             lr=.02*batch_scale, momentum=.95, ns_steps=5, beta2=.9, weight_decay=wd))
     ids = [id(p) for g in groups for p in g['params']]
     assert len(ids) == len(set(ids)) and set(ids) == {id(p) for p in model.parameters()}
-    if c.residual_mode != 'vanilla' or c.variant in ('mhc_channel_no_sinkhorn', 'scaled_hc', 'scaled_hc_all', 'attnres_scale'):
+    if c.expiry_duration != 'fixed' or c.residual_mode != 'vanilla' or c.variant in ('mhc_channel_no_sinkhorn', 'scaled_hc', 'scaled_hc_all', 'attnres_scale'):
         # Like native.setup_optimizer: the unchanged compiled AdamW function
         # specializes once per routing shape/dtype. Local generators introduce
         # two extra tensor ranks; this is a compiler cache budget, not an LR or

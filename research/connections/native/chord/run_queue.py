@@ -112,7 +112,8 @@ def preflight(s, directory):
     channel_normalized = bool(s.get('channel_normalized_attention'))
     vanilla_trial = VANILLA_TRIALS.get(s['recipe'])
     if vanilla_trial:
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', f'tests/test_{vanilla_trial}.py'],
+        test = ('tests/test_learned_expiry.py' if s.get('expiry_duration') else f'tests/test_{vanilla_trial}.py')
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', test],
                        env=env, check=True, timeout=900)
     if channel_normalized:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_channel_normalized_attention.py'],
@@ -225,6 +226,13 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                if s.get('expiry_duration'):
+                    assert shape['writer_expiry'] and shape['expiry_horizon_read'] and not shape['frame_transport']
+                    assert not shape['vanilla_value_embeddings'] and shape['expiry_duration'] == s['expiry_duration']
+                    extra = sites*2*(d+groups) + (sites-1)*2*d + sites*(d+1 if s['expiry_duration']=='token' else 1)
+                    probe = read(out/f'durations-{nsteps}.json')
+                    assert probe['tokens'] == 131072 and len(probe['sites']) == sites
+                    save(directory/'duration-pilot.json', probe)
                 if vanilla_trial == 'frame_write_expiry':
                     assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']
                     assert not shape['vanilla_value_embeddings']
@@ -234,7 +242,11 @@ def preflight(s, directory):
                     extra = 3*sites
                 assert config['parameters'] == control_params + extra
                 variant_flag = 'frame_transport' if vanilla_trial == 'frame_write_expiry' else vanilla_trial
-                assert shape[variant_flag] and not read(control/'config.json')['model'][variant_flag]
+                control_model = read(control/'config.json')['model']
+                if s.get('expiry_duration'):
+                    assert control_model['expiry_duration'] == 'fixed' and not control_model['writer_expiry']
+                else:
+                    assert shape[variant_flag] and not control_model[variant_flag]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params,
                               initial_clean_dev_ce=[baseline['initial_dev_ce'], summary['initial_dev_ce']])

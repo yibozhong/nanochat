@@ -201,6 +201,9 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    clocks = p.add_mutually_exclusive_group()
+    clocks.add_argument('--expiry-layer-duration', dest='expiry_duration', action='store_const', const='layer')
+    clocks.add_argument('--expiry-token-duration', dest='expiry_duration', action='store_const', const='token')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -301,6 +304,12 @@ def main():
         shape[key] = saved if value is None else value
     if a.residual_grad_every < 0:
         p.error('--residual-grad-every must be nonnegative')
+    saved_duration = state['config'].get('expiry_duration','fixed') if a.resume else 'fixed'
+    if a.resume and a.expiry_duration is not None and a.expiry_duration != saved_duration:
+        p.error('Expiry duration differs from checkpoint')
+    a.expiry_duration = a.expiry_duration or saved_duration
+    if a.expiry_duration != 'fixed':
+        a.expiry_horizon_read = a.writer_expiry = True
     if a.frame_write_expiry:
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
@@ -323,7 +332,7 @@ def main():
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
-                       expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry, lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
+                       expiry_duration=a.expiry_duration, expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry, lexical_signature_values=a.lexical_signature_values, vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
                        attention_kernel=a.attention_kernel,
@@ -395,9 +404,11 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
         p.error('Frame transport differs from submission manifest')
-    if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry')):
+    if a.formal_training and c.expiry_duration != source.get('expiry_duration','fixed'):
+        p.error('Expiry duration differs from the submission manifest')
+    if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry','expiry_layer_duration','expiry_token_duration')):
         p.error('Expiry horizon read differs from submission manifest')
-    if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry')):
+    if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry','expiry_layer_duration','expiry_token_duration')):
         p.error('Writer expiry differs from submission manifest')
     if a.formal_training and c.lexical_signature_values != (source.get('model_variant') == 'lexical_signature_values'):
         p.error('Lexical signature setting differs from submission manifest')
@@ -885,6 +896,11 @@ def main():
                 if transfer or step==50 or step%250==0 or step==a.steps:
                     dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
                     assert math.isfinite(dev)
+                    if c.expiry_duration != 'fixed' and step in (a.steps, source.get('ce_gate',{}).get('step')):
+                        from nanochat.learned_expiry import measure_durations
+                        metrics = measure_durations(model, data, a.microbatch)
+                        json_write(out/f'durations-{step}.json', metrics)
+                        print('EXPIRY_DURATION_MEASURED', step, metrics['native_ce'], metrics.get('permuted_ce'), flush=True)
                     if dev<best or transfer:
                         best=dev;save_best(dev)
                     run.log(dict(step=step,tokens=step*32768,**dev_metrics(dev, final_procedural_score),**{'dev/tokens':dev_tokens}))

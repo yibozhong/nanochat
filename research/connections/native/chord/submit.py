@@ -29,6 +29,8 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_lexical_signature_values': 'lexical_signature_values', 'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
+                  'vanilla_expiry_layer_duration': 'expiry_layer_duration',
+                  'vanilla_expiry_token_duration': 'expiry_token_duration',
                   'vanilla_frame_write_expiry': 'frame_write_expiry',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
@@ -118,6 +120,14 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(writer_expiry_control='1f957f89', horizon_bins=[[1], [2,3,4]])
     if VANILLA_TRIALS.get(recipe) in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry'):
         source.update(vanilla_value_embeddings=vanilla_value_embeddings, expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
+    if recipe in ('vanilla_expiry_layer_duration','vanilla_expiry_token_duration'):
+        if vanilla_value_embeddings:
+            raise ValueError('Learned expiry requires plain vanilla')
+        clock = VANILLA_TRIALS[recipe].split('_')[1]
+        source.update(vanilla_value_embeddings=False, expiry_duration=clock, expiry_horizon_control='1c26e3e8',
+                      expiry_lifetimes=[1,'learned','permanent'], initial_duration=4, expiry_groups_per_head=2,
+                      duration_bounds='1..2*depth', duration_interpolation='adjacent_integer_deadlines',
+                      horizon_bins=['expires_now','still_live'], output_read='permanent')
     if recipe == 'vanilla_lexical_depth_observation':
         source.update(depth_slope_control='5227dfb4', lexical_capacity_control='ff02097b',
                       observation_offset=1., observation_weight=1., observation_blocks_per_stage=2)
