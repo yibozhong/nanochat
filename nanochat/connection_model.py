@@ -401,6 +401,8 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('expiry_private_kv', False):
+            raise ValueError('Private KV checkpoints require their archived trainer revision')
         if config.pop('nested_feature_bounds', False):
             raise ValueError('Nested feature intervals require their archived trainer revision')
         if config.pop('surface_form_depth', False):
