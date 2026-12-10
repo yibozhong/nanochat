@@ -583,10 +583,12 @@ class ConnectionBlock(Block):
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
                 frame_controls=None):
         if frame_controls is not None and expiry_controls is not None:
-            from nanochat.frame_write_expiry import read, write
-            attention = self.attention_branch(read(x, frame_controls[0], horizon_gains[0]), cos, sin, kv_cache)
+            from nanochat.frame_write_expiry import normalized_read, write
+            query = normalized_read(x, frame_controls[0], horizon_gains[0], fused=self.fuse_frame_expiry)
+            attention = self.attn(query, None, (cos, sin), (-1, 0), kv_cache)
             x = write(x, attention, frame_controls[0], expiry_controls[0], fused=self.fuse_frame_expiry)
-            mlp = self.mlp_branch(read(x, frame_controls[1], horizon_gains[1]))
+            query = normalized_read(x, frame_controls[1], horizon_gains[1], fused=self.fuse_frame_expiry)
+            mlp = self.mlp(query)
             return write(x, mlp, frame_controls[1], expiry_controls[1], fused=self.fuse_frame_expiry)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write

@@ -113,3 +113,16 @@ def test_fused_write_matches_reference_and_backward(gpu):
         dr = torch.autograd.grad(ref,variables,probes)
         for lhs,rhs in zip(dg,dr):
             assert (lhs.float()-rhs.float()).norm() <= .007*rhs.float().norm() + 2e-5
+
+
+def test_fused_normalized_read_and_derivatives(gpu):
+    from nanochat.frame_write_expiry import normalized_read
+    state = tuple(torch.randn(3,7,128,device='cuda',dtype=torch.bfloat16,requires_grad=True) for _ in range(6))
+    control = torch.randn(3,device='cuda',requires_grad=True)
+    gains = torch.randn(2,128,device='cuda',requires_grad=True)
+    got,ref = (normalized_read(state,control,gains,fused=f) for f in (True,False))
+    assert (got.float()-ref.float()).norm() < .006*ref.float().norm()
+    dy = torch.randn_like(got)
+    inputs = (*state,control,gains)
+    for a,b in zip(torch.autograd.grad(got,inputs,dy),torch.autograd.grad(ref,inputs,dy)):
+        assert (a.float()-b.float()).norm() < .009*b.float().norm()

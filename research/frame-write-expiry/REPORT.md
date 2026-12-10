@@ -8,6 +8,10 @@
 
 到期队列和旋转分别有独立的完整预算对照。Expire-Span 学习序列记忆寿命，Orthogonal Updates 研究单流残差的正交写入。检索现代语言模型预训练中的有限寿命残差与旋转连接后，所查工作中未找到这一双轴永久更新与有限深度临时读取的直接配对。[双轴单独版](../frame-transport/REPORT.md) · [寿命单独版](../expiry-horizon-read/REPORT.md) · [Expire-Span](https://proceedings.mlr.press/v139/sukhbaatar21a.html) · [Orthogonal Updates](https://papers.neurips.cc/paper_files/paper/2025/file/67c15da4a9340140c60783d9a175fd3f-Paper-Conference.pdf)
 
+## H200 工程验证
+
+按同一门槛比较同卡第 11–39 步。初版步时增加 17.49%。调整写入核的线程分组后为 14.48%；进一步合并临时消息读取与 RMSNorm 后为 14.30%，候选与普通 vanilla 吞吐分别为 442,987 和 506,335 tokens/s。后者通过四项 GPU 正确性测试及 2→40 步恢复。正式训练以 seed 42 重新初始化模型、数据位置和日志。
+
 <!-- sync:begin -->
 <!-- sync:end -->
 

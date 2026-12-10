@@ -135,9 +135,9 @@ class FrameExpiryWrite(torch.autograd.Function):
         rows = h.numel()//h.size(-1)
         groups = expiry.size(0)
         width = h.size(-1)//groups
-        tile = 8
+        tile = 1
         out = tuple(torch.empty_like(h) for _ in range(4))
-        _forward[(triton.cdiv(rows,tile),)](h,t,u,due,control,expiry,*out,rows,groups,width,tile)
+        _forward[(triton.cdiv(rows,tile),)](h,t,u,due,control,expiry,*out,rows,groups,width,tile,num_warps=1)
         ctx.save_for_backward(h,t,u,control,expiry)
         return out
 
@@ -146,11 +146,74 @@ class FrameExpiryWrite(torch.autograd.Function):
         h,t,u,control,expiry = ctx.saved_tensors
         rows,groups = h.numel()//h.size(-1),expiry.size(0)
         width = h.size(-1)//groups
-        tile = 8
+        tile = 2
         blocks = triton.cdiv(rows,tile)
         dh,dt,du = (torch.empty_like(h) for _ in range(3))
         dk = control.new_empty((blocks,*control.shape))
         dw = expiry.new_empty((blocks,*expiry.shape))
         _backward[(blocks,)](h,t,u,control,expiry,gh.contiguous(),gt.contiguous(),gn.contiguous(),gl.contiguous(),
-                             dh,dt,du,dk,dw,rows,groups,width,tile)
+                             dh,dt,du,dk,dw,rows,groups,width,tile,num_warps=1)
         return dh,dt,du,gn,dk.sum(0),dw.sum(0)
+
+
+@triton.jit
+def _temporary_input(a,b,n,later,co,si,gn,gl,D:tl.constexpr):
+    # The pre-norm reader has a BF16 boundary matching frame_write_expiry.read.
+    value = (a*co + b*si + n*gn + later*gl).to(tl.bfloat16).to(tl.float32)
+    inv = tl.rsqrt(_dot(value,value,D)+1.1920928955078125e-7)
+    return value,inv
+
+
+@triton.jit
+def _read_kernel(H,B,N,Q2,Q3,Q4,K,G,Y,DY,DH,DB,DN,DL,DK,DG,
+                 ROWS:tl.constexpr,D:tl.constexpr,T:tl.constexpr,BACKWARD:tl.constexpr):
+    tile = tl.program_id(0)
+    rows = tile*T + tl.arange(0,T)
+    channels = tl.arange(0,D)
+    ix = rows[:,None]*D + channels[None,:]
+    valid = rows[:,None]<ROWS
+    a,b,n = _row(H,ix,valid),_row(B,ix,valid),_row(N,ix,valid)
+    later = _row(Q2,ix,valid) + _row(Q3,ix,valid) + _row(Q4,ix,valid)
+    phi = tl.load(K)
+    co,si = tl.cos(phi),tl.sin(phi)
+    gn = 2*tl.sigmoid(2*tl.load(G+channels))-1
+    gl = 2*tl.sigmoid(2*tl.load(G+D+channels))-1
+    v, inv = _temporary_input(a,b,n,later,co,si,1+2*gn[None,:],1+2*gl[None,:],D)
+    if BACKWARD:
+        dy = _row(DY,ix,valid)
+        dv = ((dy - v*_dot(dy,v,D)*inv*inv)*inv).to(tl.bfloat16).to(tl.float32)
+        tl.store(DH+ix,dv*co,valid)
+        tl.store(DB+ix,dv*si,valid)
+        tl.store(DN+ix,dv*(1+2*gn[None,:]),valid)
+        tl.store(DL+ix,dv*(1+2*gl[None,:]),valid)
+        tl.store(DK+tile,tl.sum(tl.sum(dv*(-si*a+co*b),1),0))
+        tl.store(DG+tile*2*D+channels,tl.sum(dv*n,0)*2*(1-gn*gn))
+        tl.store(DG+tile*2*D+D+channels,tl.sum(dv*later,0)*2*(1-gl*gl))
+    else:
+        tl.store(Y+ix,v*inv,valid)
+
+
+class FrameExpiryNormalizedRead(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx,h,t,near,q2,q3,q4,control,gains):
+        args=tuple(x.contiguous() for x in (h,t,near,q2,q3,q4,control,gains))
+        width=h.size(-1)
+        rows=h.numel()//width
+        out=torch.empty_like(h)
+        _read_kernel[(triton.cdiv(rows,4),)](*args,out,out,out,out,out,out,out,out,rows,width,4,False,num_warps=4)
+        ctx.save_for_backward(*args)
+        return out
+
+    @staticmethod
+    def backward(ctx,dy):
+        args=ctx.saved_tensors
+        h=args[0]
+        width=h.size(-1)
+        rows=h.numel()//width
+        blocks=triton.cdiv(rows,4)
+        da,db,dn,dl=(torch.empty_like(h) for _ in range(4))
+        dk=args[-2].new_empty(blocks)
+        dg=args[-1].new_empty((blocks,2,width))
+        _read_kernel[(blocks,)](*args,h,dy.contiguous(),da,db,dn,dl,dk,dg,rows,width,4,True,num_warps=4)
+        zero=dk.new_zeros(())
+        return da,db,dn,dl,dl,dl,torch.stack((dk.sum(),zero,zero)),dg.sum(0)

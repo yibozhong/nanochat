@@ -15,6 +15,16 @@ def read(state, control, gains):
     return (long_read + a*near.float() + b*later).to(h.dtype)
 
 
+def normalized_read(state, control, gains, *, fused=False):
+    from nanochat.gpt import norm
+    h = state[0]
+    if (fused and gains is not None and h.is_cuda and h.dtype == torch.bfloat16
+            and (h.size(-1) & (h.size(-1)-1)) == 0):
+        from nanochat.frame_expiry_triton import FrameExpiryNormalizedRead
+        return FrameExpiryNormalizedRead.apply(*state, control, gains)
+    return norm(read(state, control, gains))
+
+
 def write(state, update, control, expiry, *, fused=False):
     h, t, _, due_two, due_three, due_four = state
     groups, width = expiry.size(0), expiry.size(-1) - 1
