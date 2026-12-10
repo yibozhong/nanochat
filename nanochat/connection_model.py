@@ -84,6 +84,8 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
+    expiry_private_kv: bool = False
+    expiry_typed_ffn: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -91,6 +93,11 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
+        if self.expiry_private_kv or self.expiry_typed_ffn:
+            if not self.expiry_horizon_read or self.frame_transport or (self.expiry_private_kv and self.expiry_typed_ffn):
+                raise ValueError('Select one expiry experiment on the ordinary horizon-read backbone')
+            if self.expiry_typed_ffn and self.ffn_width % 4:
+                raise ValueError('Typed FFN expiry needs four equal neuron quarters')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -513,6 +520,11 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
+        self.expiry_private_kv = config.expiry_private_kv
+        self.expiry_typed_ffn = config.expiry_typed_ffn
+        self.expiry_query_fraction = 1.
+        self.expiry_kv_fraction = 0.
+        self.expiry_merge_ffn = False
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -598,9 +610,20 @@ class ConnectionBlock(Block):
         if expiry_controls is not None:
             from nanochat.writer_expiry import horizon_read, write
             attn_gain, mlp_gain = (None, None) if horizon_gains is None else horizon_gains
-            update = self.attn(norm(horizon_read(x, attn_gain)), ve, (cos,sin), (-1,0), kv_cache)
+            local = horizon_read(x, attn_gain)
+            if self.expiry_private_kv and attn_gain is not None:
+                from nanochat.expiry_visibility import attention_inputs
+                query, public = attention_inputs(x, local, self.expiry_query_fraction, self.expiry_kv_fraction)
+                features = self.attn.output_features(query, None, (cos,sin), (-1,0), kv_cache, kv_input=public)
+                update = self.attn.c_proj(features)
+            else:
+                update = self.attn(norm(local), ve, (cos,sin), (-1,0), kv_cache)
             x = write(x, update, expiry_controls[0])
-            return write(x, self.mlp_branch(horizon_read(x, mlp_gain)), expiry_controls[1])
+            mlp_input = horizon_read(x, mlp_gain)
+            if self.expiry_typed_ffn:
+                from nanochat.expiry_typed_ffn import write_ffn
+                return write_ffn(x, self.mlp, norm(mlp_input), self.expiry_merge_ffn)
+            return write(x, self.mlp_branch(mlp_input), expiry_controls[1])
         if depth_controls is not None:
             attention_control, mlp_control = depth_controls
             if depth_value_gain is None:
@@ -739,7 +762,8 @@ class ConnectionModel(nn.Module):
             from nanochat.writer_expiry import permanent_read
             self.expiry_readout = permanent_read
             groups = 2*config.heads
-            data = torch.zeros(2*config.depth, groups, 2, config.width//groups + 1)
+            control_sites = config.depth if config.expiry_typed_ffn else 2*config.depth
+            data = torch.zeros(control_sites, groups, 2, config.width//groups + 1)
             data[:,:,0,-1] = -math.log(3)
             data[:,:,1,-1] = -math.log(2)
             self.expiry_controls = nn.Parameter(data)
@@ -878,7 +902,10 @@ class ConnectionModel(nn.Module):
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
-                ve_args['expiry_controls'] = self.expiry_controls[2*i:2*i+2]
+                if self.config.expiry_typed_ffn:
+                    ve_args['expiry_controls'] = self.expiry_controls[i:i+1]
+                else:
+                    ve_args['expiry_controls'] = self.expiry_controls[2*i:2*i+2]
                 if self.config.expiry_horizon_read:
                     attn_gain = self.horizon_gains[2*i-1] if i else None
                     ve_args['horizon_gains'] = (attn_gain, self.horizon_gains[2*i])
