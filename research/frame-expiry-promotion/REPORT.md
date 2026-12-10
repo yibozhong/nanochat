@@ -6,7 +6,11 @@
 
 Deep Delta Learning 按现在的读数进行深度定向纠正；既有 latent-write-paths 重新估计历史加法。本实验保留原本会丢弃的四次消息，按匹配的绝对质量比较何时选择要固化的通道。本次核查未找到在现代因果预训练中对相同到期消息做这一配对。[Deep Delta Learning](https://arxiv.org/abs/2601.00417) · [历史写入修正](../latent-write-paths/REPORT.md)
 
+<!-- sync:summary-only -->
 <!-- sync:begin -->
 <!-- sync:end -->
 <!-- agent:begin -->
+
+H100 同卡 40 步预检，晚决定 83.23 ms/步，vanilla 67.61 ms/步，开销 +23.10%，超过 15% 工程门槛，正式训练 0 步。晚决定和 vanilla 的短测验证 CE 分别为 6.679112 和 6.669104。速度门槛在独立的早决定对照之前触发。原作业已切换为本地诊断，补做早、晚决定各 40 步的比较。
+
 <!-- agent:end -->
