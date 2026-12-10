@@ -34,13 +34,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             expiry_parameters += reads*2*d
             ve_flops += read_cost
             ve_component['expiry_horizon_read'] = read_cost
-        if c.expiry_duration != 'fixed':
-            sites = 2*depth
-            expiry_parameters += sites*(d+1 if c.expiry_duration == 'token' else 1)
-            # Linear projection/RMS for the token clock, plus two fractional deposits and live-mass recurrence.
-            clock_cost = batch*t*sites*(6*d + (5*d if c.expiry_duration == 'token' else 0))
-            ve_component['expiry_duration'] = clock_cost
-            ve_flops += clock_cost
     frame_parameters = 0
     if c.frame_transport:
         sites = 2*depth
