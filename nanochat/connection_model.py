@@ -831,6 +831,11 @@ class ConnectionModel(nn.Module):
         if self.config.lexical_signature_values and compile_blocks:
             self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)
         if self.config.future_read_interference:
+            if compile_blocks:
+                # Every depth has a different number of pending readers. Dynamo
+                # guards those shapes separately in training and evaluation.
+                from torch._dynamo import config as compiler_config
+                compiler_config.recompile_limit = max(compiler_config.recompile_limit, 2 * len(self.blocks))
             for block in self.blocks:
                 block.fuse_prospective_write = compile_blocks
         self.value_embeds.to(dtype=dtype)
