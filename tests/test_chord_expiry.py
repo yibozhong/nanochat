@@ -89,6 +89,14 @@ def test_chord_expiry_init_gradients_cache_and_optimizer(gpu):
         cache = KVCache(2, cfg.heads, 32, cfg.width//cfg.heads, cfg.depth, 'cuda', torch.bfloat16)
         parts = [model(ids[:, a:b].contiguous(), kv_cache=cache) for a, b in ((0, 4), (4, 7), (7, 16))]
         assert cache.get_pos() == 16 and (torch.cat(parts, 1)-full).norm() < .025*full.norm()
+    # Equal initial steps and zero lookahead make the loss independent of v0.
+    velocity = model.velocity_embedding.weight
+    neutral_grad, = torch.autograd.grad(model(ids, targets), velocity)
+    assert torch.count_nonzero(neutral_grad) == 0
+    with torch.no_grad():
+        for block in model.blocks:
+            for site in (block.attn_residual, block.mlp_residual):
+                site.mu.fill_(.4)
     loss = model(ids, targets)
     loss.backward()
     assert torch.isfinite(loss)
