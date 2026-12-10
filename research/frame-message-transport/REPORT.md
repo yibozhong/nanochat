@@ -6,7 +6,13 @@
 
 Expire-Span 测试按序列位置遗忘，DepthSSD 跨深度混合，均有现代语言建模相关前史。本次检索未找到用同一 token 实际永久旋转沿深度搬运有限寿命写入，并用反向旋转配对的预训练实验。[Expire-Span](https://proceedings.mlr.press/v139/sukhbaatar21a.html) · [父模型](../frame-write-expiry/REPORT.md)
 
+<!-- sync:summary-only -->
 <!-- sync:begin -->
 <!-- sync:end -->
 <!-- agent:begin -->
+
+<!-- reviewed: fb60d1d7@screen@0 -->
+
+冻结父模型在 131,072 个验证 token 上的平均 CE，原向 3.210563，+1/8 3.210802，−1/8 3.211030，+1/4 3.211709，−1/4 3.212165。方向筛查未通过，正式训练 0 步。
+
 <!-- agent:end -->

@@ -86,6 +86,8 @@ def scheduler_states(jobs):
                 continue
             rid = s['run_id']
             explicit_stop = stop.get('run_id') == rid or rid in stop.get('run_ids', [])
+            if explicit_stop and stop.get('phase') == 'screen_rejected' and stop.get('formal_steps') == 0:
+                continue
             failure = explicit_stop and stop.get('training_exit') not in (None, 0, 85)
             local[rid] = dict(source=s, job=state['job'], stopped=explicit_stop,
                               training_failed=failure, failure_tokens=stop.get('tokens') if failure else None,

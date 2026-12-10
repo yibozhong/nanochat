@@ -379,6 +379,15 @@ class ReportsTest(unittest.TestCase):
             self.assertTrue(submit.call_args.kwargs['zero_mu'])
             self.assertIsNone(submit.call_args.kwargs['geometry'])
 
+    def test_rejected_frozen_screen_has_no_formal_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / (PROJECT + '-conditional')
+            folder.mkdir()
+            source = dict(run_id='candidate', formal_training=True, wandb_project=PROJECT)
+            (folder/'state.json').write_text(json.dumps(dict(source=source, job='1.0')))
+            (folder/'STOPPED.json').write_text(json.dumps(dict(run_id='candidate', phase='screen_rejected', formal_steps=0)))
+            self.assertEqual(sync.scheduler_states(Path(tmp)), {})
+
     def test_suite_scheduler_uses_current_member(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
