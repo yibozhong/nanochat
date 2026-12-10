@@ -42,6 +42,8 @@
 - [depth-slope-values](depth-slope-values/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，124 个低于普通 vanilla。在与原深度回归配对的 124 个点中，69 个低于该对照。1B 终点对普通 vanilla 的改善为 0.041684，占默认 Chord 对 vanilla 改善的 44.80%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
+- [ellipsoidal-depth-read](ellipsoidal-depth-read/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论**　NVIDIA H100 80GB HBM3 在第 7,750 步、253,952,000 tokens 的 dev CE 为 3.741237，比同点普通 vanilla 3.727936 高 0.013302。32 个非零配对点中有 2 个领先，最后一亿 tokens 平均比同点 vanilla 高 0.012935。同卡步时变化为 +12.03%，新增 24,576 个非词表参数。主配对的 CE 改善低于继续门槛 0.06，已早停。
 - [event-age-ffn](event-age-ffn/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论** 第 7,750 步（253,952,000 tokens）的验证 CE 为 3.724874，同点普通 vanilla 为 3.727936，改善 0.003061，低于继续所需的 0.06，已早停。此前 32 个训练后的同 token 验证点有 30 个领先，最近一亿 tokens 的 13 个配对点平均改善 0.004325。
 - [expiry-horizon-read](expiry-horizon-read/REPORT.md) · 已完成 1 · 已复核
