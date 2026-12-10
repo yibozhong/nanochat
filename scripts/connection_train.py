@@ -203,7 +203,6 @@ def main():
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
     p.add_argument('--frame-transport', action='store_true', default=None)
-    p.add_argument('--expiry-typed-ffn', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
     p.add_argument('--lexical-signature-values', action='store_true', default=None)
@@ -302,14 +301,6 @@ def main():
         shape[key] = saved if value is None else value
     if a.residual_grad_every < 0:
         p.error('--residual-grad-every must be nonnegative')
-    for setting in ('expiry_typed_ffn',):
-        saved_value = bool(a.resume and state['config'].get(setting))
-        if a.resume and getattr(a, setting) and not saved_value:
-            p.error(f'{setting} differs from the checkpoint')
-        if getattr(a, setting) is None:
-            setattr(a, setting, saved_value)
-    if a.expiry_typed_ffn:
-        a.expiry_horizon_read = a.writer_expiry = True
     if a.frame_write_expiry:
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
@@ -329,7 +320,6 @@ def main():
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
     c=ConnectionConfig(**shape, frame_transport=a.frame_transport,
-                       expiry_typed_ffn=a.expiry_typed_ffn,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
@@ -405,12 +395,9 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
         p.error('Frame transport differs from submission manifest')
-    for setting in ('expiry_typed_ffn',):
-        if a.formal_training and getattr(c, setting) != (source.get('model_variant') == setting):
-            p.error(f'{setting} differs from the submission manifest')
-    if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry', 'expiry_typed_ffn')):
+    if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry')):
         p.error('Expiry horizon read differs from submission manifest')
-    if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry', 'expiry_typed_ffn')):
+    if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry')):
         p.error('Writer expiry differs from submission manifest')
     if a.formal_training and c.lexical_signature_values != (source.get('model_variant') == 'lexical_signature_values'):
         p.error('Lexical signature setting differs from submission manifest')
@@ -897,9 +884,6 @@ def main():
                     print(f'PROCEDURAL_TRANSFER step={step} fineweb_next_row=0', flush=True)
                 if transfer or step==50 or step%250==0 or step==a.steps:
                     dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
-                    if c.expiry_typed_ffn and a.formal_training and step in (source['ce_gate']['step'], a.steps):
-                        from nanochat.expiry_typed_ffn import compare_merged
-                        json_write(out/f'ffn-lifetime-control-{step}.json', compare_merged(model, data, a.microbatch))
                     assert math.isfinite(dev)
                     if dev<best or transfer:
                         best=dev;save_best(dev)

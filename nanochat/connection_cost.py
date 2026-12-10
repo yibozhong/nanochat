@@ -27,11 +27,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         cost = batch*t*(2*depth*(12*d+9*groups) + 4*d)
         ve_flops += cost
         expiry_parameters = 2*depth*2*(d+groups)
-        if c.expiry_typed_ffn:
-            # FFN contributions keep their neuron group's lifetime without two gate projections.
-            ve_flops -= batch*t*depth*(8*d+9*groups)
-            cost -= batch*t*depth*(8*d+9*groups)
-            expiry_parameters -= depth*2*(d+groups)
         ve_component['writer_expiry'] = cost
         if c.expiry_horizon_read:
             reads = 2*depth - 1

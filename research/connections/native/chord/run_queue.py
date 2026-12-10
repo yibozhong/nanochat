@@ -225,11 +225,6 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial == 'expiry_typed_ffn':
-                    assert shape['writer_expiry'] and shape['expiry_horizon_read'] and not shape['vanilla_value_embeddings']
-                    assert not shape['frame_transport']
-                    gates = shape['depth']
-                    extra = gates*2*(d+groups) + (sites-1)*2*d
                 if vanilla_trial == 'frame_write_expiry':
                     assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']
                     assert not shape['vanilla_value_embeddings']
