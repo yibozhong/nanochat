@@ -1,0 +1,346 @@
+{
+  "eligible": 169,
+  "terms": 48,
+  "results": {
+    "before_wash_all": {
+      "order": [
+        -0.012153173411661536,
+        -0.030300842172841357,
+        0.00068000450205045
+      ],
+      "placebo": [
+        -0.01821147318443968,
+        -0.035228475484826854,
+        -0.006204017042616953
+      ],
+      "specific": [
+        0.006058299772778146,
+        0.0023543394426168984,
+        0.009689900855947777
+      ],
+      "n_positive": 36,
+      "means": {
+        "du": 4.3683101256264205,
+        "ud": 4.356156952214759,
+        "xu": 4.3757526245888885,
+        "ux": 4.357541151404448
+      }
+    },
+    "before_wash_content": {
+      "order": [
+        -0.01225956255776318,
+        -0.028540738629030254,
+        0.00010219411024022425
+      ],
+      "placebo": [
+        -0.018091297144669744,
+        -0.03355141546788268,
+        -0.006353843272076397
+      ],
+      "specific": [
+        0.005831734586906566,
+        0.0014472212177513248,
+        0.010261762562247414
+      ],
+      "n_positive": 28,
+      "means": {
+        "du": 5.657832749483269,
+        "ud": 5.645573186925506,
+        "xu": 5.664344974715614,
+        "ux": 5.646253677570944
+      }
+    },
+    "after_wash_all": {
+      "order": [
+        -0.011463378648032771,
+        -0.02535136708679094,
+        -0.0012255660135452873
+      ],
+      "placebo": [
+        -0.015267568960654102,
+        -0.028870047061546833,
+        -0.0053594669728530275
+      ],
+      "specific": [
+        0.0038041903126213306,
+        0.0005062611153334821,
+        0.007136742668434541
+      ],
+      "n_positive": 28,
+      "means": {
+        "du": 4.294943972133448,
+        "ud": 4.283480593485415,
+        "xu": 4.303682067574855,
+        "ux": 4.288414498614202
+      }
+    },
+    "after_wash_content": {
+      "order": [
+        -0.012925380117509757,
+        -0.02697398788225322,
+        -0.0018834199190164806
+      ],
+      "placebo": [
+        -0.01600366210423675,
+        -0.028570739615906216,
+        -0.00605315691670244
+      ],
+      "specific": [
+        0.003078281986726994,
+        -0.0015112487266849273,
+        0.00783422559519592
+      ],
+      "n_positive": 29,
+      "means": {
+        "du": 5.586819073984735,
+        "ud": 5.573893693867226,
+        "xu": 5.592566192890211,
+        "ux": 5.576562530785974
+      }
+    }
+  },
+  "terms_tested": [
+    {
+      "term": "SW",
+      "definition": "south west",
+      "control": "FAO"
+    },
+    {
+      "term": "FY",
+      "definition": "fiscal year",
+      "control": "PIER"
+    },
+    {
+      "term": "ALL",
+      "definition": "acute lymphoblastic leukemia",
+      "control": "OCD"
+    },
+    {
+      "term": "CWD",
+      "definition": "chronic wasting disease",
+      "control": "CNS"
+    },
+    {
+      "term": "PETA",
+      "definition": "people for the ethical treatment of animals",
+      "control": "SI"
+    },
+    {
+      "term": "CDC",
+      "definition": "centers for disease control",
+      "control": "SSRI"
+    },
+    {
+      "term": "GI",
+      "definition": "glycemic index",
+      "control": "MRSA"
+    },
+    {
+      "term": "MSF",
+      "definition": "multi stage flash",
+      "control": "FIT"
+    },
+    {
+      "term": "PC",
+      "definition": "piston console",
+      "control": "NCI"
+    },
+    {
+      "term": "NSF",
+      "definition": "national science foundation",
+      "control": "UCSC"
+    },
+    {
+      "term": "HP",
+      "definition": "hewlett packard",
+      "control": "NSF"
+    },
+    {
+      "term": "DNR",
+      "definition": "department of natural resources",
+      "control": "NPC"
+    },
+    {
+      "term": "CEO",
+      "definition": "chief executive officer",
+      "control": "HHS"
+    },
+    {
+      "term": "PR",
+      "definition": "puerto rico",
+      "control": "NIH"
+    },
+    {
+      "term": "CAP",
+      "definition": "conservation action plan",
+      "control": "CFR"
+    },
+    {
+      "term": "SAGE",
+      "definition": "science in australia gender equity",
+      "control": "PDF"
+    },
+    {
+      "term": "FAO",
+      "definition": "food and agriculture organization",
+      "control": "GDP"
+    },
+    {
+      "term": "NRL",
+      "definition": "naval research laboratory",
+      "control": "SEE"
+    },
+    {
+      "term": "WISE",
+      "definition": "world innovation summit for education",
+      "control": "ET"
+    },
+    {
+      "term": "OCD",
+      "definition": "obsessive compulsive disorder",
+      "control": "ALL"
+    },
+    {
+      "term": "VA",
+      "definition": "veterans affairs",
+      "control": "ET"
+    },
+    {
+      "term": "AMD",
+      "definition": "advanced micro devices",
+      "control": "SEE"
+    },
+    {
+      "term": "MRI",
+      "definition": "magnetic resonance imaging",
+      "control": "RBC"
+    },
+    {
+      "term": "ND",
+      "definition": "neutral density",
+      "control": "CAM"
+    },
+    {
+      "term": "PTSD",
+      "definition": "post traumatic stress disorder",
+      "control": "NIAID"
+    },
+    {
+      "term": "WCS",
+      "definition": "wildlife conservation society",
+      "control": "EIA"
+    },
+    {
+      "term": "ST",
+      "definition": "solar thermal",
+      "control": "ISA"
+    },
+    {
+      "term": "SPF",
+      "definition": "sun protection factor",
+      "control": "NIAID"
+    },
+    {
+      "term": "ADD",
+      "definition": "advanced dielectric division",
+      "control": "RF"
+    },
+    {
+      "term": "ME",
+      "definition": "myalgic encephalomyelitis",
+      "control": "CFR"
+    },
+    {
+      "term": "IBS",
+      "definition": "irritable bowel syndrome",
+      "control": "OCD"
+    },
+    {
+      "term": "ISU",
+      "definition": "iowa state university",
+      "control": "WAS"
+    },
+    {
+      "term": "ALS",
+      "definition": "amyotrophic lateral sclerosis",
+      "control": "HIV"
+    },
+    {
+      "term": "DO",
+      "definition": "dissolved oxygen",
+      "control": "NPC"
+    },
+    {
+      "term": "FDA",
+      "definition": "food and drug administration",
+      "control": "SSRI"
+    },
+    {
+      "term": "LHC",
+      "definition": "large hadron collider",
+      "control": "SRM"
+    },
+    {
+      "term": "SET",
+      "definition": "safety end treatments",
+      "control": "CSI"
+    },
+    {
+      "term": "IMF",
+      "definition": "international monetary fund",
+      "control": "FAO"
+    },
+    {
+      "term": "PBDE",
+      "definition": "poly brominated diethyl ether",
+      "control": "SSRI"
+    },
+    {
+      "term": "SSRI",
+      "definition": "selective serotonin reuptake inhibitors",
+      "control": "NHANES"
+    },
+    {
+      "term": "ESL",
+      "definition": "english as a second language",
+      "control": "GPA"
+    },
+    {
+      "term": "CTE",
+      "definition": "career and technical education",
+      "control": "DNR"
+    },
+    {
+      "term": "ADHD",
+      "definition": "attention deficit hyperactivity disorder",
+      "control": "NIAID"
+    },
+    {
+      "term": "ICU",
+      "definition": "intensive care unit",
+      "control": "UCSC"
+    },
+    {
+      "term": "ACT",
+      "definition": "atacama cosmology telescope",
+      "control": "UCSC"
+    },
+    {
+      "term": "LP",
+      "definition": "literate programming",
+      "control": "SI"
+    },
+    {
+      "term": "LC",
+      "definition": "least concern",
+      "control": "IUD"
+    },
+    {
+      "term": "PT",
+      "definition": "prothrombin time",
+      "control": "RBC"
+    }
+  ],
+  "job": "9455550.0",
+  "gpu": "NVIDIA H100 80GB HBM3"
+}

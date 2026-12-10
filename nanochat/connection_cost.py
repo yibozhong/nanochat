@@ -14,12 +14,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     ve_flops = batch*t*ve_layers*(2*12*c.heads + c.heads + 2*d)
     ve_parameters = ve_layers*(c.vocab_size*d + 12*c.heads)
     ve_component = {'value_embedding_gate_and_mix': ve_flops} if ve_layers else {}
-    if getattr(c, 'lexical_signature_values', False):
-        # Per 8 channels, scale the two older steps (16), add three vectors (16),
-        # and form/add four signed areas (40). Excludes loads and stores.
-        composition = batch*t*ve_layers*(d//8)*72
-        ve_flops += composition
-        ve_component['lexical_signature_composition'] = composition
     expiry_parameters = 0
     if getattr(c, 'writer_expiry', False):
         groups = 2*c.heads
@@ -231,25 +225,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             estimated_evaluation_flops=c.feedback_eval_passes*backbone+head+(c.feedback_eval_passes-1)*fusion,
             additional_parameters=d*d, expected_training_passes=p,
             accounting='FMA=2; only final backbone pass and head have backward. Final fusion has weight gradient only (detached input); earlier fusion passes have no backward. Default averages 15% P1 / 85% P2. Excludes elementwise work, optimizer and checkpoint recomputation.')
-    if getattr(c, 'depth_regression', False):
-        sites, groups = 2*depth, 2*c.heads
-        # Group projections/norms, moment updates, and final affine prediction.
-        per_read = 11*d + 12*groups
-        per_write = 8*d + 5*groups
-        extra = batch*t*((sites+1)*per_read + sites*per_write)
-        parameters = c.vocab_size*d + sites*(2*d+groups) + d+groups
-        if getattr(c, 'lexical_depth_observation', False):
-            parameters += ((depth-1)//2)*c.vocab_size*d
-            extra += batch*t*sites*(6*d+2*groups)
-        if getattr(c, 'depth_slope_values', False):
-            active = (depth+1)//2
-            parameters += active*d
-            extra += batch*t*active*d*4  # slope division, activation, gain and value addition
-        return dict(estimated_forward_flops=forward+extra, estimated_training_flops=3*(forward+extra),
-                    components_forward=dict(backbone_projections=projections, vocab_head=head, attention=attention,
-                                            depth_regression=extra), additional_parameters=parameters,
-                    accounting='FMA=2. Includes estimated grouped routing and moment arithmetic, backward '
-                               'approximated as 2x forward; excludes table gathers, optimizer and copies.')
     if c.variant=='skip_scale':
         # Relative to vanilla's already-present residual adds: one multiply
         # forward; dx multiply plus dscale multiply/reduction in backward.
