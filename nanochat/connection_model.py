@@ -906,6 +906,9 @@ class ConnectionModel(nn.Module):
                 if self.config.expiry_horizon_read:
                     attn_gain = self.horizon_gains[2*i-1] if i else None
                     ve_args['horizon_gains'] = (attn_gain, self.horizon_gains[2*i])
+                    if self.config.expiry_duration != 'fixed':
+                        next_gain = self.horizon_gains[2*i+1] if i+1 < self.config.depth else None
+                        ve_args['horizon_gains'] += (next_gain,)
             if self.config.depth_regression:
                 ve_args['depth_controls'] = controls[2*i:2*i+2]
                 if self.config.lexical_depth_observation:

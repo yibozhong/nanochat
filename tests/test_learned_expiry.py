@@ -84,3 +84,43 @@ def test_model_causal_cache_gradients_and_optimizer(gpu,mode):
     model(ids,labels).backward()
     grad=model.duration_controls.grad
     assert grad.isfinite().all() and grad[:-4].norm()>0
+
+
+@pytest.mark.parametrize('mode',['layer','token'])
+def test_fused_write_reader_and_gradients(gpu,mode):
+    from nanochat.learned_expiry_kernel import FusedDurationWrite
+    torch.manual_seed(143)
+    rows,width,groups,sites=19,128,4,6
+    def variable(*shape,dtype=torch.float32):
+        return torch.randn(*shape,device='cuda',dtype=dtype,requires_grad=True)
+    h=variable(rows,width,dtype=torch.bfloat16)
+    updates=variable(sites,rows,width,dtype=torch.bfloat16)
+    expiry=variable(sites,groups,2,width//groups+1)
+    clock=variable(sites,width+1 if mode=='token' else 1)
+    gains=variable(sites-1,2,width)
+    with torch.no_grad():
+        clock[:,-1].copy_(clock.new_tensor([-3.,-1.7,0.,.92,2.,3.]))
+    def run(fused):
+        v,n,l,slots=initial(h,sites)
+        queries=[]
+        for i,u in enumerate(updates):
+            gain=gains[i] if i+1<sites else None
+            if fused:
+                v,n,l,q,*slots=FusedDurationWrite.apply(v,n,l,u,expiry[i],clock[i],gain,sites,*slots)
+            else:
+                short,m,life=parts(u,expiry[i],clock[i],sites)
+                slots=reference_schedule(m,life,slots)
+                v,n,l=advance(v,n,l,u,short,m,slots[0])
+                slots=slots[1:]
+                q=read(v,n,l,gain) if gain is not None else readout((v,n,l,slots))
+            queries.append(q)
+        return torch.stack(queries)
+    ref=run(False)
+    out=run(True)
+    torch.testing.assert_close(out.float(),ref.float(),atol=.032,rtol=.012)
+    dy=torch.randn_like(ref)
+    args=(h,updates,expiry,clock,gains)
+    want=torch.autograd.grad((ref.float()*dy).sum(),args)
+    got=torch.autograd.grad((out.float()*dy).sum(),args)
+    for name,x,y in zip(('state','update','expiry','duration','read'),got,want):
+        assert x.isfinite().all() and (x-y).float().norm() <= .018*y.float().norm().clamp_min(.02), name

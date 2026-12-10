@@ -31,7 +31,8 @@ def reference_schedule(medium, life, slots):
 
 def initial(embedding, sites):
     # Independent allocations allow retiring a slot without invalidating it in backward.
-    slots = tuple(torch.zeros_like(embedding, dtype=torch.float32) for _ in range(sites))
+    slots = tuple(torch.empty_like(embedding, dtype=torch.float32) for _ in range(sites))
+    torch._foreach_zero_(slots)
     return embedding, torch.zeros_like(embedding), torch.zeros_like(embedding, dtype=torch.float32), slots
 
 
@@ -49,6 +50,8 @@ def read(visible, near, later, gains):
 
 
 def readout(state):
+    if len(state) == 5:
+        return state[4]
     visible, near, later, _ = state
     return (visible.float() - near.float() - later).to(visible.dtype)
 
@@ -68,6 +71,19 @@ def write(block, state, update, expiry, clock, branch):
 
 
 def block_forward(block, state, cos, sin, kv_cache, expiry, gains, clocks):
+    if (block.fast_schedule and block.duration_probe is None and state[0].is_cuda
+            and state[0].dtype == torch.bfloat16 and state[0].size(-1).bit_count() == 1
+            and expiry.size(1).bit_count() == 1):
+        from nanochat.learned_expiry_kernel import FusedDurationWrite
+        q = state[4] if len(state) == 5 else state[0]
+        attention = block.compiled_attention if kv_cache is None else None
+        u = (attention or block.attention_branch)(q, cos, sin, kv_cache)
+        v,n,l,q,*slots = FusedDurationWrite.apply(*state[:3],u.contiguous(),expiry[0],clocks[0],
+                                                   gains[1],block.duration_sites,*state[3])
+        u = (block.compiled_mlp or block.mlp_branch)(q)
+        v,n,l,q,*slots = FusedDurationWrite.apply(v,n,l,u.contiguous(),expiry[1],clocks[1],
+                                                   gains[2],block.duration_sites,*slots)
+        return v,n,l,tuple(slots),q
     q = block.duration_read(*state[:3], gains[0])
     attn = block.compiled_attention if kv_cache is None else None
     u = (attn or block.attention_branch)(q, cos, sin, kv_cache)

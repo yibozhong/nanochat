@@ -339,6 +339,11 @@ def main(run_id, recipe):
     runs = manifest_runs(read(ROOT/'source.json'), run_id, recipe)
     suite = recipe in SUITES
     folders = [RESULTS/s['run_id'] if suite else RESULTS for s in runs]
+    if runs[0].get('expiry_duration'):
+        tiles = RESULTS/'duration-tiles.json'
+        subprocess.run([sys.executable,'-m','research.connections.tune_duration',str(tiles)],
+                       check=True,timeout=600,env=dict(environment(runs[0]),WANDB_MODE='disabled'))
+        os.environ['NANOCHAT_DURATION_TILES'] = ','.join(map(str,read(tiles)['selected']))
     reports = [preflight(s, folder) for s, folder in zip(runs, folders)]
     if recipe == SUITE:
         ref = reports[0]['first_gradients']['output_projection_norms']
