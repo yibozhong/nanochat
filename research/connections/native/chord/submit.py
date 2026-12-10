@@ -104,7 +104,8 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if vanilla_value_embeddings:
             raise ValueError('Ellipsoidal depth reads pairs with plain vanilla')
         source.update(vanilla_value_embeddings=False, ellipsoid_group_width=2, ellipsoid_null_score=1.,
-                      ellipsoid_moment='full_symmetric_fp32', ellipsoid_radius='sqrt_number_of_branch_writes',
+                      ellipsoid_moment='full_symmetric_fp32', ellipsoid_kernel='fused_pair_triton',
+                      ellipsoid_radius='sqrt_number_of_branch_writes',
                       ellipsoid_sources='embedding_and_branch_outputs')
     if recipe == 'vanilla_frame_transport':
         if vanilla_value_embeddings:

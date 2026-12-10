@@ -20,6 +20,10 @@
 
 椭球约束的支持函数是经典优化结果。AttnRes 沿深度对过去的表示取 softmax，DepthSSD 学习跨深度状态空间混合。此处调整的是偏离普通加法的系数，分母为跨来源的平方和，完整的组内二阶矩乘以查询构成分子。本仓库 observation-residual 在读到约束后解最小二乘问题，source-covariance 的二阶矩来自不同序列位置。本实验在同一 token 的历史写入系数上优化一个共同预算；2026-12-09 检索 ellipsoidal residual read、L2-normalized depth routing、linear attention across depth、covariance support residual stream，所查现代因果语言模型预训练工作中未找到这一配方的直接对照。[椭球不确定集](https://www.sciencedirect.com/science/article/pii/S0167637799000164) · [AttnRes](https://arxiv.org/abs/2603.15031) · [DepthSSD](https://proceedings.colm.cc/paper_files/paper/2026/file/c48dcd605cfb17d5b4f94ce106a915f7-Paper-Conference.pdf) · [跨位置矩](../source-covariance/REPORT.md)
 
+## H100 工程验证
+
+最初的张量算子实现完成了 2→40 步恢复与有限梯度检查。候选为 191,448 tokens/s，普通 vanilla 为 484,919 tokens/s，同卡步时为 2.533 倍，停在正式训练前。同一 GPU 上将双通道的加法、二阶矩更新、RMS 查询及其导数合入 Triton kernel，保留 FP32 二阶矩和原有 BF16 残差。新实现增加逐输入梯度与普通算子对照。首次融合预检 430,645 对 483,926 tokens/s，步时增加 12.37%，峰值显存从候选原先的 11,812,845,568 字节降至 8,681,797,632 字节。修复后的正式作业仍需使用自己的同卡预检值。[最初预检与融合复测](/home/yzhong239/nanochat-experiments/nanochat-1b-ellipsoidal-depth-read--vanilla-ellipsoidal-depth-read-s42-1b/logs/fused-debug.log)
+
 <!-- sync:begin -->
 <!-- sync:end -->
 

@@ -9,7 +9,7 @@ def pairs(value):
 
 def second_moment(vector):
     x, y = vector.unbind(-1)
-    return torch.stack((x.square(), x*y, y.square()), dim=-1)
+    return torch.stack((x.square(), x*y, y.square()), dim=-2)
 
 
 def initial_state(embedding, mode):
@@ -23,8 +23,12 @@ def query_vector(total, controls):
     return (normalized.unsqueeze(-2)*w[..., :2]).sum(-1) + w[..., 2]
 
 
-def write(state, update, controls, radius, mode):
+def write(state, update, controls, radius, mode, fused=False):
     _, mean, moment, history = state
+    if fused and mode == 'joint' and mean.is_cuda and mean.dtype == update.dtype == torch.bfloat16:
+        from nanochat.ellipsoid_triton import PairWrite
+        out, total, moment = PairWrite.apply(mean, update, moment, controls, radius)
+        return out, total, moment, history
     mean = mean + update
     if mode == 'plain':
         return mean, mean, moment, history
@@ -32,7 +36,7 @@ def write(state, update, controls, radius, mode):
     total = pairs(mean)
     query = query_vector(total, controls)
     x, y = query.unbind(-1)
-    xx, xy, yy = moment.unbind(-1)
+    xx, xy, yy = moment.unbind(-2)
     cq = torch.stack((xx*x + xy*y, xy*x + yy*y), -1)
     energy = (cq*query).sum(-1, keepdim=True).clamp_min(0)
     shift = cq*(radius*(1+energy).rsqrt())

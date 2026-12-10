@@ -523,6 +523,7 @@ class ConnectionBlock(Block):
         if config.ellipsoidal_depth_read:
             self.ellipsoid_controls = nn.Parameter(torch.zeros(2, config.width//2, 2, 3))
             self.ellipsoid_mode = 'joint'
+            self.fuse_ellipsoid_joint = False
             self.register_buffer('ellipsoid_radii', torch.tensor([math.sqrt(2*index+1), math.sqrt(2*index+2)]), persistent=False)
         self.variant = config.variant
         self.residual_mode = config.residual_mode
@@ -595,9 +596,10 @@ class ConnectionBlock(Block):
         if hasattr(self, 'ellipsoid_controls'):
             from nanochat.ellipsoidal_depth_read import write
             update = self.attention_branch(x[0], cos, sin, kv_cache)
-            x = write(x, update, self.ellipsoid_controls[0], self.ellipsoid_radii[0], self.ellipsoid_mode)
+            x = write(x, update, self.ellipsoid_controls[0], self.ellipsoid_radii[0], self.ellipsoid_mode,
+                      fused=self.fuse_ellipsoid_joint)
             return write(x, self.mlp_branch(x[0]), self.ellipsoid_controls[1], self.ellipsoid_radii[1],
-                         self.ellipsoid_mode)
+                         self.ellipsoid_mode, fused=self.fuse_ellipsoid_joint)
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -821,6 +823,9 @@ class ConnectionModel(nn.Module):
             self.expiry_readout = torch.compile(self.expiry_readout, dynamic=False, fullgraph=True)
         if self.config.lexical_signature_values and compile_blocks:
             self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)
+        if self.config.ellipsoidal_depth_read:
+            for block in self.blocks:
+                block.fuse_ellipsoid_joint = compile_blocks
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:

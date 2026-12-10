@@ -59,6 +59,8 @@ def test_backbone_and_decoder(gpu):
     model=make(replace(cfg,ellipsoidal_depth_read=True),perturb=False)
     for name,p in vanilla.named_parameters():
         assert torch.equal(p,model.get_parameter(name))
+    for block in model.blocks:
+        block.fuse_ellipsoid_joint = True
     controls={id(b.ellipsoid_controls) for b in model.blocks}
     opt,_=optimizer_for(model)
     group=next(g for g in opt.param_groups if any(id(p) in controls for p in g['params']))
@@ -101,3 +103,23 @@ def test_backbone_and_decoder(gpu):
     loss.backward()
     assert loss.isfinite() and all(p.grad is not None and p.grad.isfinite().all() for p in model.parameters())
     assert all(b.ellipsoid_controls.grad.norm()>0 for b in model.blocks)
+
+
+def test_fused_pair_write(gpu):
+    rows, width = 19, 64
+    mean, update = [torch.randn(rows, width, device='cuda', dtype=torch.bfloat16,
+                                requires_grad=True) for _ in range(2)]
+    moment = initial_state(torch.randn_like(mean), 'joint')[2].detach().requires_grad_()
+    controls = (.2 * torch.randn(width//2, 2, 3, device='cuda')).requires_grad_()
+    radius = torch.tensor(2., device='cuda')
+    inputs = (mean, update, moment, controls)
+    state = (mean, mean, moment, ())
+    ref = write(state, update, controls, 2., 'joint')[:3]
+    actual = write(state, update, controls, radius, 'joint', fused=True)[:3]
+    upstream = [torch.randn_like(x) for x in actual]
+    for x, y in zip(actual, ref):
+        torch.testing.assert_close(x, y, rtol=.008, atol=.008)
+    grads = torch.autograd.grad(actual, inputs, upstream)
+    expected = torch.autograd.grad(ref, inputs, upstream)
+    for grad, other in zip(grads, expected):
+        assert (grad.float()-other.float()).norm() < .006 * other.float().norm()
