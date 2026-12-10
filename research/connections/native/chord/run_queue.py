@@ -228,6 +228,14 @@ def preflight(s, directory):
                 if vanilla_trial == 'frame_transport':
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites
+                if vanilla_trial == 'future_read_interference':
+                    assert not shape['vanilla_value_embeddings'] and control_params == 58_720_256
+                    comparison = read(out/f'future-read-interference-{nsteps}.json')
+                    assert comparison['run_id'] == 'smoke-' + s['run_id'] and comparison['step'] == nsteps
+                    assert comparison['compiled_ce'] == summary['final_dev_ce']
+                    assert set(comparison['paired_ce']) == {'projected', 'uniform', 'local', 'plain'}
+                    report['prospective_comparison'] = comparison
+                    extra = shape['depth']*(7*d+4)
                 assert config['parameters'] == control_params + extra
                 assert config['model'][vanilla_trial] and not read(control/'config.json')['model'][vanilla_trial]
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
