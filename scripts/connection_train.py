@@ -201,6 +201,8 @@ def main():
     p.add_argument('--checkpoint-dir', default=None)
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
+    p.add_argument('--promotion-early-control', action='store_true', help='Select the writer-known gate in the local paired short training control')
+    p.add_argument('--frame-expiry-promotion', action='store_true', default=None)
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -301,6 +303,10 @@ def main():
         shape[key] = saved if value is None else value
     if a.residual_grad_every < 0:
         p.error('--residual-grad-every must be nonnegative')
+    if a.frame_expiry_promotion is None:
+        a.frame_expiry_promotion = bool(a.resume and state['config'].get('frame_expiry_promotion'))
+    if a.frame_expiry_promotion:
+        a.frame_write_expiry = True
     if a.frame_write_expiry:
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
@@ -319,7 +325,7 @@ def main():
         a.depth_slope_values = a.lexical_depth_observation or bool(a.resume and state['config'].get('depth_slope_values'))
     if a.depth_regression is None:
         a.depth_regression = a.depth_slope_values or bool(a.resume and state['config'].get('depth_regression'))
-    c=ConnectionConfig(**shape, frame_transport=a.frame_transport,
+    c=ConnectionConfig(**shape, frame_transport=a.frame_transport, frame_expiry_promotion=a.frame_expiry_promotion,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        lexical_depth_observation=a.lexical_depth_observation,
                        depth_regression=a.depth_regression, depth_slope_values=a.depth_slope_values,
@@ -393,11 +399,13 @@ def main():
         p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
-    if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
+    if a.formal_training and c.frame_expiry_promotion != (source.get('model_variant') == 'frame_expiry_promotion'):
+        p.error('frame-expiry-promotion differs from the submission manifest')
+    if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry', 'frame_expiry_promotion')):
         p.error('Frame transport differs from submission manifest')
-    if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry')):
+    if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry', 'frame_expiry_promotion')):
         p.error('Expiry horizon read differs from submission manifest')
-    if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry')):
+    if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry', 'frame_expiry_promotion')):
         p.error('Writer expiry differs from submission manifest')
     if a.formal_training and c.lexical_signature_values != (source.get('model_variant') == 'lexical_signature_values'):
         p.error('Lexical signature setting differs from submission manifest')
@@ -433,6 +441,11 @@ def main():
             p.error('--chord-kernel requires positive split steps and layerwise learned beta')
         prepare_options['chord_kernel'] = a.chord_kernel
     model=build_connection_model(c).prepare(**prepare_options)
+    if a.promotion_early_control:
+        if a.formal_training or not c.frame_expiry_promotion:
+            p.error('The early promotion control is a local paired short training run')
+        for block in model.blocks:
+            block.promotion_evidence='early'
     if a.matched_backbone_init:
         match_vanilla_initialization(model,a.seed)
     if a.eval_zero_v0 and (c.residual_mode != 'ngpt_lookahead' or c.velocity_init != 'token'):
@@ -884,6 +897,9 @@ def main():
                     print(f'PROCEDURAL_TRANSFER step={step} fineweb_next_row=0', flush=True)
                 if transfer or step==50 or step%250==0 or step==a.steps:
                     dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
+                    if c.frame_expiry_promotion and not a.promotion_early_control and step in (a.steps, source.get('ce_gate',{}).get('step')):
+                        from nanochat.frame_expiry_promotion import timing_control
+                        json_write(out/f'promotion-control-{step}.json', timing_control(model,data,a.microbatch))
                     assert math.isfinite(dev)
                     if dev<best or transfer:
                         best=dev;save_best(dev)

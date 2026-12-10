@@ -44,27 +44,44 @@ def _cayley(x, p, z, pp, pz, zz, factor, D: tl.constexpr, SIGN: tl.constexpr):
 
 
 @triton.jit
-def _rotation(a,b,u,perm,K,D:tl.constexpr):
+def _rotation(a,b,u,perm,K,D:tl.constexpr,credit=0.,PROMOTE:tl.constexpr=False):
     phi = tl.load(K+1)
     co, si = tl.cos(phi), tl.sin(phi)
     step = tl.sigmoid(tl.load(K+2))
     p = co*a + si*b
     inv = tl.rsqrt(.0025 + _dot(u,u,D))
-    z = u*(perm*(step*inv))
+    if PROMOTE:
+        z = (u*perm + credit)*(step*inv)
+    else:
+        z = u*(perm*(step*inv))
     pp, pz, zz = _dot(p,p,D),_dot(p,z,D),_dot(z,z,D)
     factor = 2./(1.+tl.maximum(pp*zz-pz*pz,0.))
     return p,z,pp,pz,zz,factor,co,si,step,inv
 
 
 @triton.jit
-def _forward(H,B,U,Due,K,W,Y,V,Near,Last,N:tl.constexpr,G:tl.constexpr,C:tl.constexpr,T:tl.constexpr):
+def _promotion(m,u,D:tl.constexpr):
+    score = 1. + .5*u/(.05+tl.abs(u))
+    mass = tl.abs(m)
+    a = tl.sum(mass,1)[:,None]/D
+    b = _dot(mass,score,D)
+    denom = tl.where(b>0.,b,1.)
+    ratio = .25*tl.where(b>0.,a/denom,1.)
+    return m*score*ratio,score,denom,ratio
+
+
+@triton.jit
+def _forward(H,B,U,Due,K,W,Y,V,Near,Last,N:tl.constexpr,G:tl.constexpr,C:tl.constexpr,T:tl.constexpr,Mature=None,PROMOTE:tl.constexpr=False):
     rows = tl.program_id(0)*T + tl.arange(0,T)
     offsets = rows[:,None]*(G*C) + tl.arange(0,G*C)[None,:]
     mask = rows[:,None]<N
     a,b,u = _row(H,offsets,mask),_row(B,offsets,mask),_row(U,offsets,mask)
     short,cond,_ = _gates(u,W,T,G,C)
     permanent = _bcast((1-short)*(1-cond),T,G,C)
-    p,z,pp,pz,zz,factor,_,_,_,_ = _rotation(a,b,u,permanent,K,G*C)
+    credit = 0.
+    if PROMOTE:
+        credit,_,_,_ = _promotion(_row(Mature,offsets,mask),u,G*C)
+    p,z,pp,pz,zz,factor,_,_,_,_ = _rotation(a,b,u,permanent,K,G*C,credit,PROMOTE)
     tl.store(Y+offsets,_cayley(a,p,z,pp,pz,zz,factor,G*C,1),mask)
     tl.store(V+offsets,_cayley(b,p,z,pp,pz,zz,factor,G*C,1),mask)
     tl.store(Near+offsets,_row(Due,offsets,mask)+_bcast(short,T,G,C)*u,mask)
@@ -83,7 +100,7 @@ def _axis_vjp(x, grad, p,z,pp,pz,zz,factor,D:tl.constexpr):
 
 
 @triton.jit
-def _backward(H,B,U,K,W,GY,GV,GN,GL,DH,DB,DU,DK,DW,N:tl.constexpr,G:tl.constexpr,C:tl.constexpr,T:tl.constexpr):
+def _backward(H,B,U,K,W,GY,GV,GN,GL,DH,DB,DU,DK,DW,N:tl.constexpr,G:tl.constexpr,C:tl.constexpr,T:tl.constexpr,Mature=None,DM=None,PROMOTE:tl.constexpr=False):
     block = tl.program_id(0)
     rows = block*T + tl.arange(0,T)
     channels = tl.arange(0,G*C)
@@ -93,7 +110,11 @@ def _backward(H,B,U,K,W,GY,GV,GN,GL,DH,DB,DU,DK,DW,N:tl.constexpr,G:tl.constexpr
     s,q,inv_gate = _gates(u,W,T,G,C)
     short,medium = _bcast(s,T,G,C), _bcast((1-s)*q,T,G,C)
     perm = _bcast((1-s)*(1-q),T,G,C)
-    p,z,pp,pz,zz,factor,co,si,step,inv = _rotation(a,b,u,perm,K,G*C)
+    credit = 0.
+    if PROMOTE:
+        m = _row(Mature,offsets,mask)
+        credit,score,denom,ratio = _promotion(m,u,G*C)
+    p,z,pp,pz,zz,factor,co,si,step,inv = _rotation(a,b,u,perm,K,G*C,credit,PROMOTE)
     ha,pa,za = _axis_vjp(a,_row(GY,offsets,mask),p,z,pp,pz,zz,factor,G*C)
     hb,pb,zb = _axis_vjp(b,_row(GV,offsets,mask),p,z,pp,pz,zz,factor,G*C)
     gp,gz = pa+pb,za+zb
@@ -119,6 +140,14 @@ def _backward(H,B,U,K,W,GY,GV,GN,GL,DH,DB,DU,DK,DW,N:tl.constexpr,G:tl.constexpr
     seed = gs0*tl.load(W+woff)[None,:] + gs1*tl.load(W+woff+C+1)[None,:]
     radial = tl.sum(tl.reshape(u*seed,(T,G,C)),2)*(inv_gate*inv_gate/C)
     du = short*gs + medium*gm + perm*glong - normalized*(inv*inv)*u + seed-u*_bcast(radial,T,G,C)
+    if PROMOTE:
+        # L1 normalization is per token. Dot uses a mean, matching the forward denominator.
+        g = _dot(glong,m*score,G*C)/denom
+        sign = tl.where(m>0.,1.,tl.where(m<0.,-1.,0.))
+        dm = ratio*glong*score + sign*(.25-ratio*score)*g
+        dscore = ratio*(glong*m - tl.abs(m)*g)
+        du += dscore*.025/((.05+tl.abs(u))*(.05+tl.abs(u)))
+        tl.store(DM+offsets,dm,mask)
     tl.store(DU+offsets,du,mask)
     slot = DW+block*2*G*(C+1)
     tl.store(slot+woff,tl.sum(u*gs0,0))
@@ -154,6 +183,32 @@ class FrameExpiryWrite(torch.autograd.Function):
         _backward[(blocks,)](h,t,u,control,expiry,gh.contiguous(),gt.contiguous(),gn.contiguous(),gl.contiguous(),
                              dh,dt,du,dk,dw,rows,groups,width,tile,num_warps=1)
         return dh,dt,du,gn,dk.sum(0),dw.sum(0)
+
+
+class PromotedFrameWrite(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx,h,t,u,due,control,expiry,mature):
+        h,t,u,due,control,expiry,mature = [x.contiguous() for x in (h,t,u,due,control,expiry,mature)]
+        rows,groups = h.numel()//h.size(-1),expiry.size(0)
+        width = h.size(-1)//groups
+        out = tuple(torch.empty_like(h) for _ in range(4))
+        _forward[(rows,)](h,t,u,due,control,expiry,*out,rows,groups,width,1,mature,True,num_warps=1)
+        ctx.save_for_backward(h,t,u,control,expiry,mature)
+        return out
+
+    @staticmethod
+    def backward(ctx,gh,gt,gn,gl):
+        h,t,u,control,expiry,mature = ctx.saved_tensors
+        rows,groups = h.numel()//h.size(-1),expiry.size(0)
+        width = h.size(-1)//groups
+        tile = 2
+        blocks = triton.cdiv(rows,tile)
+        dh,dt,du,dm = (torch.empty_like(h) for _ in range(4))
+        dk = control.new_empty((blocks,*control.shape))
+        dw = expiry.new_empty((blocks,*expiry.shape))
+        _backward[(blocks,)](h,t,u,control,expiry,gh.contiguous(),gt.contiguous(),gn.contiguous(),gl.contiguous(),
+                             dh,dt,du,dk,dw,rows,groups,width,tile,mature,dm,True,num_warps=1)
+        return dh,dt,du,gn,dk.sum(0),dw.sum(0),dm
 
 
 @triton.jit

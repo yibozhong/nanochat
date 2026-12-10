@@ -225,7 +225,7 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                if vanilla_trial == 'frame_write_expiry':
+                if vanilla_trial in ('frame_write_expiry','frame_expiry_promotion'):
                     assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']
                     assert not shape['vanilla_value_embeddings']
                     extra = 3*sites + sites*2*(d+groups) + (sites-1)*2*d
@@ -276,6 +276,16 @@ def preflight(s, directory):
                                                            max_ratio=s['max_paired_step_time_ratio']))
                 if not ratio <= s['max_paired_step_time_ratio']:
                     raise RuntimeError(f'{vanilla_trial} paired step time exceeds budget: {ratio:.3f}x')
+        if vanilla_trial == 'frame_expiry_promotion':
+            early = out/'early'
+            # Same rows, seed, steps and optimizer as the primary local smoke. No W&B or formal checkpoint.
+            subprocess.run([*train_args(s,smoke=True),'--promotion-early-control','--steps',str(nsteps),
+                            '--output-dir',str(early),'--run-id','early-'+s['run_id']],env=env,check=True,timeout=1500)
+            paired_early=read(early/'summary.json')
+            assert paired_early['steps']==nsteps and paired_early['training_tokens']==summary['training_tokens']
+            save(directory/'promotion-preflight.json',dict(independent_early_ce=paired_early['final_dev_ce'],
+                 independent_late_ce=summary['final_dev_ce'],steps=nsteps,tokens=summary['training_tokens'],
+                 frozen=read(out/f'promotion-control-{nsteps}.json')))
         if s.get('vanilla_value_embeddings'):
             m = config['model']
             assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'
