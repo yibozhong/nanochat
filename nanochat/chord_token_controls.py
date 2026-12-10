@@ -51,11 +51,11 @@ def reference_read(h, v, weight, mu, steps, beta, gains, bounded=False, small_dy
     return q, torch.cat((m, alpha, b, g), dim=-1)
 
 
-def reference_write(h, v, force, controls, floor, terminal, soft_tau=0., ambient=False, transport=False):
+def reference_write(h, v, force, controls, floor, terminal, soft_tau=0., ambient=False, transport=False, prenormalized=False):
     dtype = h.dtype
     h, v, f = h.to(controls.dtype), v.to(controls.dtype), force.to(controls.dtype)
     _, perp, par, a, b, c = controls.unsqueeze(-1).unbind(-2)
-    direction = normalize_residual(f, floor, soft_tau=soft_tau)
+    direction = f if prenormalized else normalize_residual(f, floor, soft_tau=soft_tau)
     delta = direction if soft_tau else direction - h
     along = (delta*v).mean(-1, keepdim=True) / v.square().mean(-1, keepdim=True).clamp_min(1e-12)
     n = normalize_residual((h + perp*delta) + ((par-perp)*along)*v)
@@ -129,8 +129,8 @@ class TokenControlledSite(LookaheadResidual):
             self.eval_control_moments = torch.std_mean(controls.flatten(0, -2), dim=0, correction=0)
         return q, controls
 
-    def write(self, h, v, force, controls):
+    def write(self, h, v, force, controls, *, prenormalized=False):
         if h.is_cuda and h.dtype == torch.bfloat16 and h.size(-1) in (128, 256, 512):
             from nanochat.chord_triton import TokenWrite
-            return TokenWrite.apply(h, v, force, controls, self.rms_floor, self.terminal, self.soft_tau, self.ambient, self.transport)
-        return reference_write(h, v, force, controls, self.rms_floor, self.terminal, self.soft_tau, self.ambient, self.transport)
+            return TokenWrite.apply(h, v, force, controls, self.rms_floor, self.terminal, self.soft_tau, self.ambient, self.transport, prenormalized)
+        return reference_write(h, v, force, controls, self.rms_floor, self.terminal, self.soft_tau, self.ambient, self.transport, prenormalized)

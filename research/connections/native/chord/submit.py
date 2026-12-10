@@ -33,7 +33,7 @@ VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read'}
-RECIPES = (*RESIDUAL_STUDY, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
+RECIPES = (*RESIDUAL_STUDY, 'chord_expiry', 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -78,6 +78,19 @@ def chord_args(recipe, velocity_init=None, geometry=None, zero_mu=False):
 
 
 def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False):
+    if recipe == 'chord_expiry':
+        if (baseline != '7337b20d' or velocity_init or geometry or zero_mu or depth_study_layers or
+                vanilla_value_embeddings or lookahead_strength or future_latent_lambda is not None or channel_normalized):
+            raise ValueError('Chord expiry pairs the default token-dependent Chord with 7337b20d')
+        source = make_source('chord_next_bf16', key, steps, group, name, baseline, commit, data)
+        source['model_args'].append('--chord-expiry')
+        source.update(recipe=recipe, chord_expiry=True, paired_preflight='chord_next_bf16', baseline_project=PROJECT,
+                      baseline_curve='research/chord-expiry/chord-1b.json', gate_baseline_run='a2793a7e',
+                      gate_curve='research/channel-normalized-attention/vanilla-1b.json',
+                      ce_gate=dict(step=7750, min_improvement=.06), max_paired_step_time_ratio=1.15,
+                      expiry_lifetimes=[1, 4, 'permanent'], horizon_bins=[[1], [2, 3, 4]],
+                      expiry_groups_per_head=2, output_read='persistent_position')
+        return source
     run_id = uuid.uuid4().hex[:8]
     source = dict(commit=commit, run_id=run_id, plan=key, formal_training=bool(steps), seed=42,
         wandb_project=PROJECT, group=group, run_name=name, baseline_run=baseline, recipe=recipe,
@@ -184,7 +197,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         raise ValueError(f'Unknown active recipe: {recipe}')
     if recipe in VE_TRIALS:
         vanilla_value_embeddings = True
-    if recipe in VANILLA_TRIALS and procedural:
+    if (recipe in VANILLA_TRIALS or recipe == 'chord_expiry') and procedural:
         raise ValueError('These experiments use the packed FineWeb recipe')
     if channel_normalized and (recipe != 'vanilla_baseline' or procedural or lookahead_strength or
                                future_latent_lambda is not None or depth_study_layers or vanilla_value_embeddings):
@@ -272,7 +285,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(depth_study_layers or vanilla_value_embeddings or lookahead_strength)
+    large_checkpoints = bool(recipe == 'chord_expiry' or depth_study_layers or vanilla_value_embeddings or lookahead_strength)
     collection = 'nanochat-checkpoints'
     if lookahead_strength:
         collection = 'nanochat-1b-lookahead-data'

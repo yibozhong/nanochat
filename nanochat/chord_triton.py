@@ -54,9 +54,12 @@ def _history_alignment(new_h, carried, chord, D: tl.constexpr):
 
 @triton.jit
 def _position(h, v, force, P, FLOOR2: tl.constexpr,
-                  D: tl.constexpr, MODE: tl.constexpr, SOFT_FORCE: tl.constexpr):
+                  D: tl.constexpr, MODE: tl.constexpr, SOFT_FORCE: tl.constexpr, PRENORMALIZED: tl.constexpr = False):
     force_sq = _mean(force * force, D)
-    force_inv = tl.rsqrt(force_sq + FLOOR2) if SOFT_FORCE else tl.rsqrt(tl.maximum(force_sq, FLOOR2))
+    if PRENORMALIZED:
+        force_inv = 1.0
+    else:
+        force_inv = tl.rsqrt(force_sq + FLOOR2) if SOFT_FORCE else tl.rsqrt(tl.maximum(force_sq, FLOOR2))
     target = force * force_inv
     delta = target if MODE == 8 or MODE == 9 else target - h
     if MODE == 1:
@@ -100,8 +103,8 @@ def _velocity_axis(n, v, chord, D: tl.constexpr, AMBIENT: tl.constexpr):
 
 @triton.jit
 def _write_values(h, v, force, P, BETA: tl.constexpr, FLOOR2: tl.constexpr,
-                  D: tl.constexpr, MODE: tl.constexpr, GEOMETRY: tl.constexpr, SOFT_FORCE: tl.constexpr):
-    new_h, mixed_inv, mixed_sq, target, force_inv, force_sq = _position(h, v, force, P, FLOOR2, D, MODE, SOFT_FORCE)
+                  D: tl.constexpr, MODE: tl.constexpr, GEOMETRY: tl.constexpr, SOFT_FORCE: tl.constexpr, PRENORMALIZED: tl.constexpr = False):
+    new_h, mixed_inv, mixed_sq, target, force_inv, force_sq = _position(h, v, force, P, FLOOR2, D, MODE, SOFT_FORCE, PRENORMALIZED)
     bisector = h + new_h
     bisector_sq = _mean(bisector * bisector, D)
     denom = tl.maximum(bisector_sq, 1e-12)
@@ -242,7 +245,7 @@ def corrected_query(h, v, mu, memory, gain):
 @triton.jit
 def _forward(H, V, F, P, NH, NV, BETA: tl.constexpr, FLOOR2: tl.constexpr,
              D: tl.constexpr, MODE: tl.constexpr, Q, TERMINAL: tl.constexpr,
-             PREVIEW: tl.constexpr, GEOMETRY: tl.constexpr, TOKEN_CONTROLS: tl.constexpr, SOFT_FORCE: tl.constexpr):
+             PREVIEW: tl.constexpr, GEOMETRY: tl.constexpr, TOKEN_CONTROLS: tl.constexpr, SOFT_FORCE: tl.constexpr, PRENORMALIZED: tl.constexpr = False):
     offsets = tl.program_id(0).to(tl.int64) * D + tl.arange(0, D)
     if TOKEN_CONTROLS:
         P += tl.program_id(0).to(tl.int64) * 6 + 1
@@ -250,10 +253,10 @@ def _forward(H, V, F, P, NH, NV, BETA: tl.constexpr, FLOOR2: tl.constexpr,
     v = tl.load(V + offsets).to(tl.float32)
     force = tl.load(F + offsets).to(tl.float32)
     if TERMINAL:
-        position = _position(h, v, force, P, FLOOR2, D, MODE, SOFT_FORCE)
+        position = _position(h, v, force, P, FLOOR2, D, MODE, SOFT_FORCE, PRENORMALIZED)
         tl.store(NH + offsets, position[0])
     else:
-        values = _write_values(h, v, force, P, BETA, FLOOR2, D, MODE, GEOMETRY, SOFT_FORCE)
+        values = _write_values(h, v, force, P, BETA, FLOOR2, D, MODE, GEOMETRY, SOFT_FORCE, PRENORMALIZED)
         new_h, velocity, radial = values[0], values[1], values[2]
         new_v = velocity - radial * new_h if GEOMETRY != 2 else velocity
         tl.store(NH + offsets, new_h)
@@ -269,7 +272,7 @@ def _forward(H, V, F, P, NH, NV, BETA: tl.constexpr, FLOOR2: tl.constexpr,
 def _backward(H, V, F, P, DNH, DNV, DH, DV, DF, DP, ROWS, BETA: tl.constexpr,
               FLOOR2: tl.constexpr, D: tl.constexpr, MODE: tl.constexpr, DQ, TERMINAL: tl.constexpr,
               PREVIEW: tl.constexpr, GEOMETRY: tl.constexpr, ROW_TILE: tl.constexpr,
-              TOKEN_CONTROLS: tl.constexpr, SOFT_FORCE: tl.constexpr):
+              TOKEN_CONTROLS: tl.constexpr, SOFT_FORCE: tl.constexpr, PRENORMALIZED: tl.constexpr = False):
     row = tl.program_id(0)
     # Shared controls accumulate one gradient per token for a later reduction.
     # Token controls instead write their own [mu, perp, par, a, b, c] row.
@@ -300,13 +303,13 @@ def _backward(H, V, F, P, DNH, DNV, DH, DV, DF, DP, ROWS, BETA: tl.constexpr,
     force = tl.load(F + offsets, mask=live, other=0.).to(tl.float32)
     dh_next = tl.load(DNH + offsets, mask=live, other=0.).to(tl.float32)
     if TERMINAL:
-        new_h, mixed_inv, mixed_sq, target, force_inv, force_sq = _position(h, v, force, P, FLOOR2, D, MODE, SOFT_FORCE)
+        new_h, mixed_inv, mixed_sq, target, force_inv, force_sq = _position(h, v, force, P, FLOOR2, D, MODE, SOFT_FORCE, PRENORMALIZED)
         d_new_h = dh_next
         d_h = tl.full((D,), 0., tl.float32)
         d_v = tl.full((D,), 0., tl.float32)
     else:
         (new_h, velocity, radial, bisector, scale, denom, bisector_sq, mixed_inv,
-         mixed_sq, target, force_inv, force_sq, carried, beta) = _write_values(h, v, force, P, BETA, FLOOR2, D, MODE, GEOMETRY, SOFT_FORCE)
+         mixed_sq, target, force_inv, force_sq, carried, beta) = _write_values(h, v, force, P, BETA, FLOOR2, D, MODE, GEOMETRY, SOFT_FORCE, PRENORMALIZED)
         # Reverse the tangent projection, then the short-arc parallel transport.
         upstream = tl.load(DNV + offsets, mask=live, other=0.).to(tl.float32)
         if PREVIEW:
@@ -464,7 +467,9 @@ def _backward(H, V, F, P, DNH, DNV, DH, DV, DF, DP, ROWS, BETA: tl.constexpr,
         tl.store(DP + row, tl.sum(d_mixed * delta, 0))
     dot_target = _mean(d_delta * target, D)
     # The soft denominator has a norm derivative at every nonzero force magnitude.
-    if SOFT_FORCE:
+    if PRENORMALIZED:
+        d_force = d_delta
+    elif SOFT_FORCE:
         d_force = force_inv * (d_delta - target * dot_target)
     else:
         d_force = force_inv * (d_delta - tl.where(force_sq >= FLOOR2, target * dot_target, 0.))
@@ -536,19 +541,20 @@ class _ChordWrite(torch.autograd.Function):
 class TokenWrite(torch.autograd.Function):
     """Use the same native three-scalar write with a separate control row per token."""
     @staticmethod
-    def forward(ctx, h, v, force, controls, floor, terminal, soft_tau=0., ambient=False, transport=False):
+    def forward(ctx, h, v, force, controls, floor, terminal, soft_tau=0., ambient=False, transport=False, prenormalized=False):
         h, v, force = h.contiguous(), v.contiguous(), force.contiguous()
         width = h.size(-1)
         rows = h.numel() // width
         nh = torch.empty_like(h)
         nv = None if terminal else torch.empty_like(v)
         ctx.soft_force = bool(soft_tau)
+        ctx.prenormalized = prenormalized
         geometry = 'ambient' if ambient else 'project_only'
         ctx.geometry = _GEOMETRY['parallel_transport' if transport else geometry]
         ctx.mode = 9 if soft_tau else 7
         ctx.floor2 = soft_tau**2 if soft_tau else floor**2
         _forward[(rows,)](h, v, force, controls, nh, nv, 0., ctx.floor2, width, ctx.mode,
-                          controls, terminal, False, ctx.geometry, TOKEN_CONTROLS=True, SOFT_FORCE=ctx.soft_force,
+                          controls, terminal, False, ctx.geometry, TOKEN_CONTROLS=True, SOFT_FORCE=ctx.soft_force, PRENORMALIZED=ctx.prenormalized,
                           num_warps=4, enable_fp_fusion=False)
         ctx.save_for_backward(h, v, force, controls)
         ctx.terminal = terminal
@@ -563,7 +569,7 @@ class TokenWrite(torch.autograd.Function):
         dc = torch.empty_like(controls)
         _backward[(rows,)](h, v, force, controls, dnh.contiguous(), None if ctx.terminal else dnv.contiguous(),
                            dh, dv, df, dc, rows, 0., ctx.floor2, width, ctx.mode, controls, ctx.terminal,
-                           False, ctx.geometry, 1, TOKEN_CONTROLS=True, SOFT_FORCE=ctx.soft_force, num_warps=4, enable_fp_fusion=False)
+                           False, ctx.geometry, 1, TOKEN_CONTROLS=True, SOFT_FORCE=ctx.soft_force, PRENORMALIZED=ctx.prenormalized, num_warps=4, enable_fp_fusion=False)
         return (dh, dv, df, dc) + (None,) * (len(ctx.needs_input_grad) - 4)
 
 

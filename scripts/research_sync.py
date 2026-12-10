@@ -165,7 +165,7 @@ def remove_quarter_stops(runs, root, jobs):
         if (stop.get('passed') is not False or stop['run_id'] != run.id
                 or stop['step'] != step or step != gate['step']
                 or stop['tokens'] != tokens or tokens != step*cfg['batch_tokens']
-                or stop['baseline_run'] != fact['baseline_run'] or cfg['baseline_run'] != fact['baseline_run']
+                or stop['baseline_run'] != fact['baseline_run'] or cfg.get('gate_baseline_run', cfg['baseline_run']) != fact['baseline_run']
                 or stop['validation_ce'] != ce or stop['baseline_ce'] != baseline
                 or stop['min_improvement'] != threshold or gate['min_improvement'] != threshold
                 or threshold <= 0 or not baseline - ce < threshold
