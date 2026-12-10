@@ -23,7 +23,23 @@
 最小改动的插值约束与 Broyden 秩一更新有共同的线性代数。Deep Delta Learning 已在现代因果 LM 中验证按当前隐藏特征做定向覆盖，AttnRes 则按接收查询加权历史输出。本实验的约束和改动代价都定义在尚未执行的 block 与终端的预测读数上。2026-12-09 检索 future-reader residual updates、minimum-change depth forecasts、cross-layer delta rules 和多流深度连接，所查研究中未找到直接测试这组未来读数约束的预训练配对。[最小改动秩一更新](https://sites.math.washington.edu/~burke/crs/408/notes/Math408_W2020/math408text.pdf) · [Deep Delta Learning](https://arxiv.org/abs/2601.00417) · [AttnRes](https://arxiv.org/abs/2603.15031)
 
 <!-- sync:begin -->
+
+| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
+|---|---|---:|---:|---:|---|
+| [vanilla-future-read-interference-s42-1b](configs/09f163ec.json) | 主动终止 | 253952000 | 3.72555 | -0.00239 | a2793a7e |
+
+![09c92a717b71cb92 validation CE](curves-09c92a717b71cb92.png)
+
+[完整验证曲线数据](curves.csv)
+
 <!-- sync:end -->
 
 <!-- agent:begin -->
+
+<!-- reviewed: 09f163ec@主动终止@253952000@3.72555@-0.00239 -->
+
+**实测结论**　NVIDIA H200 从零训练至第 7,750 步、253,952,000 tokens 的验证 CE 为 3.725548，比普通 vanilla 3.727936 低 0.002388。32 个非零配对点中有 12 个领先；最后一亿 tokens 的 CE 平均比同点 vanilla 低 0.000259。步时相对同卡 vanilla 为 +8.68%，新增 28,704 个非词表参数。25% 改善不足 0.06，已早停。
+
+**固定权重读写**　最小总改动的更新为 3.725645，满足相同目标的均匀改动为 4.724388，只处理当前新写入为 4.454749，普通加法为 4.343590。最小改动的 CE 比均匀改动低 0.998743。这组权重明显依赖自己的写法。冻结 AttnRes 时，原输入词向量足以预测保留 91.1% 优势的读取方向；从零学习这些读者和写者时，最近一亿 tokens 的配对改善约为 0.00026。
+
 <!-- agent:end -->

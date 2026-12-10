@@ -84,7 +84,6 @@ class ConnectionConfig:
     lexical_signature_values: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
-    future_read_interference: bool = False
     frame_transport: bool = False
     future_latent_horizon: int = 1
     depth_regression: bool = False
@@ -92,12 +91,6 @@ class ConnectionConfig:
     lexical_depth_observation: bool = False
 
     def __post_init__(self):
-        if self.future_read_interference and (
-                self.architecture != 'vanilla' or self.variant != 'baseline' or self.residual_mode != 'vanilla'
-                or self.attention_kernel != 'original' or self.vanilla_value_embeddings or self.frame_transport
-                or self.writer_expiry or self.depth_regression or self.latent_feedback or self.future_latent_prediction
-                or self.chord_attnres):
-            raise ValueError('Prospective read states require the plain vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -520,10 +513,6 @@ class ConnectionBlock(Block):
         super().__init__(native, index)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
-        if config.future_read_interference:
-            self.prospective_controls = nn.Parameter(torch.zeros(4, config.width + 1))
-            self.prospective_mode = 'projected'
-            self.fuse_prospective_write = False
         self.variant = config.variant
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
@@ -591,14 +580,7 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False, depth_controls=None,
                 depth_value_gain=None, depth_observation=None, expiry_controls=None, horizon_gains=None,
-                frame_controls=None, current_code=None, future_codes=None):
-        if future_codes is not None:
-            from nanochat.future_read_interference import advance
-            read = x[0]
-            attention = self.attention_branch(read, cos, sin, kv_cache)
-            mlp = self.mlp_branch(read + attention)
-            return advance(x, attention, mlp, current_code, future_codes, self.prospective_controls,
-                           self.prospective_mode, fused=self.fuse_prospective_write)
+                frame_controls=None):
         if frame_controls is not None:
             from nanochat.frame_transport import read, write
             update = self.attention_branch(read(x, frame_controls[0]), cos, sin, kv_cache)
@@ -698,14 +680,6 @@ class ConnectionModel(nn.Module):
             else:
                 nn.init.zeros_(b.attn.c_proj.weight)
             _init_ffn_weights(b.mlp.c_fc.weight, b.mlp.c_proj.weight, config)
-        if config.future_read_interference:
-            self.prospective_addresses = nn.Parameter(torch.empty(config.depth, 3, config.width))
-            generator = torch.Generator(device=self.wte.weight.device)
-            generator.manual_seed((torch.initial_seed() + 1) % (1 << 64))
-            with torch.no_grad():
-                self.prospective_addresses.normal_(std=config.width**-.5, generator=generator)
-                for block in self.blocks:
-                    block.prospective_controls[:3, :-1].normal_(std=config.width**-.5, generator=generator)
         self.value_embeds = nn.ModuleDict()
         if config.vanilla_value_embeddings:
             # A separate RNG stream pairs the backbone and Chord v0 with their no-VE controls.
@@ -830,14 +804,6 @@ class ConnectionModel(nn.Module):
             self.expiry_readout = torch.compile(self.expiry_readout, dynamic=False, fullgraph=True)
         if self.config.lexical_signature_values and compile_blocks:
             self.phrase_values = torch.compile(self.phrase_values, dynamic=False, fullgraph=True)
-        if self.config.future_read_interference:
-            if compile_blocks:
-                # Every depth has a different number of pending readers. Dynamo
-                # guards those shapes separately in training and evaluation.
-                from torch._dynamo import config as compiler_config
-                compiler_config.recompile_limit = max(compiler_config.recompile_limit, 2 * len(self.blocks))
-            for block in self.blocks:
-                block.fuse_prospective_write = compile_blocks
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
         if compile_blocks and self.config.future_latent_prediction:
@@ -866,8 +832,7 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = (self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
-                               or self.config.future_read_interference)
+        has_auxiliary_state = self.config.depth_regression or self.config.writer_expiry or self.config.frame_transport
         states = [] if return_layers else None
         predictions = [] if prediction_mask is not None else None
         if self.config.depth_regression:
@@ -882,12 +847,6 @@ class ConnectionModel(nn.Module):
                     stages = self.stage_observations(token_ids).unflatten(-1, (-1, self.config.width))
                     observations += stages.unbind(-2)
             controls = self.depth_controls.split(self.depth_control_sizes, dim=-1)
-        if self.config.future_read_interference:
-            from nanochat.future_read_interference import addresses
-            future_addresses = addresses(x, self.prospective_addresses)
-            first_address = torch.zeros_like(future_addresses[..., 0, :])
-            zero = torch.zeros_like(x)
-            x = (x, x, zero, zero, zero)
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -901,9 +860,6 @@ class ConnectionModel(nn.Module):
             kv_cache.phrase_prefix = value_ids[:, -2:].detach().clone()
         for i, b in enumerate(self.blocks):
             ve_args = {}
-            if self.config.future_read_interference:
-                ve_args['current_code'] = first_address if i == 0 else future_addresses[..., i - 1, :]
-                ve_args['future_codes'] = future_addresses[..., i:, :]
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -941,7 +897,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport or self.config.future_read_interference:
+        if self.config.frame_transport:
             x = x[0]
         if self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -1043,9 +999,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
-                or name in ('attn_skip_scale', 'mlp_skip_scale', 'prospective_controls') else matrices).append(p)
-    if c.future_read_interference:
-        routing.append(model.prospective_addresses)
+                or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry:

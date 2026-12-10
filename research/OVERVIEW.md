@@ -68,6 +68,8 @@
 - [frame-transport](frame-transport/REPORT.md) · 已完成 1 · 已复核
   - **实测结论** 在 124 个初始化之后的同 token 验证点中，123 个低于普通 vanilla。对照组（球面单流）共 124 个配对点，实验在其中 123 个点领先。1B 终点对普通 vanilla 的改善为 0.059228，占默认 Chord 对 vanilla 改善的 63.65%。
   - **待验证** 本组使用 seed 42，额外种子的重复性尚待验证。
+- [future-read-interference](future-read-interference/REPORT.md) · 主动终止 1 · 已复核
+  - **实测结论**　NVIDIA H200 从零训练至第 7,750 步、253,952,000 tokens 的验证 CE 为 3.725548，比普通 vanilla 3.727936 低 0.002388。32 个非零配对点中有 12 个领先；最后一亿 tokens 的 CE 平均比同点 vanilla 低 0.000259。步时相对同卡 vanilla 为 +8.68%，新增 28,704 个非词表参数。25% 改善不足 0.06，已早停。
 - [interval-area-values](interval-area-values/REPORT.md) · 主动终止 1 · 已复核
   - **实测结论**　第 7,750 步（253,952,000 tokens）验证 CE 3.729333，比普通 vanilla 的 3.727936 高 0.001398，未达到改善 0.06 的继续门槛。32 个非零配对点中 16 个较好，末 1 亿 tokens 的 13 点平均 CE 高 0.000899。同 H200 的单步耗时增加 7.44%。
 - [latent-write-paths](latent-write-paths/REPORT.md) · 主动终止 1 · 已复核
