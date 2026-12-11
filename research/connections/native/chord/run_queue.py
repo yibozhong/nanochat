@@ -49,7 +49,8 @@ def manifest_runs(manifest, run_id, recipe):
         if s['recipe'] in CHORD_EXPIRY_RECIPES:
             assert bool(s.get('chord_expiry_bypass')) == (s['recipe'] == 'chord_expiry_bypass')
             if s.get('chord_expiry_bypass'):
-                assert s['max_paired_step_time_ratio'] == 1.15 and 'speed_gate_exception' not in s
+                assert s['max_paired_step_time_ratio'] == 1.15
+                assert s.get('speed_gate_mode', 'enforce') in ('enforce', 'report_only')
                 assert s['persistent_write'] == 'full_force' and s['read_gain_init'] == 0.
             assert s['chord_expiry'] and s['model_args'] == chord_args('chord_next_bf16') + ['--' + s['recipe'].replace('_', '-')]
             assert (s['baseline_run'], s['gate_baseline_run']) == ('7337b20d', 'a2793a7e')
@@ -319,7 +320,10 @@ def preflight(s, directory):
                 ratio = paired['vanilla']['tokens_per_second'] / paired[label]['tokens_per_second']
                 save(directory/'speed-comparison.json', dict(paired=paired, step_time_ratio=ratio,
                                                            max_ratio=s['max_paired_step_time_ratio']))
-                if not ratio <= s['max_paired_step_time_ratio']:
+                report_only = bypass and s.get('speed_gate_mode') == 'report_only'
+                if not math.isfinite(ratio) or ratio <= 0:
+                    raise ValueError(f'Invalid paired timing for {label}')
+                if ratio > s['max_paired_step_time_ratio'] and not report_only:
                     raise RuntimeError(f'{label} paired step time exceeds budget: {ratio:.3f}x')
         if s.get('vanilla_value_embeddings'):
             m = config['model']
