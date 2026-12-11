@@ -176,8 +176,13 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             residual += depth_mix
         if c.chord_expiry:
             groups = 2*c.heads
-            gain_parameters += sites*2*(d+groups) + (sites-1)*2*d
-            residual += batch*t*(sites*(14*d+9*groups) + (sites-1)*9*d)
+            writers = sites - int(c.chord_expiry_bypass)
+            gain_parameters += writers*2*(d+groups) + (sites-1)*2*d
+            if c.chord_expiry_bypass:
+                # Per token: grouped RMS and two route logits, two messages, four-step sum and two gains.
+                residual += batch*t*(writers*(8*d+7*groups) + (sites-1)*7*d)
+            else:
+                residual += batch*t*(sites*(14*d+9*groups) + (sites-1)*9*d)
         # Reconstruct the attention and FFN output projections once per layer.
         remat_flops = 2*batch*t*depth*d*(d+c.ffn_width) if c.recompute_chord_force else 0
         init_remat_flops = projection_flops if c.chord_state_dtype == 'bfloat16' else 0

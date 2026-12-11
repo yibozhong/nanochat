@@ -113,6 +113,7 @@ def main():
     p.add_argument('--native-chord-write', choices=('tied','three_scalar','token_vnorm','token_bounded','token_h'))
     p.add_argument('--native-chord-control-lr', type=float,
                    help='Absolute peak AdamW LR for Chord controls, excluding the velocity embedding')
+    p.add_argument('--chord-expiry-bypass', action='store_true', default=None)
     p.add_argument('--chord-expiry', action='store_true', default=None)
     p.add_argument('--chord-query-only-lookahead', action='store_true', help='Read attention Q at the Chord preview and K/V at the current state')
     p.add_argument('--chord-attnres', action='store_true', help='Mix Chord previews with completed block endpoints before each branch')
@@ -310,7 +311,10 @@ def main():
         a.vanilla_value_embeddings = bool(a.resume and state['config'].get('vanilla_value_embeddings'))
     if a.chord_expiry is None:
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
-    c=ConnectionConfig(**shape, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry,
+    if a.chord_expiry_bypass is None:
+        a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
+    c=ConnectionConfig(**shape, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
+                       chord_expiry_bypass=a.chord_expiry_bypass,
                        future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
@@ -369,6 +373,8 @@ def main():
         source = state['source'].copy()
     else:
         source=dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip())
+    if a.formal_training and c.chord_expiry_bypass != bool(source.get('chord_expiry_bypass')):
+        p.error('Chord bypass differs from the submission manifest')
     if a.formal_training and c.chord_expiry != bool(source.get('chord_expiry')):
         p.error('Chord expiry configuration differs from the submission manifest')
     if source.get('model_variant') in ARCHIVED_VANILLA_TRIALS:
@@ -737,6 +743,17 @@ def main():
             metrics.update({'dev/vanilla_ce': vanilla_ce, 'dev/ce_minus_vanilla': dev-vanilla_ce})
             with (out/'paired-dev.jsonl').open('a') as handle:
                 handle.write(json.dumps(dict(step=step, tokens=step*BATCH_TOKENS, validation_ce=dev)) + '\n')
+        if c.chord_expiry_bypass:
+            from nanochat.chord_expiry import effective_gains
+            gains = effective_gains(model.horizon_gains.detach()).float().cpu()
+            stats = {}
+            for lifetime, g in zip(('1', '4'), gains.unbind(1)):
+                stats.update({f'expiry/gain_{lifetime}_mean': g.mean().item(),
+                              f'expiry/gain_{lifetime}_rms': g.square().mean().sqrt().item(),
+                              f'expiry/gain_{lifetime}_absmax': g.abs().max().item()})
+            metrics.update(stats)
+            json_write(out/'expiry-read-gains.json', dict(step=step, tokens=step*BATCH_TOKENS,
+                       lifetimes=[1,4], first_reader_sublayer=1, effective_gains=gains.tolist(), metrics=stats))
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:

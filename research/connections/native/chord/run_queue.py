@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
+from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, CHORD_EXPIRY_RECIPES, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
 from nanochat.experiment_logging import PROJECT
 
 ROOT = Path('..')
@@ -46,8 +46,12 @@ def manifest_runs(manifest, run_id, recipe):
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
         if s['recipe'] in ABLATION_ARGS or s['recipe'] in TOKEN_COMPONENTS:
             assert s['model_args'] == chord_args(s['recipe'])
-        if s['recipe'] == 'chord_expiry':
-            assert s['chord_expiry'] and s['model_args'] == chord_args('chord_next_bf16') + ['--chord-expiry']
+        if s['recipe'] in CHORD_EXPIRY_RECIPES:
+            assert bool(s.get('chord_expiry_bypass')) == (s['recipe'] == 'chord_expiry_bypass')
+            if s.get('chord_expiry_bypass'):
+                assert s['max_paired_step_time_ratio'] == 1.15 and 'speed_gate_exception' not in s
+                assert s['persistent_write'] == 'full_force' and s['read_gain_init'] == 0.
+            assert s['chord_expiry'] and s['model_args'] == chord_args('chord_next_bf16') + ['--' + s['recipe'].replace('_', '-')]
             assert (s['baseline_run'], s['gate_baseline_run']) == ('7337b20d', 'a2793a7e')
         if s['recipe'] in CHORD_ARGS:
             geometry = args['chord-velocity-geometry']
@@ -118,9 +122,10 @@ def preflight(s, directory):
     env = dict(environment(s), WANDB_MODE='disabled')
     future_prediction = s.get('future_latent_lambda') is not None
     channel_normalized = bool(s.get('channel_normalized_attention'))
-    chord_expiry = s['recipe'] == 'chord_expiry'
+    chord_expiry = s['recipe'] in CHORD_EXPIRY_RECIPES
+    bypass = s['recipe'] == 'chord_expiry_bypass'
     if chord_expiry:
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_chord_expiry.py'],
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', f"tests/test_{s['recipe']}.py"],
                        env=env, check=True, timeout=900)
     vanilla_trial = VANILLA_TRIALS.get(s['recipe'])
     if vanilla_trial:
@@ -236,7 +241,15 @@ def preflight(s, directory):
                 parent_stats = read(parent/'summary.json')
                 assert len(parent_rows) == nsteps and all(math.isfinite(r['loss']) for r in parent_rows)
                 assert math.isfinite(parent_stats['final_dev_ce']) and config['model']['chord_expiry']
-                assert config['parameters'] - read(parent/'config.json')['parameters'] == 32000
+                assert config['model']['chord_expiry_bypass'] == bypass
+                assert config['parameters'] - read(parent/'config.json')['parameters'] == (30960 if bypass else 32000)
+                if bypass:
+                    gains = read(out/'expiry-read-gains.json')
+                    assert gains['step'] == nsteps and gains['lifetimes'] == [1, 4]
+                    assert all(math.isfinite(g) for g in gains['metrics'].values())
+                    assert all(gains['metrics'][f'expiry/gain_{k}_rms'] > 0 for k in (1, 4))
+                    save(directory/'smoke-read-gains.json', gains)
+                    print('BYPASS_SMOKE_READ_GAINS', json.dumps(gains['metrics']), flush=True)
                 assert abs(parent_stats['initial_dev_ce'] - summary['initial_dev_ce']) < 2e-6
                 measurements.append(('chord', parent_rows, parent_stats))
             elif vanilla_trial:
@@ -292,7 +305,7 @@ def preflight(s, directory):
             if vanilla_trial:
                 label = vanilla_trial
             if chord_expiry:
-                label = 'chord_expiry'
+                label = s['recipe']
             measurements.append((label, rows, summary))
             for name, steps, stats in measurements:
                 timed = steps[10:-1]
@@ -333,7 +346,7 @@ def finished(s, out, ckpt):
     stop = out/'STOPPED.json'
     if stop.exists():
         record = read(stop)
-        assert s['recipe'] in (*VANILLA_TRIALS, 'chord_expiry') and record['run_id'] == s['run_id'] and record['source'] == s
+        assert s['recipe'] in (*VANILLA_TRIALS, *CHORD_EXPIRY_RECIPES) and record['run_id'] == s['run_id'] and record['source'] == s
         assert record['step'] == s['ce_gate']['step'] and record['passed'] is False
         assert record['validation_ce'] > record['baseline_ce'] - s['ce_gate']['min_improvement']
         # This individual run has finished its registered early-stop decision.

@@ -83,6 +83,7 @@ class ConnectionConfig:
     future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     chord_expiry: bool = False
+    chord_expiry_bypass: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
@@ -201,6 +202,8 @@ class ConnectionConfig:
             raise ValueError('Token chord gates require positive split steps and learned velocity decay')
         if self.chord_state_dtype is None:
             self.chord_state_dtype = 'bfloat16' if supported_six_geometry else 'float32'
+        if self.chord_expiry_bypass and not self.chord_expiry:
+            raise ValueError('The temporary-message bypass requires Chord expiry')
         if self.chord_expiry and (self.residual_dynamics != 'ngpt_lookahead' or self.architecture != 'vanilla'
                 or self.variant != 'baseline' or self.chord_six_controls != 'learned_dynamic'
                 or not self.chord_update_based or self.chord_soft_force_tau != .05
@@ -721,7 +724,9 @@ class ConnectionModel(nn.Module):
                 from nanochat.writer_expiry import permanent_read
                 self.expiry_readout = permanent_read
             groups = 2*config.heads
-            data = torch.zeros(2*config.depth, groups, 2, config.width//groups + 1)
+            # A terminal bypass write has no downstream reader.
+            writers = 2*config.depth - int(config.chord_expiry_bypass)
+            data = torch.zeros(writers, groups, 2, config.width//groups + 1)
             data[:,:,0,-1] = -math.log(3)
             data[:,:,1,-1] = -math.log(2)
             self.expiry_controls = nn.Parameter(data)

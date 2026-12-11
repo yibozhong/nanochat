@@ -270,7 +270,7 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual(set(launcher.RECIPES), {
             'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
-            'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_token_sphere_only', 'chord_token_lookahead_only',
+            'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_expiry_bypass', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()
         next_args = launcher.CHORD_ARGS['chord_next_bf16'].read_text().splitlines()
@@ -454,14 +454,14 @@ class ReportsTest(unittest.TestCase):
                     root.mkdir()
                     with self.assertRaises(StopBeforeSubmit):
                         launcher.submit(recipe,root,STEPS,'velocity',recipe,
-                                            '7337b20d' if recipe == 'chord_expiry' else
+                                            '7337b20d' if recipe in launcher.CHORD_EXPIRY_RECIPES else
                                             'ff02097b' if recipe in launcher.VE_TRIALS else
                                             'a2793a7e' if recipe in (launcher.ABLATION_SUITE, *launcher.VANILLA_TRIALS) else 'self')
                     manifest=(root/'bundles/source.json').read_text()
                     s=json.loads(manifest)
                     runs = run_queue.manifest_runs(s, s['run_id'], recipe)
-                    if recipe == 'chord_expiry':
-                        self.assertEqual(s['model_args'], launcher.chord_args('chord_next_bf16') + ['--chord-expiry'])
+                    if recipe in launcher.CHORD_EXPIRY_RECIPES:
+                        self.assertEqual(s['model_args'], launcher.chord_args('chord_next_bf16') + ['--' + recipe.replace('_','-')])
                         self.assertEqual((s['baseline_run'], s['gate_baseline_run']), ('7337b20d', 'a2793a7e'))
                     if recipe in launcher.VANILLA_TRIALS:
                         self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.06))
