@@ -270,7 +270,7 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual(set(launcher.RECIPES), {
             'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
-            'vanilla_ffn_depth_mix', 'vanilla_ffn_depth_mix_projected',
+            'vanilla_ffn_depth_mix', 'vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_expiry_bypass', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()
@@ -467,10 +467,11 @@ class ReportsTest(unittest.TestCase):
                     if recipe in (*launcher.VANILLA_TRIALS, *launcher.CHORD_EXPIRY_RECIPES):
                         self.assertEqual(s['max_paired_step_time_ratio'], 2.0)
                     if recipe in launcher.VANILLA_TRIALS:
-                        if recipe == 'vanilla_ffn_depth_mix_projected':
+                        if recipe in ('vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query'):
                             self.assertNotIn('ce_gate', s)
                             self.assertIs(s['quarter_ce_early_stop'], False)
-                            self.assertEqual(s['depth_mix_projections'], ['Q', 'K', 'V', 'O'])
+                            projections = ['Q', 'K', 'V', 'O'] if recipe == 'vanilla_ffn_depth_mix_projected' else []
+                            self.assertEqual(s['depth_mix_projections'], projections)
                         else:
                             self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.06))
                         for smoke in (True, False):
