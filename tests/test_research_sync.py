@@ -464,6 +464,8 @@ class ReportsTest(unittest.TestCase):
                     if recipe in launcher.CHORD_EXPIRY_RECIPES:
                         self.assertEqual(s['model_args'], launcher.chord_args('chord_next_bf16') + ['--' + recipe.replace('_','-')])
                         self.assertEqual((s['baseline_run'], s['gate_baseline_run']), ('7337b20d', 'a2793a7e'))
+                    if recipe in (*launcher.VANILLA_TRIALS, *launcher.CHORD_EXPIRY_RECIPES):
+                        self.assertEqual(s['max_paired_step_time_ratio'], 2.0)
                     if recipe in launcher.VANILLA_TRIALS:
                         if recipe == 'vanilla_ffn_depth_mix_projected':
                             self.assertNotIn('ce_gate', s)

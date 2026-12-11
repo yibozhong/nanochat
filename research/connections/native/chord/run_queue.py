@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, CHORD_EXPIRY_RECIPES, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
+from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, CHORD_EXPIRY_RECIPES, MAX_PAIRED_STEP_TIME_RATIO, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
 from nanochat.experiment_logging import PROJECT
 
 ROOT = Path('..')
@@ -52,7 +52,8 @@ def manifest_runs(manifest, run_id, recipe):
         if s['recipe'] in CHORD_EXPIRY_RECIPES:
             assert bool(s.get('chord_expiry_bypass')) == (s['recipe'] == 'chord_expiry_bypass')
             if s.get('chord_expiry_bypass'):
-                assert s['max_paired_step_time_ratio'] == 1.15
+                # Recovery uses the timing limit saved with each run.
+                assert s['max_paired_step_time_ratio'] in (1.15, MAX_PAIRED_STEP_TIME_RATIO)
                 assert s.get('speed_gate_mode', 'enforce') in ('enforce', 'report_only')
                 assert s['persistent_write'] == 'full_force' and s['read_gain_init'] == 0.
             assert s['chord_expiry'] and s['model_args'] == chord_args('chord_next_bf16') + ['--' + s['recipe'].replace('_', '-')]
