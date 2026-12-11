@@ -269,11 +269,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         channel_denominator = attention//2
         forward += gate_projection + channel_denominator
         ve_component.update(channel_gate_projection=gate_projection, channel_denominator=channel_denominator)
-    if c.future_latent_prediction:
-        params = 2 * depth * d * max(1, d // 4)
-        predictor_flops = 2 * batch * t * params
-        forward += predictor_flops
-        ve_component['future_latent_predictors'] = predictor_flops
     return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),

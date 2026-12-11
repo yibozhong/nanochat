@@ -5,7 +5,6 @@ Diagnostics require an explicit step count. Formal runs default to the 1B protoc
 """
 import argparse
 from dataclasses import asdict
-from functools import partial
 import json
 import math
 import os
@@ -17,12 +16,10 @@ import uuid
 
 import torch
 from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, PROJECT, STEPS, training_run
-from nanochat.procedural import DYCK, GENERATOR, TASKS, ProceduralData
 
 from nanochat.connection_model import ARCHIVED_VANILLA_TRIALS, CONNECTION_VARIANTS, ConnectionConfig, build_connection_model, optimizer_for, schedule
-from nanochat.packed_training import PackedData, seed_all, evaluate, evaluate_procedural, train_step, snapshot, atomic_save, restore_rng, json_write
+from nanochat.packed_training import PackedData, seed_all, evaluate, train_step, snapshot, atomic_save, restore_rng, json_write
 from nanochat.connection_experiment import configure_attention, match_vanilla_initialization
-from nanochat.union_reference import ReferenceAdamW, ReferenceUnion
 
 
 def check_resume_protocol(state, source, protocol, *, latest):
@@ -95,9 +92,6 @@ def main():
     p.add_argument('--attention-kernel', choices=('original','fla_triton','channel_normalized'), default=None)
     p.add_argument('--architecture', choices=('vanilla', 'native'), default='vanilla')
     p.add_argument('--vanilla-value-embeddings', action='store_true', default=None)
-    p.add_argument('--future-latent-lambda', type=float, default=None,
-                   help='Enable layer-wise additive future prediction and weight its auxiliary MSE.')
-    p.add_argument('--future-latent-horizon', type=int, help='Predict the final block output this many tokens ahead (default 1).')
     p.add_argument('--latent-feedback', action='store_true')
     p.add_argument('--residual-dynamics', choices=('vanilla','heavy_ball','heavy_ball_rms','ngpt_heavy_ball','ngpt_hbformer','ngpt','ngpt_lookahead','lookahead_only'), default='vanilla')
     p.add_argument('--matrix-optimizer', choices=('muon', 'arc'), default='muon')
@@ -182,16 +176,7 @@ def main():
     p.add_argument('--compact-routing', action=argparse.BooleanOptionalAction, default=False)
     p.add_argument('--attnres-block-size', type=int, default=2,
                    help='Moonshot paper S: Attention/MLP sublayers per residual block; even >=2, default2 = one Transformer layer')
-    p.add_argument('--lookahead-strength', type=float, default=None,
-                   help='Relative embedding norm for alignment with the next clean batch (0 disables it)')
     p.add_argument('--steps', type=int)
-    p.add_argument('--procedural-task', choices=TASKS)
-    p.add_argument('--procedural-tokens', type=int, default=0,
-                   help='Warm-up model positions within the total budget, rounded to the nearest full batch (positive budgets use at least one)')
-    p.add_argument('--procedural-reference-updates', type=int, help='Use the published Union batch of 64 and constant AdamW for this many optimizer updates')
-    p.add_argument('--procedural-reset-vocab', action='store_true',
-                   help='Transfer the vanilla backbone and freshly initialize the native input embedding and LM head')
-    p.add_argument('--procedural-input-length', type=int, help='Defaults to 64 symbols or one full context for Dyck')
     p.add_argument('--schedule-steps', type=int, default=STEPS)
     p.add_argument('--microbatch', type=int, default=16)
     p.add_argument('--streams', type=int, default=None)
@@ -220,18 +205,6 @@ def main():
         if not a.formal_training:
             p.error('Diagnostics require an explicit --steps budget')
         a.steps = STEPS
-    if a.procedural_tokens < 0 or (a.procedural_tokens > 0 and a.procedural_task is None):
-        p.error('A positive --procedural-tokens budget requires --procedural-task')
-    if not a.procedural_task and a.procedural_input_length is not None:
-        p.error('--procedural-input-length requires --procedural-task')
-    warm_steps = max(1, (a.procedural_tokens + BATCH_TOKENS//2) // BATCH_TOKENS) if a.procedural_tokens else 0
-    if a.procedural_reference_updates is not None and (a.procedural_task != 'union' or not warm_steps or a.procedural_reference_updates <= 0):
-        p.error('--procedural-reference-updates requires Union and a positive warm-up budget')
-    if a.procedural_reset_vocab and (not warm_steps or a.architecture != 'vanilla' or a.variant != 'baseline'
-                                     or a.residual_dynamics != 'vanilla' or a.latent_feedback or a.chord_attnres):
-        p.error('--procedural-reset-vocab requires a procedural warm-up and the vanilla baseline architecture')
-    if warm_steps >= a.schedule_steps or (a.formal_training and warm_steps >= a.steps):
-        p.error('Reserve at least one FineWeb update after the procedural warm-up')
     if a.streams is None:
         a.streams = 1 if a.variant in ('skip_scale','attnres_scale') else 4
     assert torch.cuda.is_available() and torch.cuda.device_count()==1
@@ -253,36 +226,10 @@ def main():
             a.chord_state_dtype = state['config'].get('chord_state_dtype', 'float32')
     if a.attention_kernel is None:
         a.attention_kernel = state['config'].get('attention_kernel', 'original') if a.resume else 'original'
-    if a.attention_kernel == 'channel_normalized' and warm_steps:
-        p.error('Channel-normalized attention uses the packed NTP mask')
     if a.resume and state['protocol'].get('merge_family_credit'):
         p.error('Merge-family credit training checkpoints require their archived trainer revision')
     if a.resume and state['protocol'].get('context_assignment'):
         p.error('Context-assignment training checkpoints require their archived trainer revision')
-    previous_prediction = state['protocol'].get('future_latent', {}) if a.resume else {}
-    if previous_prediction and previous_prediction.get('target') != 'final_block_output':
-        p.error('Resume same-layer prediction with the original checkpoint trainer revision')
-    if a.future_latent_horizon is None:
-        a.future_latent_horizon = previous_prediction.get('horizon', 1)
-    if a.future_latent_horizon < 1:
-        p.error('--future-latent-horizon must be positive')
-    if a.future_latent_lambda is None and a.resume:
-        a.future_latent_lambda = previous_prediction.get('lambda')
-    predict_future = a.future_latent_lambda is not None
-    if not predict_future and a.future_latent_horizon != 1:
-        p.error('--future-latent-horizon requires --future-latent-lambda')
-    if predict_future and (not math.isfinite(a.future_latent_lambda) or a.future_latent_lambda < 0
-                           or warm_steps or a.residual_grad_every or a.lookahead_strength or a.matrix_optimizer != 'muon'):
-        p.error('Future latent prediction needs a finite nonnegative lambda and ordinary vanilla Muon NTP')
-    if a.lookahead_strength is None:
-        a.lookahead_strength = state['protocol'].get('lookahead_data', {}).get('strength', 0.) if a.resume else 0.
-    lookahead = None
-    if a.lookahead_strength:
-        from nanochat.data_optimization import LookaheadDataOptimization, PROBE_RADIUS
-        if (a.architecture != 'vanilla' or a.variant != 'baseline' or a.residual_dynamics != 'vanilla'
-                or a.matrix_optimizer != 'muon' or warm_steps or a.latent_feedback or a.chord_attnres):
-            p.error('--lookahead-strength requires vanilla packed NTP with MuonAdamW')
-        lookahead = LookaheadDataOptimization(a.lookahead_strength, a.steps)
     if a.chord_soft_force_tau is None:
         a.chord_soft_force_tau = state['config'].get('chord_soft_force_tau', 0.) if a.resume else 0.
     if a.residual_projection_init is None:
@@ -315,7 +262,6 @@ def main():
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
     c=ConnectionConfig(**shape, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
-                       future_latent_prediction=predict_future, future_latent_horizon=a.future_latent_horizon,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
@@ -347,22 +293,7 @@ def main():
                        connection_backend=a.connection_backend, fused_connection_grad=a.fused_connection_grad)
     data=PackedData(a.data_dir)
     assert data.manifest['sequence_length']==c.sequence_length
-    assert max(a.steps-warm_steps, 0)*rows_per_step<=len(data.arrays['train'])
-    procedural = None
-    class_ids = None
-    if warm_steps:
-        if data.manifest['tokenizer']['vocab_size'] != c.vocab_size:
-            p.error('Model vocabulary must match the packed FineWeb tokenizer')
-        length = a.procedural_input_length
-        if length is None:
-            length = c.sequence_length if a.procedural_task in DYCK else 64
-        try:
-            generator = state['protocol'].get('procedural', {}).get('generator', GENERATOR) if a.resume else GENERATOR
-            procedural = ProceduralData(a.procedural_task, a.seed, c.vocab_size, c.sequence_length, length, generator)
-            if not a.resume or 'output_classes' in state['protocol'].get('procedural', {}):
-                class_ids = torch.tensor(procedural.output_ids(), device='cuda')
-        except ValueError as error:
-            p.error(str(error))
+    assert a.steps*rows_per_step<=len(data.arrays['train'])
     # User preference: check geometry/file sizes without scanning file contents.
     for split, info in data.manifest['files'].items():
         expected=info['rows']*(c.sequence_length+1)*2
@@ -383,14 +314,10 @@ def main():
         p.error('Value embedding configuration differs from the submission manifest')
     if source.get('model_shape', shape) != shape:
         p.error('Model dimensions differ from the submission manifest')
-    if a.residual_grad_every and (a.architecture != 'vanilla' or a.variant != 'baseline' or a.latent_feedback or warm_steps):
+    if a.residual_grad_every and (a.architecture != 'vanilla' or a.variant != 'baseline' or a.latent_feedback):
         p.error('Block gradient sampling requires the vanilla backbone and packed NTP')
     legacy_resume = bool(a.formal_training and a.resume and 'wandb_project' not in state['source'])
     project = state['source'].get('wandb_project', 'nanochat') if a.formal_training and a.resume else PROJECT
-    if a.formal_training and (source.get('future_latent_lambda') != a.future_latent_lambda or
-            (predict_future and (source.get('future_latent_target') != 'final_block_output' or
-                                 source.get('future_latent_horizon') != a.future_latent_horizon))):
-        p.error('Future latent objective differs from the submission manifest')
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
@@ -399,10 +326,10 @@ def main():
         p.error('Expiry horizon read differs from submission manifest')
     if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry')):
         p.error('Writer expiry differs from submission manifest')
-    if a.formal_training and source.get('historical_strength'):
-        p.error('Historical manifests require their pinned trainer revision')
-    if a.formal_training and source.get('lookahead_strength', a.lookahead_strength) != a.lookahead_strength:
-        p.error('Lookahead perturbation strength differs from the submission manifest')
+    retired = ('historical_strength','lookahead_strength','procedural','future_latent','lookahead_data')
+    if (any(source.get(k) for k in retired) or source.get('future_latent_lambda') is not None
+            or (a.resume and any(state['protocol'].get(k) for k in retired))):
+        p.error('Use the original trainer revision for this retired experimental objective')
     if a.formal_training and not legacy_resume:
         from nanochat.research_protocol import validate_identity
         try:
@@ -429,40 +356,15 @@ def main():
         match_vanilla_initialization(model,a.seed)
     if a.eval_zero_v0 and (c.residual_mode != 'ngpt_lookahead' or c.velocity_init != 'token'):
         p.error('--eval-zero-v0 requires token-only spherical lookahead')
-    new_optimizer=partial(optimizer_for, model, matrix_optimizer=a.matrix_optimizer, arc_mu=a.arc_mu, arc_beta=a.arc_beta,
+    opt,wd=optimizer_for(model, matrix_optimizer=a.matrix_optimizer, arc_mu=a.arc_mu, arc_beta=a.arc_beta,
                          arc_direction=a.arc_direction, arc_step_scale=a.arc_step_scale,
                          velocity_embedding_lr=a.velocity_embedding_lr)
-    opt,wd=new_optimizer()
     language_groups = opt.param_groups
     initial_groups=[{k:v for k,v in group.items() if k!='params'} for group in language_groups]
     protocol=dict(steps=a.steps,schedule_steps=a.schedule_steps,batch_tokens=32768,
                   microbatch=a.microbatch,grad_accum=rows_per_step//a.microbatch,seed=a.seed,
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
-    if predict_future:
-        protocol['future_latent'] = {'target': 'final_block_output', 'horizon': a.future_latent_horizon,
-                                     'lambda': a.future_latent_lambda, 'bottleneck': max(1, c.width//4),
-                                     'activation': 'silu', 'bos_id': data.bos_token_id, 'rms_epsilon': 1e-6}
-    if lookahead is not None:
-        protocol['lookahead_data'] = dict(strength=lookahead.strength, reference='next clean batch at current parameters',
-            final_step='ordinary NTP within budget',
-            norm='per-sequence Frobenius', method='central difference', probe_parameter_l2_radius=PROBE_RADIUS)
-    if procedural:
-        protocol['procedural'] = dict(generator=procedural.generator, task=procedural.task, input_length=length,
-            requested_tokens=a.procedural_tokens, steps=warm_steps, model_tokens=warm_steps*BATCH_TOKENS,
-            fineweb_schedule_steps=a.schedule_steps-warm_steps, vocabulary='native tokenizer IDs',
-            objective='within-example next token' if procedural.task in DYCK else 'output-only next token',
-            validation='fixed separate RNG stream, same generator and symbol rules',
-            validation_rows=len(data.arrays['dev']),
-            transfer='all parameters in place; fresh optimizer and phase-local schedule')
-        if a.procedural_reset_vocab:
-            protocol['procedural'].update(transfer='retain backbone; fresh token embedding and LM head; fresh optimizer and phase-local schedule',
-                                          vocabulary_init_seed=3407)
-        if class_ids is not None:
-            protocol['procedural'].update(output_classes=len(class_ids), normalization='released task vocabulary',
-                examples='independent, causal attention and RoPE reset per sample',
-                attention_backend='torch efficient SDPA with document bias and causal triangle')
-
     if a.velocity_embedding_lr is not None:
         protocol['velocity_embedding_peak_lr'] = a.velocity_embedding_lr
     if a.eval_zero_v0:
@@ -479,22 +381,10 @@ def main():
     if c.latent_feedback:
         protocol['feedback']=dict(pass_mix=[.15,.85],sampler='numpy.default_rng([seed,zero_based_step])',
             earlier_passes='no_grad_detached',eval_passes=c.feedback_eval_passes)
-    reference_union = None
-    if a.procedural_reference_updates is not None:
-        reference_union = ReferenceUnion(procedural, a.procedural_reference_updates, warm_steps, rows_per_step)
-        protocol['procedural'].update(optimizer='AdamW with FP32 masters', lr=5e-4, weight_decay=0.1,
-            betas=[0.9, 0.999], eps=1e-8, clip_grad_norm=1.0, lr_schedule='constant',
-            optimizer_updates=reference_union.updates, examples_per_update=reference_union.batch_size,
-            nominal_paper_tokens=reference_union.updates*reference_union.batch_size*2*length,
-            training_generator='released per-index NumPy seed and fixed shuffle of 2501 batches')
-        if not a.resume or state['step'] < warm_steps:
-            opt = ReferenceAdamW(model)
     if a.check_zero_init_gradients:
         if a.formal_training or a.resume:
             p.error('--check-zero-init-gradients requires a fresh local diagnostic')
         record_zero_init_gradients(model, opt, out/'first-gradients.json')
-    warm_supervised = 0
-    procedural_val_ce = None
     step=0;best=float('inf');training_seconds=0.;prior_elapsed=0.;initial_dev=None
     prior_peak = 0
     training_flops = 0
@@ -512,9 +402,6 @@ def main():
         initial_dev=state.get('initial_dev_ce')
         prior_peak = state.get('peak_allocated_bytes', 0)
         training_flops = state.get('estimated_training_flops', 0)
-        if procedural:
-            warm_supervised = state['procedural_supervised_tokens']
-            procedural_val_ce = state.get('procedural_val_ce')
         model.load_state_dict(state['model']);opt.load_state_dict(state['optimizer'])
         restore_rng(state['rng']);del state
         assert (ckpt/'best.pt').exists(),'Resume requires the paired dev-best checkpoint'
@@ -548,20 +435,6 @@ def main():
         config['chord_kernel'] = a.chord_kernel
     from nanochat.connection_cost import model_cost
     cost=model_cost(c,batch=rows_per_step)
-    clean_cost = cost
-    if lookahead is not None:
-        # Each frozen probe needs a forward and input VJP. Both inputs of
-        # attention matmuls depend on X, so its VJP still costs two matmuls.
-        forward = cost['estimated_forward_flops']
-        attention = cost['components_forward']['attention']
-        extra = 2 * (2 * forward + attention)
-        reference_cost = clean_cost['estimated_training_flops']
-        cost = dict(cost, estimated_forward_flops=4*forward,
-                    estimated_training_flops=cost['estimated_training_flops'] + extra + reference_cost,
-                    reference_flops_per_update=reference_cost, clean_final_step_flops=clean_cost['estimated_training_flops'],
-                    probe_flops_per_update=extra,
-                    accounting='Causal matrix FLOPs for NTP plus a clean reference forward/backward and two frozen forward/input VJP probes before the last step. '
-                               'Excludes elementwise work, optimizer and kernel rematerialization.')
     config['compute_estimate']=cost
     nominal_flops = cost['estimated_training_flops'] if cost else None
     if nominal_flops is None and c.architecture == 'native':
@@ -685,8 +558,6 @@ def main():
         run.summary.update(dict(complete=False, checkpoint_step=step, source=source, test_evaluated=False,
                                 final_dev_ce=None, final_test_ce=None, best_selected_test_ce=None))
     run.define_metric('tokens')
-    if procedural:
-        run.define_metric('procedural/*', step_metric='tokens')
     for metric in ('train/*','dev/*','perf/*','residual/*'):
         run.define_metric(metric,step_metric='tokens')
     if a.matrix_optimizer == 'arc':
@@ -698,41 +569,20 @@ def main():
         nonlocal stop
         stop=True
     signal.signal(signal.SIGTERM,interrupted);signal.signal(signal.SIGUSR1,interrupted)
-    procedural_dev = None
-    if procedural and (step < warm_steps or (step == warm_steps and not a.procedural_reset_vocab)):
-        procedural_dev = procedural.batch(0, len(data.arrays['dev']), split='dev')
-
-    def token_counts():
-        if lookahead is not None:
-            return dict(lookahead_reference_tokens=min(step, a.steps-1)*BATCH_TOKENS)
-        if not procedural:
-            return {}
-        published = {'procedural_optimizer_updates': reference_union.completed(min(step, warm_steps))} if reference_union else {}
-        return dict(**published, procedural_tokens=min(step, warm_steps)*BATCH_TOKENS,
-                    procedural_supervised_tokens=warm_supervised,
-                    fineweb_tokens=max(0, step-warm_steps)*BATCH_TOKENS)
-
     def save():
         atomic_save(snapshot(model,opt,step,config=asdict(c),protocol=protocol,source=source,
             run_id=run_id,data_manifest=data.manifest,best_dev_ce=best,
-            initial_dev_ce=initial_dev,training_seconds=training_seconds,**token_counts(),
-            **(dict(procedural_val_ce=procedural_val_ce) if procedural else {}),
+            initial_dev_ce=initial_dev,training_seconds=training_seconds,
             peak_allocated_bytes=max(prior_peak,torch.cuda.max_memory_allocated()),estimated_training_flops=training_flops,
             elapsed_seconds=prior_elapsed+time.perf_counter()-begin),
             ckpt/'latest.pt')
         json_write(out/'progress.json',dict(run_id=run_id,step=step,tokens=step*32768,
-            best_dev_ce=best,training_seconds=training_seconds,source=source,**token_counts()))
+            best_dev_ce=best,training_seconds=training_seconds,source=source))
     def save_best(dev):
         atomic_save(dict(model=model.state_dict(),config=asdict(c),protocol=protocol,source=source,
             run_id=run_id,step=step,dev_ce=dev,data_manifest=data.manifest),ckpt/'best.pt')
-    def score_procedural():
-        return evaluate_procedural(model, procedural_dev, a.microbatch, with_accuracy=True, class_ids=class_ids)
-
-    prediction_dev = {} if predict_future else None
-
-    def dev_metrics(dev, final_procedural_score=None):
-        nonlocal procedural_val_ce
-        metrics={'dev/ce':dev, **token_counts()}
+    def dev_metrics(dev):
+        metrics={'dev/ce':dev}
         if step*BATCH_TOKENS in baseline_ce:
             paired_ce = baseline_ce[step*BATCH_TOKENS]
             label = 'chord' if c.chord_expiry else 'vanilla'
@@ -754,15 +604,6 @@ def main():
             metrics.update(stats)
             json_write(out/'expiry-read-gains.json', dict(step=step, tokens=step*BATCH_TOKENS,
                        lifetimes=[1,4], first_reader_sublayer=1, effective_gains=gains.tolist(), metrics=stats))
-        if prediction_dev is not None:
-            metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
-        if procedural:
-            print(f"FINEWEB_DEV step={step} fineweb_tokens={metrics['fineweb_tokens']} val_ce={dev:.8f}", flush=True)
-        if procedural_dev is not None and step <= warm_steps:
-            procedural_val_ce, supervised, accuracy = final_procedural_score or score_procedural()
-            metrics.update({'procedural/val_ce': procedural_val_ce, 'procedural/val_supervised_tokens': supervised,
-                            'procedural/val_accuracy': accuracy})
-            print(f'PROCEDURAL_DEV step={step} val_ce={procedural_val_ce:.6f} targets={supervised} val_accuracy={accuracy:.8f}', flush=True)
         if a.matrix_optimizer == 'arc':
             metrics.update(opt.metrics())
         if c.residual_mode != 'vanilla':
@@ -778,7 +619,7 @@ def main():
         return metrics
     try:
         torch.cuda.reset_peak_memory_stats()
-        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
+        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch)
         if initial_dev is None:initial_dev=dev
         if step==0:
             best=dev;save_best(dev);save()
@@ -791,27 +632,13 @@ def main():
         durations=[]
         with (out/'steps.jsonl').open('a',buffering=1) as log:
             while step<a.steps:
-                warming = step < warm_steps
-                phase_step = step if warming else step-warm_steps
-                horizon = warm_steps if warming else a.schedule_steps-warm_steps
-                lr=1.0 if warming and reference_union else schedule(opt,phase_step,horizon,wd)
+                lr=schedule(opt,step,a.schedule_steps,wd)
                 torch.cuda.synchronize();start=time.perf_counter()
-                batch = procedural.batch(step*rows_per_step, rows_per_step) if warming and not reference_union else None
-                log_procedural_run = procedural is not None and (phase_step < 5 or (step+1)%10 == 0 or step+1 == warm_steps)
                 sample_depth = a.residual_grad_every and (step == 0 or (step+1) % a.residual_grad_every == 0)
                 residual_grads = {} if sample_depth else None
-                gradient_stats = {} if log_procedural_run or sample_depth else None
-                prediction_train = {} if predict_future else None
-                if warming and reference_union:
-                    loss, targets = reference_union.train(model, opt, step, class_ids, a.microbatch, gradient_stats)
-                    warm_supervised += targets
-                else:
-                    loss=train_step(model,opt,data,phase_step,microbatch=a.microbatch,seed=a.seed,masked_batch=batch,
-                                    class_ids=class_ids if warming else None, gradient_stats=gradient_stats,
-                                    residual_grads=residual_grads, lookahead=lookahead,
-                                    prediction_weight=a.future_latent_lambda, prediction_metrics=prediction_train)
-                    if warming:
-                        warm_supervised += int(batch[2].sum())
+                gradient_stats = {} if sample_depth else None
+                loss=train_step(model,opt,data,step,microbatch=a.microbatch,seed=a.seed,
+                                gradient_stats=gradient_stats,residual_grads=residual_grads)
                 torch.cuda.synchronize();duration=time.perf_counter()-start
                 durations.append(duration);training_seconds+=duration;step+=1
                 if ce_gate and step == start_step + 100:
@@ -823,41 +650,29 @@ def main():
                         seconds_to_gate=max(0, gate_step-step)*per_step,
                         seconds_to_end=(a.steps-step)*per_step)), flush=True)
                 row=dict(step=step,tokens=step*32768,loss=loss,seconds=duration,lr_multiplier=lr)
-                if prediction_train is not None:
-                    row.update(prediction_train)
                 if gradient_stats:
                     row.update(gradient_stats)
                 if sample_depth:
                     row.update(residual_grads)
-                if procedural:
-                    row.update(phase='procedural' if warming else 'fineweb', phase_step=phase_step+1, **token_counts())
                 if c.latent_feedback:
-                    row['passes']=model.training_passes(a.seed,phase_step)
+                    row['passes']=model.training_passes(a.seed,step-1)
                 step_cost = cost
                 step_flops = nominal_flops
-                if lookahead is not None and step == a.steps:
-                    step_cost = clean_cost
-                    step_flops = clean_cost['estimated_training_flops']
                 if c.latent_feedback and cost:
                     step_cost = model_cost(c,batch=rows_per_step,feedback_passes=row['passes'])
                     step_flops = step_cost['estimated_training_flops']
                 if step_flops is not None:
                     training_flops += step_flops
                 log.write(json.dumps(row)+'\n')
-                if step<=5 or step%10==0 or log_procedural_run or sample_depth:
+                if step<=5 or step%10==0 or sample_depth:
                     print(json.dumps(row),flush=True)
-                    loss_key = 'procedural/ce' if warming else 'train/ce'
-                    perf={loss_key:loss, **token_counts(),'perf/step_seconds':duration,'perf/tokens_per_second':32768/duration,
+                    perf={'train/ce':loss, 'perf/step_seconds':duration,'perf/tokens_per_second':32768/duration,
                           'perf/peak_allocated_bytes':max(prior_peak,torch.cuda.max_memory_allocated()),
                           'perf/training_seconds':training_seconds,
                           'perf/mean_tokens_per_second':row['tokens']/training_seconds,
                           'perf/peak_reserved_bytes':torch.cuda.max_memory_reserved()}
-                    if prediction_train is not None:
-                        perf.update({'train/ce': prediction_train['ntp_ce'], 'train/loss': loss,
-                                     'train/prediction_mse': prediction_train['prediction_mse']})
                     if gradient_stats:
-                        prefix = 'procedural' if warming else 'train'
-                        perf[prefix+'/gradient_norm'] = gradient_stats['gradient_norm']
+                        perf['train/gradient_norm'] = gradient_stats['gradient_norm']
                     if sample_depth:
                         perf.update(residual_grads)
                     if cost:
@@ -871,41 +686,12 @@ def main():
                         perf['perf/profile_additional_peak_allocated_bytes']=profile_reference['additional_peak_allocated_bytes']
                         perf['perf/profile_additional_peak_reserved_bytes']=profile_reference['additional_peak_reserved_bytes']
                     run.log(dict(step=step,tokens=row['tokens'],**perf))
-                transfer = procedural is not None and step == warm_steps
-                final_procedural_score = None
-                if transfer:
-                    # Score Union with the trained vocabulary, then score FineWeb with its own.
-                    if a.procedural_reset_vocab:
-                        final_procedural_score = score_procedural()
-                    verify_transfer = a.procedural_reset_vocab or not a.formal_training
-                    before = {name: value.detach().clone() for name, value in model.state_dict().items()} if verify_transfer else None
-                    opt.zero_grad(set_to_none=True)
-                    del opt
-                    if a.procedural_reset_vocab:
-                        # The released C4 config uses seed 3407. Isolate its two fresh
-                        # draws from the seed-42 warm-up, data stream and training RNG.
-                        rng = torch.Generator(device=model.wte.weight.device).manual_seed(protocol['procedural']['vocabulary_init_seed'])
-                        model.reset_vocabulary_parameters(generator=rng)
-                    opt, wd = new_optimizer()
-                    if before is not None:
-                        after = model.state_dict()
-                        assert before.keys() == after.keys() and not opt.state
-                        changed = sorted(name for name in before if not torch.equal(before[name], after[name]))
-                        expected = ['lm_head.weight', 'wte.weight'] if a.procedural_reset_vocab else []
-                        assert changed == expected, (changed, expected)
-                        report = dict(step=step, identical_tensors=len(after)-len(changed),
-                                      optimizer_state_entries=len(opt.state), fineweb_next_row=0)
-                        if a.procedural_reset_vocab:
-                            report.update(reinitialized_tensors=changed, pre_reset_union_val_ce=final_procedural_score[0])
-                        json_write(out/'transfer-check.json', report)
-                        del before, after
-                    print(f'PROCEDURAL_TRANSFER step={step} fineweb_next_row=0', flush=True)
-                if transfer or step==50 or step%250==0 or step==a.steps:
-                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
+                if step==50 or step%250==0 or step==a.steps:
+                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch)
                     assert math.isfinite(dev)
-                    if dev<best or transfer:
+                    if dev<best:
                         best=dev;save_best(dev)
-                    run.log(dict(step=step,tokens=step*32768,**dev_metrics(dev, final_procedural_score),**{'dev/tokens':dev_tokens}))
+                    run.log(dict(step=step,tokens=step*32768,**dev_metrics(dev),**{'dev/tokens':dev_tokens}))
                     if ce_gate and step == gate_step:
                         passed = dev <= gate_reference - ce_gate['min_improvement']
                         decision = dict(run_id=run_id, step=step, tokens=step*BATCH_TOKENS,
@@ -919,7 +705,7 @@ def main():
                             run.finish()
                             json_write(out/'STOPPED.json', dict(decision, source=source, reason=reason))
                             return 0
-                if transfer or step==50 or step%500==0 or step==a.steps or stop:save()
+                if step==50 or step%500==0 or step==a.steps or stop:save()
                 if step<a.steps and (stop or time.perf_counter()-begin>=a.segment_seconds
                                       or a.segment_steps and step-start_step>=a.segment_steps):
                     save();run.summary.update(dict(complete=False,checkpoint_step=step))
@@ -946,11 +732,7 @@ def main():
             gpu=torch.cuda.get_device_name(),peak_allocated_bytes=max(prior_peak,torch.cuda.max_memory_allocated()),
             estimated_training_flops=training_flops if nominal_flops is not None else None,
             peak_reserved_bytes=torch.cuda.max_memory_reserved(),source=source,
-            test_evaluated=a.evaluate_test,checkpoint_files=checkpoint_files,**token_counts(),**test_result)
-        if procedural:
-            result['procedural_val_ce'] = procedural_val_ce
-        if prediction_dev is not None:
-            result['final_dev_prediction_mse'] = prediction_dev['prediction_mse']
+            test_evaluated=a.evaluate_test,checkpoint_files=checkpoint_files,**test_result)
         json_write(out/'summary.json',result);run.summary.update(result);run.finish()
         print(json.dumps(result),flush=True);return 0
     except BaseException:
