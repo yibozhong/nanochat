@@ -2,7 +2,6 @@
 import argparse
 import fcntl
 import json
-import math
 from pathlib import Path
 import re
 import shutil
@@ -17,7 +16,6 @@ STAGING = Path('/staging/y') / HOME.name
 ASSETS = HOME / 'nanochat-runtime-assets'
 sys.path.insert(0, str(REPO))
 from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, ENTITY, PROJECT, STEPS
-from nanochat.procedural import DYCK, TASKS, ProceduralData
 from nanochat.research_protocol import validate_identity
 
 CHORD_ARGS = {
@@ -34,8 +32,7 @@ VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read'}
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-TWO_TOWERS = {'two_tower_ntp': 0, 'two_tower_future': 1}
-RECIPES = (*TWO_TOWERS, *RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
+RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -79,10 +76,10 @@ def chord_args(recipe, velocity_init=None, geometry=None, zero_mu=False):
     return flags
 
 
-def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False):
+def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, channel_normalized=False):
     if recipe in CHORD_EXPIRY_RECIPES:
         if (baseline != '7337b20d' or velocity_init or geometry or zero_mu or depth_study_layers or
-                vanilla_value_embeddings or lookahead_strength or future_latent_lambda is not None or channel_normalized):
+                vanilla_value_embeddings or channel_normalized):
             raise ValueError('Chord expiry pairs the default token-dependent Chord with 7337b20d')
         source = make_source('chord_next_bf16', key, steps, group, name, baseline, commit, data)
         source['model_args'].append('--' + recipe.replace('_', '-'))
@@ -107,9 +104,6 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         data_uri=data['data_uri'],
         dataset_revision=data['manifest']['dataset_revision'], tokenizer=data['manifest']['tokenizer'],
         runtime='mhc-official-runtime-7546767.tar.gz + frozen uv.lock', checkpoint_seconds=CHECKPOINT_INTERVAL_SECONDS)
-    if recipe in TWO_TOWERS:
-        source.update(two_tower_lambda=TWO_TOWERS[recipe], external_vanilla_run='a2793a7e',
-                      shared_layers=6, prediction_layers=2, lookahead_layers=1, offsets=8, history_window=256)
     if channel_normalized:
         source.update(channel_normalized_attention=True, baseline_project=PROJECT)
         if baseline == 'a2793a7e':
@@ -138,11 +132,6 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(writer_expiry_control='1f957f89', horizon_bins=[[1], [2,3,4]])
     if VANILLA_TRIALS.get(recipe) in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry'):
         source.update(vanilla_value_embeddings=vanilla_value_embeddings, expiry_lifetimes=[1,4,'permanent'], output_read='permanent', expiry_groups_per_head=2)
-    if future_latent_lambda is not None:
-        source.update(future_latent_lambda=future_latent_lambda, future_latent_horizon=future_latent_horizon,
-                      future_latent_target='final_block_output')
-    if lookahead_strength:
-        source['lookahead_strength'] = lookahead_strength
     width = 512
     if depth_study_layers is not None:
         if depth_study_layers not in DEPTH_STUDY or recipe not in ('vanilla_baseline', *CHORD_ARGS):
@@ -202,24 +191,13 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     return source
 
 
-def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False):
+def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, channel_normalized=False):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
     if recipe in VE_TRIALS:
         vanilla_value_embeddings = True
-    if (recipe in VANILLA_TRIALS or recipe in CHORD_EXPIRY_RECIPES) and procedural:
-        raise ValueError('These experiments use the packed FineWeb recipe')
-    if channel_normalized and (recipe != 'vanilla_baseline' or procedural or lookahead_strength or
-                               future_latent_lambda is not None or depth_study_layers or vanilla_value_embeddings):
+    if channel_normalized and (recipe != 'vanilla_baseline' or depth_study_layers or vanilla_value_embeddings):
         raise ValueError('The channel-normalized attention comparison uses vanilla packed NTP')
-    if type(future_latent_horizon) is not int or future_latent_horizon < 1 or (future_latent_horizon != 1 and future_latent_lambda is None):
-        raise ValueError('Specify a positive integer horizon for the enabled future latent objective')
-    if future_latent_lambda is not None and (not math.isfinite(future_latent_lambda) or future_latent_lambda < 0
-            or recipe != 'vanilla_baseline' or procedural or lookahead_strength or depth_study_layers):
-        raise ValueError('Future latent prediction requires a finite nonnegative lambda and vanilla packed NTP')
-    if lookahead_strength and (not math.isfinite(lookahead_strength) or lookahead_strength <= 0
-                                or recipe != 'vanilla_baseline' or procedural):
-        raise ValueError('Lookahead data optimization requires a positive finite strength and individual vanilla packed NTP')
     if velocity_init is not None and (recipe not in CHORD_ARGS or velocity_init not in VELOCITY_INITS):
         raise ValueError('--velocity-init applies only to individual six-coefficient Chord recipes')
     if geometry is not None or zero_mu:
@@ -228,11 +206,9 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         raise ValueError('The residual suite pairs its own baseline runs')
     if recipe == ABLATION_SUITE and baseline == 'self':
         raise ValueError('Select the paired vanilla baseline run for Scalar Chord ablations')
-    if procedural and recipe in SUITES:
-        raise ValueError('Select the single model recipe for the procedural comparison')
-    if depth_study_layers and (recipe not in ('vanilla_baseline', *CHORD_ARGS) or procedural):
+    if depth_study_layers and (recipe not in ('vanilla_baseline', *CHORD_ARGS)):
         raise ValueError('Depth study requires one vanilla-backbone FineWeb run')
-    if vanilla_value_embeddings and (recipe not in ('vanilla_baseline', *VE_TRIALS, *CHORD_ARGS) or procedural):
+    if vanilla_value_embeddings and (recipe not in ('vanilla_baseline', *VE_TRIALS, *CHORD_ARGS)):
         raise ValueError('Vanilla VE requires an individual vanilla-backbone NTP recipe')
     key = root.name
     ad_key = 'NativeMhcKey' if recipe == 'mhc' else 'VanillaChordKey'
@@ -247,13 +223,6 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
             raise ValueError('This job directory has a different attention kernel')
         if bool(pinned.get('vanilla_value_embeddings')) != vanilla_value_embeddings:
             raise ValueError('This job directory has a different VE configuration')
-        if (pinned.get('future_latent_lambda') != future_latent_lambda or (future_latent_lambda is not None and
-                (pinned.get('future_latent_target') != 'final_block_output' or pinned.get('future_latent_horizon') != future_latent_horizon))):
-            raise ValueError('This job directory has a different future latent configuration')
-        if pinned.get('historical_strength') or pinned.get('lookahead_strength', 0.) != lookahead_strength:
-            raise ValueError('This job directory has a different lookahead perturbation strength')
-        if pinned.get('procedural') != procedural:
-            raise ValueError('This job directory has a different procedural configuration')
         if (pinned['recipe'], pinned['group'], pinned['run_name'], pinned['baseline_run']) != (recipe, group, name, baseline):
             raise ValueError('This job directory belongs to a different configuration; choose a distinct --name')
         print(state['job'], state['wandb_url'])
@@ -287,19 +256,15 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
         source = dict(recipe=recipe, run_id=run_id, group=group, run_name=name, baseline_run=baseline, runs=sources)
     else:
         source = make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init,
-                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, lookahead_strength, future_latent_lambda, future_latent_horizon, channel_normalized)
-        if procedural:
-            source['procedural'] = procedural
+                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, channel_normalized)
         run_id = source['run_id']
     job_args = f'{run_id} {recipe}'
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(recipe in TWO_TOWERS or recipe in CHORD_EXPIRY_RECIPES or depth_study_layers or vanilla_value_embeddings or lookahead_strength)
+    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or depth_study_layers or vanilla_value_embeddings)
     collection = 'nanochat-checkpoints'
-    if lookahead_strength:
-        collection = 'nanochat-1b-lookahead-data'
-    elif vanilla_value_embeddings:
+    if vanilla_value_embeddings:
         collection = 'nanochat-1b-vanilla-ve'
     elif depth_study_layers:
         collection = 'nanochat-1b-depth-stability'
@@ -375,10 +340,6 @@ def main(argv=None):
     ablation.add_argument('--ambient-velocity', dest='geometry', action='store_const', const='ambient', help='Write velocity in ambient space')
     ablation.add_argument('--project-only', dest='geometry', action='store_const', const='project_only', help='Project the velocity into the new tangent plane (default for six-control Chord)')
     parser.add_argument('--channel-normalized-attention', action='store_true')
-    parser.add_argument('--future-latent-horizon', type=int, default=1, help='Positive token offset for the final-layer target')
-    parser.add_argument('--future-latent-lambda', type=float, help='Layer-wise future prediction auxiliary weight')
-    parser.add_argument('--lookahead-strength', type=float, default=0.,
-                        help='Next-batch gradient alignment relative input norm for vanilla packed NTP')
     parser.add_argument('--vanilla-value-embeddings', action='store_true',
                         help='Inject native alternating per-layer value embeddings on the vanilla backbone')
     parser.add_argument('--depth-study-layers', choices=DEPTH_STUDY, type=int,
@@ -387,39 +348,11 @@ def main(argv=None):
     parser.add_argument('--name', help='Configuration name (defaults to recipe, seed and budget)')
     parser.add_argument('--baseline-run', required=True, help='nanochat-1b baseline ID or self')
     parser.add_argument('--debug-only', action='store_true', help='Local checks only, without a W&B run')
-    parser.add_argument('--procedural-task', choices=TASKS)
-    parser.add_argument('--procedural-tokens', type=int, default=0)
-    parser.add_argument('--procedural-input-length', type=int)
-    parser.add_argument('--procedural-reset-vocab', action='store_true', help='Fresh vocabulary layers at transfer to FineWeb')
-    parser.add_argument('--procedural-reference-updates', type=int, help='Use the published 64-example Union AdamW recipe')
     args = parser.parse_args(argv)
     if args.velocity_init and args.recipe not in CHORD_ARGS:
         parser.error('--velocity-init requires an individual six-coefficient Chord recipe')
-    procedural = None
-    if args.procedural_task or args.procedural_tokens or args.procedural_input_length is not None or args.procedural_reference_updates is not None or args.procedural_reset_vocab:
-        if not args.procedural_task or not 0 < args.procedural_tokens <= (STEPS-1)*BATCH_TOKENS:
-            parser.error('Select a procedural task and a positive token budget with room for FineWeb')
-        length = args.procedural_input_length
-        if length is None:
-            length = 2048 if args.procedural_task in DYCK else 64
-        try:
-            ProceduralData(args.procedural_task, 42, 32768, 2048, length)
-        except ValueError as error:
-            parser.error(str(error))
-        procedural = dict(task=args.procedural_task, tokens=args.procedural_tokens, length=length)
-        if args.procedural_reset_vocab:
-            if args.recipe != 'vanilla_baseline':
-                parser.error('--procedural-reset-vocab requires --recipe vanilla_baseline')
-            procedural['reset_vocab'] = True
-        if args.procedural_reference_updates is not None:
-            warm_steps = max(1, (args.procedural_tokens + BATCH_TOKENS//2)//BATCH_TOKENS)
-            if args.procedural_task != 'union' or not warm_steps <= args.procedural_reference_updates <= min(2501,16*warm_steps):
-                parser.error('Select Union and reference updates compatible with the 2K packed budget')
-            procedural['reference_updates'] = args.procedural_reference_updates
     steps = 0 if args.debug_only else STEPS
-    suffix = f"-{procedural['task']}-len{length}-{procedural['tokens']}t" if procedural else ''
-    if args.procedural_reset_vocab:
-        suffix += '-reset-vocab'
+    suffix = ''
     if args.geometry and args.recipe not in CHORD_ARGS:
         parser.error('Choose an individual six-coefficient Chord recipe for velocity geometry')
     if args.geometry == 'parallel_transport' and args.recipe != 'chord_next_bf16':
@@ -435,10 +368,6 @@ def main(argv=None):
             suffix += '-mu0'
     if args.channel_normalized_attention:
         suffix += '-channel-normalized'
-    if args.future_latent_lambda is not None:
-        suffix += f'-final-latent-k{args.future_latent_horizon}-{args.future_latent_lambda:g}'
-    if args.lookahead_strength:
-        suffix += f'-lookahead-data-{args.lookahead_strength:g}'
     if args.vanilla_value_embeddings:
         suffix += '-ve'
     if args.depth_study_layers:
@@ -453,10 +382,9 @@ def main(argv=None):
     root.mkdir(parents=True, exist_ok=True)
     with (root/'submit.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        submit(args.recipe, root, steps, group, name, baseline, procedural, args.velocity_init,
+        submit(args.recipe, root, steps, group, name, baseline, args.velocity_init,
                geometry=args.geometry, zero_mu=args.chord_zero_mu, depth_study_layers=args.depth_study_layers,
-               vanilla_value_embeddings=args.vanilla_value_embeddings, lookahead_strength=args.lookahead_strength,
-               future_latent_lambda=args.future_latent_lambda, future_latent_horizon=args.future_latent_horizon,
+               vanilla_value_embeddings=args.vanilla_value_embeddings,
                channel_normalized=args.channel_normalized_attention)
 
 

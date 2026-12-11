@@ -268,7 +268,7 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
-            'two_tower_ntp', 'two_tower_future', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
+            'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_expiry_bypass', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
@@ -485,17 +485,6 @@ class ReportsTest(unittest.TestCase):
                         self.assertEqual(member['checkpoint_seconds'], 3600)
                         self.assertEqual((member['schedule_steps'], member['steps'], member['wandb_project']),
                                          (STEPS, STEPS, PROJECT))
-                    if recipe == 'vanilla_baseline':
-                        self.assertNotIn('--future-latent-horizon', run_queue.train_args(s))
-                        future_dir = d/'final-target'
-                        future_dir.mkdir()
-                        with self.assertRaises(StopBeforeSubmit):
-                            launcher.submit(recipe, future_dir, STEPS, 'latents', 'final-target', 'a2793a7e',
-                                            future_latent_lambda=.1, future_latent_horizon=2)
-                        future = json.loads((future_dir/'bundles/source.json').read_text())
-                        self.assertEqual(future['future_latent_target'], 'final_block_output')
-                        flags = run_queue.train_args(future)
-                        self.assertEqual(flags[flags.index('--future-latent-horizon')+1], '2')
                     if recipe == launcher.SUITE:
                         self.assertEqual([m['architecture'] for m in runs],
                                          ['vanilla', 'native', 'vanilla', 'vanilla', 'vanilla', 'vanilla'])

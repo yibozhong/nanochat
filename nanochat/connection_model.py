@@ -34,7 +34,6 @@ class ConnectionConfig:
     fused_connection_grad: bool = False
     architecture: str = 'vanilla'
     window_pattern: str = 'SSSL'  # native only; vanilla is always full attention
-    two_tower_lambda: int | None = None
     attention_kernel: str = 'original'
     compact_routing: bool = False
     attnres_block_size: int = 2  # Moonshot paper's S: Attention and MLP each count once
@@ -81,14 +80,12 @@ class ConnectionConfig:
     native_chord_control_lr: float | None = None
     chord_update_based: bool = False
     chord_soft_force_tau: float = 0.0
-    future_latent_prediction: bool = False
     vanilla_value_embeddings: bool = False
     chord_expiry: bool = False
     chord_expiry_bypass: bool = False
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
-    future_latent_horizon: int = 1
 
     def __post_init__(self):
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
@@ -96,18 +93,13 @@ class ConnectionConfig:
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.width % 2 or self.attention_kernel != 'original'
                 or self.vanilla_value_embeddings or (self.writer_expiry and not self.expiry_horizon_read)
-                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
+                or self.latent_feedback or self.chord_attnres):
             raise ValueError('Frame transport requires a plain vanilla backbone and even width')
         if self.writer_expiry and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.width % (2*self.heads)
                 or self.attention_kernel != 'original'
-                or self.latent_feedback or self.future_latent_prediction or self.chord_attnres):
+                or self.latent_feedback or self.chord_attnres):
             raise ValueError('Writer expiry requires the ordinary vanilla backbone with even head width')
-        if type(self.future_latent_horizon) is not int or self.future_latent_horizon < 1:
-            raise ValueError('Future latent prediction horizon must be a positive integer')
-        if self.future_latent_prediction and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_dynamics != 'vanilla' or self.latent_feedback or self.chord_attnres):
-            raise ValueError('Future latent prediction requires the vanilla packed backbone')
         if self.vanilla_value_embeddings and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.latent_feedback or self.chord_attnres or self.attention_kernel != 'original'
                 or not (self.residual_dynamics == 'vanilla' or (self.residual_dynamics == 'ngpt_lookahead'
@@ -392,6 +384,9 @@ class ConnectionConfig:
     def from_checkpoint(cls, config):
         """Read pre-cleanup NVIDIA/vanilla metadata; reject retired model weights."""
         config = dict(config)
+        if config.pop('future_latent_prediction', False) or config.pop('two_tower_lambda', None) is not None:
+            raise ValueError('Use the original trainer revision for retired prediction weights')
+        config.pop('future_latent_horizon', None)
         for field in ARCHIVED_VANILLA_TRIALS:
             if config.pop(field, False):
                 raise ValueError(f'{field} checkpoints require their archived trainer revision')
@@ -502,13 +497,6 @@ class ConnectionConfig:
         return cls(**config)
 
 
-def future_prediction_sum(prediction, normalized_target, valid):
-    """Sum per-token errors against the common, detached final-block target."""
-    prefix = prediction[:, :valid.size(1)]
-    predicted = F.rms_norm(prefix.float(), (prefix.size(-1),), eps=1e-6)
-    return ((predicted - normalized_target).square().mean(-1) * valid).sum()
-
-
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
@@ -580,7 +568,7 @@ class ConnectionBlock(Block):
         force = self.mlp_branch(query.to(cos.dtype))
         return (mlp_update or self.mlp_residual)(h, v, force)
 
-    def forward(self, x, cos, sin, kv_cache=None, *, ve=None, return_prediction=False,
+    def forward(self, x, cos, sin, kv_cache=None, *, ve=None,
                 expiry_controls=None, horizon_gains=None, frame_controls=None):
         if frame_controls is not None and expiry_controls is not None:
             from nanochat.frame_write_expiry import normalized_read, write
@@ -601,10 +589,6 @@ class ConnectionBlock(Block):
             update = self.attn(norm(horizon_read(x, attn_gain)), ve, (cos,sin), (-1,0), kv_cache)
             x = write(x, update, expiry_controls[0])
             return write(x, self.mlp_branch(horizon_read(x, mlp_gain)), expiry_controls[1])
-        if hasattr(self, 'future_predictor'):
-            prediction = self.future_predictor(x)
-            output = super().forward(x + prediction, ve, (cos, sin), (-1, 0), kv_cache)
-            return (output, prediction) if return_prediction else output
         if self.residual_mode == 'ngpt':
             force = self.attention_branch(x.to(cos.dtype), cos, sin, kv_cache)
             x = self.attn_residual(x, force)
@@ -706,13 +690,6 @@ class ConnectionModel(nn.Module):
         freq = torch.outer(torch.arange(config.sequence_length, dtype=torch.float32), inv)
         self.register_buffer('cos', freq.cos()[None, :, None, :], persistent=False)
         self.register_buffer('sin', freq.sin()[None, :, None, :], persistent=False)
-        if config.future_latent_prediction:
-            # Construct after the vanilla parameters so paired seeds give identical backbones.
-            bottleneck = max(1, config.width // 4)
-            for block in self.blocks:
-                block.future_predictor = nn.Sequential(
-                    Linear(config.width, bottleneck, bias=False), nn.SiLU(),
-                    Linear(bottleneck, config.width, bias=False))
         if config.frame_transport:
             controls = torch.zeros(2*config.depth, 3)
             # Attention and FFN start with different views of the same feature plane.
@@ -734,7 +711,6 @@ class ConnectionModel(nn.Module):
             if config.expiry_horizon_read or config.chord_expiry:
                 # The first attention site has no outstanding writes.
                 self.horizon_gains = nn.Parameter(torch.zeros(2*config.depth-1, 2, config.width))
-        self.prediction_sum = future_prediction_sum
         self.compiled_steps = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
@@ -769,8 +745,6 @@ class ConnectionModel(nn.Module):
             self.expiry_readout = torch.compile(self.expiry_readout, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
-        if compile_blocks and self.config.future_latent_prediction:
-            self.prediction_sum = torch.compile(future_prediction_sum, dynamic=False, fullgraph=True)
         if compile_blocks and self.config.variant in ('baseline', 'skip_scale'):
             self.compiled_steps = [torch.compile(b.forward, dynamic=False, fullgraph=True) for b in self.blocks]
         elif compile_blocks:
@@ -787,7 +761,7 @@ class ConnectionModel(nn.Module):
     def hidden_from_embeddings(self, embeddings, idx, kv_cache=None):
         return norm(self.backbone(norm(embeddings), kv_cache, token_ids=idx))
 
-    def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None, prediction_mask=None):
+    def backbone(self, x, kv_cache=None, return_layers=False, token_ids=None):
         """Unnormalized top state, also used by detached latent feedback passes."""
         start = 0 if kv_cache is None else kv_cache.get_pos()
         if start + x.shape[1] > self.config.sequence_length:
@@ -797,7 +771,6 @@ class ConnectionModel(nn.Module):
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
         has_auxiliary_state = self.config.writer_expiry or self.config.frame_transport
         states = [] if return_layers else None
-        predictions = [] if prediction_mask is not None else None
         if self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
@@ -816,8 +789,6 @@ class ConnectionModel(nn.Module):
                 if self.config.expiry_horizon_read:
                     attn_gain = self.horizon_gains[2*i-1] if i else None
                     ve_args['horizon_gains'] = (attn_gain, self.horizon_gains[2*i])
-            if prediction_mask is not None:
-                ve_args['return_prediction'] = True
             if self.config.vanilla_value_embeddings and b.attn.ve_gate is not None:
                 ve_args['ve'] = self.value_embeds[str(i)](token_ids)
             # Cache positions mutate across calls and stay outside static
@@ -829,9 +800,6 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
-            if predictions is not None:
-                x, prediction = x
-                predictions.append(prediction)
             if i in self.residual_grad_hooks:
                 block_total = x[0] if has_auxiliary_state else x
                 block_total.register_hook(self.residual_grad_hooks[i])
@@ -843,32 +811,15 @@ class ConnectionModel(nn.Module):
             x = self.expiry_readout(x)
         if self.stream_head is not None:
             x = self.stream_head(x)
-        if predictions is not None:
-            if prediction_mask.size(1) == 0:
-                return x, torch.stack([p[:, :0].sum(dtype=torch.float32) for p in predictions]).mean()
-            future = x[:, self.config.future_latent_horizon:].detach()
-            target = F.rms_norm(future.float(), (x.size(-1),), eps=1e-6)
-            sums = [self.prediction_sum(p, target, prediction_mask) for p in predictions]
-            return x, torch.stack(sums).mean()
         return (x, torch.stack(states, dim=2)) if return_layers else x
-
-    def future_latent_losses(self, ids, targets, valid):
-        """Return ordinary NTP CE and the layer-averaged sum over valid pairs."""
-        if valid.shape != ids[:, self.config.future_latent_horizon:].shape:
-            raise ValueError('Prediction mask must cover the configured horizon')
-        top, prediction_sum = self.backbone(norm(self.wte(ids)), token_ids=ids, prediction_mask=valid)
-        return self.readout(norm(top), targets), prediction_sum
 
     def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction="mean", *, input_embeddings=None):
         h = (self.hidden(idx, kv_cache) if input_embeddings is None else
              self.hidden_from_embeddings(input_embeddings, idx, kv_cache))
         return self.readout(h, targets, dense, loss_reduction)
 
-    def readout(self, h, targets=None, dense=False, loss_reduction="mean", *, class_ids=None):
+    def readout(self, h, targets=None, dense=False, loss_reduction="mean"):
         w = self.lm_head.weight.to(h.dtype)
-        if class_ids is not None:
-            from nanochat.procedural_objective import task_logits
-            return task_logits(h, w, class_ids)
         if targets is None or dense:
             logits = 15 * torch.tanh(F.linear(h, w).float() / 15)
             if targets is None:
@@ -926,9 +877,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if getattr(model, 'velocity_position_embedding', None) is not None:
         groups[1]['params'].append(model.velocity_position_embedding.weight)
     matrices, routing = [], []
-    if c.two_tower_lambda is not None:
-        groups[1]['params'].append(model.offset_queries.weight)
-        matrices.extend(model.lookahead.parameters())
     if getattr(model, 'velocity_projection', None) is not None:
         matrices.append(model.velocity_projection.weight)
     for b in model.blocks:
@@ -981,9 +929,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
 
 
 def build_connection_model(config):
-    if config.two_tower_lambda is not None:
-        from nanochat.two_tower import TwoTowerModel
-        return TwoTowerModel(config)
     if config.architecture == 'native':
         from nanochat.native_connection_model import NativeConnectionModel
         return NativeConnectionModel(config)

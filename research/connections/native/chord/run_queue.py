@@ -74,35 +74,19 @@ def environment(s):
 
 
 def train_args(s, *, smoke=False):
-    if s.get('historical_strength'):
-        raise ValueError('Replay the retired Historical recipe with its pinned source commit')
-    warm = s.get('procedural')
-    flags = [] if not warm else [
-        '--procedural-task', warm['task'], '--procedural-input-length', str(warm['length']),
-        '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
-    if s.get('two_tower_lambda') is not None:
-        flags += ['--two-tower-lambda', str(s['two_tower_lambda'])]
+    if any(s.get(k) for k in ('historical_strength','lookahead_strength','procedural')) or s.get('future_latent_lambda') is not None:
+        raise ValueError('Replay retired training objectives with their pinned source commit')
+    flags = []
     if s.get('channel_normalized_attention'):
         flags += ['--attention-kernel', 'channel_normalized']
     if s['recipe'] in VANILLA_TRIALS:
         flags.append('--' + VANILLA_TRIALS[s['recipe']].replace('_', '-'))
-    if s.get('future_latent_lambda') is not None:
-        if s.get('future_latent_target') != 'final_block_output':
-            raise ValueError('Replay the same-layer objective with its pinned source commit')
-        flags += ['--future-latent-lambda', str(s['future_latent_lambda']),
-                  '--future-latent-horizon', str(s['future_latent_horizon'])]
-    if s.get('lookahead_strength'):
-        flags += ['--lookahead-strength', str(s['lookahead_strength'])]
     if s.get('vanilla_value_embeddings'):
         flags.append('--vanilla-value-embeddings')
     if 'model_shape' in s:
         for key, value in s['model_shape'].items():
             flags.extend(['--'+key, str(value)])
         flags.extend(['--residual-grad-every', str(s['residual_grad_every'])])
-    if warm and warm.get('reset_vocab'):
-        flags.append('--procedural-reset-vocab')
-    if warm and 'reference_updates' in warm:
-        flags.extend(['--procedural-reference-updates', str(8 if smoke else warm['reference_updates'])])
     return [sys.executable, '-m', 'scripts.connection_train', *flags, *s['model_args'], '--matched-backbone-init',
             '--schedule-steps', str(s['schedule_steps']), '--seed', str(s['seed']),
             '--microbatch', str(s['microbatch']), '--data-dir', '../data']
@@ -123,13 +107,9 @@ def preflight(s, directory):
     save(Path('source.json'), s)
     directory.mkdir(parents=True, exist_ok=True)
     env = dict(environment(s), WANDB_MODE='disabled')
-    future_prediction = s.get('future_latent_lambda') is not None
     channel_normalized = bool(s.get('channel_normalized_attention'))
     chord_expiry = s['recipe'] in CHORD_EXPIRY_RECIPES
     bypass = s['recipe'] == 'chord_expiry_bypass'
-    if s.get('two_tower_lambda') is not None:
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_two_tower.py'],
-                       env=env, check=True, timeout=1800)
     if chord_expiry:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', f"tests/test_{s['recipe']}.py"],
                        env=env, check=True, timeout=900)
@@ -142,16 +122,6 @@ def preflight(s, directory):
                        env=env, check=True, timeout=1200)
         subprocess.run([sys.executable, '-m', 'research.connections.channel_attention_bench',
                         '--output', str(directory/'kernel-benchmark.json')], env=env, check=True, timeout=1200)
-    if future_prediction:
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_future_latent.py'],
-                       env=env, check=True, timeout=1200)
-    lookahead_strength = s.get('lookahead_strength', 0.)
-    if lookahead_strength:
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_historical_data.py::test_central_difference_matches_exact_mixed_hvp',
-                        'tests/test_lookahead_data.py'],
-                       env=dict(env, LOOKAHEAD_GATE_JSON=str(directory/'lookahead-direction.json')), check=True, timeout=1200)
-    if s.get('procedural'):
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_procedural.py'], env=env, check=True, timeout=900)
     if s['recipe'] in ABLATION_ARGS:
         test = s['recipe'].removeprefix('chord_scalar_')
         subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_scalar_components.py::test_' + test],
@@ -174,64 +144,26 @@ def preflight(s, directory):
     # Diagnostic checkpoints and optimizer state live only in scratch.
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='residual-smoke-') as tmp:
         out = Path(tmp)
-        paired_run = bool(lookahead_strength) or future_prediction or channel_normalized or bool(vanilla_trial) or chord_expiry
-        tower = s.get('two_tower_lambda') is not None
-        nsteps = 40 if paired_run else (8 if tower else 4)
+        paired_run = channel_normalized or bool(vanilla_trial) or chord_expiry
+        nsteps = 40 if paired_run else 4
         args = [*train_args(s, smoke=True), '--output-dir', tmp, '--steps', str(nsteps), '--run-id', 'smoke-'+s['run_id']]
-        first_stop = 1 if s.get('procedural') else 2
+        first_stop = 2
         first = subprocess.run([*args, '--check-zero-init-gradients', '--segment-steps', str(first_stop)],
                                env=env, timeout=2400)
         if first.returncode != 85 or read(out/'progress.json')['step'] != first_stop:
             raise RuntimeError(f"{s['recipe']} failed to checkpoint at diagnostic step {first_stop} (exit {first.returncode})")
-        if s.get('procedural'):
-            second = subprocess.run([*args, '--resume', 'auto', '--segment-steps', '1'], env=env, timeout=2400)
-            if second.returncode != 85 or read(out/'progress.json')['step'] != 2:
-                raise RuntimeError(f"Procedural diagnostic failed at transfer (exit {second.returncode})")
-            boundary = read(out/'transfer-check.json')
-            assert boundary['identical_tensors'] > 0 and boundary['optimizer_state_entries'] == 0
-            progress = read(out/'progress.json')
-            assert progress['fineweb_tokens'] == 0 and progress['procedural_supervised_tokens'] > 0
         subprocess.run([*args, '--resume', 'auto'], env=env, check=True, timeout=2400)
         summary, config = read(out/'summary.json'), read(out/'config.json')
         rows = [json.loads(line) for line in (out/'steps.jsonl').read_text().splitlines()]
         assert [r['step'] for r in rows] == list(range(1, nsteps+1)) and all(math.isfinite(r['loss']) for r in rows)
-        if s.get('procedural'):
-            assert [r['phase'] for r in rows] == ['procedural', 'procedural', 'fineweb', 'fineweb']
-            assert [r['phase_step'] for r in rows] == [1, 2, 1, 2]
-            assert rows[2]['lr_multiplier'] == 1/40
-            if 'reference_updates' in s['procedural']:
-                assert rows[0]['lr_multiplier'] == rows[1]['lr_multiplier'] == 1.0
-                assert [r['procedural_optimizer_updates'] for r in rows] == [4, 8, 8, 8]
-            else:
-                assert rows[0]['lr_multiplier'] == 1/40
-            if s['procedural'].get('reset_vocab'):
-                assert boundary['reinitialized_tensors'] == ['lm_head.weight', 'wte.weight']
-                assert summary['procedural_val_ce'] == boundary['pre_reset_union_val_ce']
-            assert math.isfinite(summary['procedural_val_ce'])
-            assert summary['fineweb_tokens'] == summary['procedural_tokens'] == 2*BATCH_TOKENS
         assert summary['complete'] and summary['source'] == s and math.isfinite(summary['final_dev_ce'])
         backend = 'channel_normalized_triton' if channel_normalized else s['attention_backend']
         assert config['logging_backend'] == 'local' and config['actual_attention_backend'] == backend
         report = dict(source=s, first_gradients=read(out/'first-gradients.json'), gpu=config['gpu'],
                       step_losses=[r['loss'] for r in rows], resumed_at=2, final_dev_ce=summary['final_dev_ce'])
-        if tower:
-            # Same-device throughput reference, with separate weights and no W&B run.
-            from statistics import median
-            ctrl = expiry_control(s, 'vanilla_baseline')
-            control_dir = out/'vanilla'
-            save(Path('source.json'), ctrl)
-            subprocess.run([*train_args(ctrl, smoke=True), '--steps', str(nsteps), '--output-dir',
-                            str(control_dir), '--run-id', 'vanilla-smoke-'+s['run_id']],
-                           env=env, check=True, timeout=2400)
-            save(Path('source.json'), s)
-            base = [json.loads(line) for line in (control_dir/'steps.jsonl').read_text().splitlines()]
-            report['paired_tokens_per_second'] = {name:BATCH_TOKENS/median(row['seconds'] for row in trace[4:])
-                                                  for name, trace in [('tower',rows),('vanilla',base)]}
-            report['peak_allocated_bytes'] = summary['peak_allocated_bytes']
-            print('TWO_TOWER_PREFLIGHT', json.dumps(report['paired_tokens_per_second']), flush=True)
         if paired_run:
             control = out/'vanilla'
-            control_source = dict(s, lookahead_strength=0., future_latent_lambda=None, channel_normalized_attention=False)
+            control_source = dict(s, channel_normalized_attention=False)
             if chord_expiry:
                 control_source = expiry_control(s, 'vanilla_baseline')
                 save(Path('source.json'), control_source)
@@ -300,30 +232,13 @@ def preflight(s, directory):
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params,
                               initial_clean_dev_ce=[baseline['initial_dev_ce'], summary['initial_dev_ce']])
-            elif future_prediction:
-                objective = config['protocol']['future_latent']
-                assert objective['target'] == s['future_latent_target'] and objective['horizon'] == s['future_latent_horizon']
-                params = 2 * config['model']['depth'] * config['model']['width'] * config['protocol']['future_latent']['bottleneck']
-                assert config['parameters'] == control_params + params
-                assert all(math.isfinite(r['prediction_mse']) and math.isclose(r['loss'], r['ntp_ce'] +
-                    s['future_latent_lambda']*r['prediction_mse'], rel_tol=1e-5) for r in rows)
-                assert math.isfinite(summary['final_dev_prediction_mse'])
-                report.update(predictor_parameters=params, parameters=config['parameters'], vanilla_parameters=control_params,
-                              final_dev_prediction_mse=summary['final_dev_prediction_mse'])
             elif channel_normalized:
                 m = config['model']
                 assert config['parameters'] == control_params + m['depth']*m['width']**2
                 assert abs(summary['initial_dev_ce'] - baseline['initial_dev_ce']) < 2e-6
                 report.update(parameters=config['parameters'], vanilla_parameters=control_params, kernel_benchmark='kernel-benchmark.json')
-            else:
-                initial_ce = baseline['initial_dev_ce']
-                ce_ulp = math.ldexp(1., math.frexp(initial_ce)[1] - 24)
-                assert abs(summary['initial_dev_ce'] - initial_ce) <= ce_ulp, (initial_ce, summary['initial_dev_ce'])
-                assert config['protocol']['lookahead_data']['strength'] == lookahead_strength
-                assert summary['lookahead_reference_tokens'] == (nsteps-1)*BATCH_TOKENS
-                assert config['parameters'] == control_params
             paired = {}
-            label = 'channel_normalized' if channel_normalized else ('future_latent' if future_prediction else 'lookahead')
+            label = 'channel_normalized'
             if vanilla_trial:
                 label = vanilla_trial
             if chord_expiry:
@@ -359,10 +274,6 @@ def preflight(s, directory):
                      for i in (1, depth//2, depth)}
             assert all(math.isfinite(value) and value > 0 for value in rates.values())
             report.update(initial_residual_grad_rms=rates, step_seconds=[row['seconds'] for row in rows])
-        if s.get('procedural'):
-            report.update(transfer=boundary, resumed_steps=[1, 2], procedural_val_ce=summary['procedural_val_ce'],
-                          fineweb_tokens=summary['fineweb_tokens'],
-                          procedural_supervised_tokens=summary['procedural_supervised_tokens'])
     save(marker, report)
     return report
 

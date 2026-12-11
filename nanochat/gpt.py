@@ -24,7 +24,6 @@ from nanochat.optim import MuonAdamW
 
 # Our custom Flash Attention module that automatically uses FA3 when compatible and SDPA fallback otherwise
 from nanochat.flash_attention import flash_attn
-from nanochat.procedural_objective import document_attention
 
 @dataclass
 class GPTConfig:
@@ -131,8 +130,6 @@ class CausalSelfAttention(nn.Module):
         if hasattr(self, 'channel_gate'):
             from nanochat.channel_normalized_attention import channel_attention
             gate = (2 * self.channel_gate(kv_input).float().sigmoid()).to(v.dtype).view_as(v)
-            if getattr(self, 'procedural_bias', None) is not None:
-                raise ValueError('Channel-normalized attention expects the packed causal NTP mask')
             if kv_cache is not None:
                 pos = kv_cache.get_pos()
                 end = pos + T
@@ -145,8 +142,6 @@ class CausalSelfAttention(nn.Module):
                 if self.layer_idx == kv_cache.n_layers - 1:
                     kv_cache.advance(T)
             y = channel_attention(q, k, v, gate, window_size[0])
-        elif getattr(self, 'procedural_bias', None) is not None:
-            y = document_attention(q, k, v, self.procedural_bias, window_size)
         elif kv_cache is None:
             # Training: causal attention with optional sliding window
             y = flash_attn.flash_attn_func(q, k, v, causal=True, window_size=window_size)
@@ -616,8 +611,6 @@ class GPT(nn.Module):
             # Training / naive generate: full sequence available, use fast slice
             assert T > 1, "Training forward pass should have T > 1"
             gate = self.smear_lambda.to(x.dtype) * torch.sigmoid(self.smear_gate(x[:, 1:, :24]))
-            if getattr(self, 'procedural_starts', None) is not None:
-                gate = gate.masked_fill(self.procedural_starts[:, 1:, None], 0)
             x = torch.cat([x[:, :1], x[:, 1:] + gate * x[:, :-1]], dim=1)
         else:
             # KV cache inference: read prev embedding from cache, store current for next step
