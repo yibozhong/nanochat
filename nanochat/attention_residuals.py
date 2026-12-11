@@ -16,7 +16,7 @@ from torch import nn
 from torch.utils.checkpoint import checkpoint
 
 from nanochat.attnres_triton import attn_res_fwd_triton, attn_res_bwd_triton
-from nanochat.connection_model import ConnectionModel
+from nanochat.connection_model import ConnectionModel, weighted_ffn_sum
 from nanochat.gpt import norm
 
 
@@ -63,6 +63,19 @@ class AttnResMix(nn.Module):
             prefix.reshape(-1, shape[-1]), history,
             self.norm_weight, self.proj_weight, self.eps)
         return out.view(shape)
+
+
+class FFNActivationReader(AttnResMix):
+    """Score each layer with the same AttnRes query, retaining raw FFN activations as values."""
+    def forward(self, sources):
+        score_vector = self.norm_weight.float() * self.proj_weight.float()
+        scores = []
+        for activation in sources:
+            value = activation.float()
+            inv_rms = torch.rsqrt(value.square().mean(dim=-1) + self.eps)
+            scores.append((value * score_vector).sum(dim=-1) * inv_rms)
+        weights = torch.stack(scores, dim=-1).softmax(dim=-1)
+        return weighted_ffn_sum(sources, weights), weights
 
 
 class AttnResModel(ConnectionModel):

@@ -88,10 +88,13 @@ class ConnectionConfig:
     frame_transport: bool = False
     ffn_depth_mix: bool = False
     ffn_depth_mix_projected: bool = False
+    ffn_depth_mix_learned_query: bool = False
 
     def __post_init__(self):
         if self.ffn_depth_mix_projected and not self.ffn_depth_mix:
             raise ValueError('Projected FFN depth attention requires FFN depth mixing')
+        if self.ffn_depth_mix_learned_query and (not self.ffn_depth_mix or self.ffn_depth_mix_projected):
+            raise ValueError('The learned FFN query requires depth mixing and is exclusive with projected attention')
         if self.ffn_depth_mix and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.vanilla_value_embeddings or self.frame_transport
                 or self.writer_expiry or self.latent_feedback or self.chord_attnres or self.attention_kernel != 'original'):
@@ -510,10 +513,14 @@ def mix_ffn_activations(sources):
     query = sources[-1].float()
     scores = torch.stack([(query * key.float()).sum(dim=-1) for key in sources], dim=-1)
     weights = (scores * (query.size(-1) ** -0.5)).softmax(dim=-1)
+    return weighted_ffn_sum(sources, weights), weights
+
+
+def weighted_ffn_sum(sources, weights):
     mixed = sources[0].float() * weights[..., 0:1]
     for i in range(1, len(sources)):
         mixed = mixed + sources[i].float() * weights[..., i:i+1]
-    return mixed.to(sources[-1].dtype), weights
+    return mixed.to(sources[-1].dtype)
 
 
 class ConnectionBlock(Block):
@@ -749,6 +756,9 @@ class ConnectionModel(nn.Module):
             # Build after all vanilla weights so the seed-matched backbone stays identical.
             from nanochat.ffn_depth_attention import FFNDepthAttention
             self.blocks[-1].depth_attention = FFNDepthAttention(config.ffn_width, config.heads)
+        if config.ffn_depth_mix_learned_query:
+            from nanochat.attention_residuals import FFNActivationReader
+            self.blocks[-1].depth_attention = FFNActivationReader(config.ffn_width)
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
             for block in self.blocks:
@@ -931,6 +941,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
+                or (c.ffn_depth_mix_learned_query and name.startswith('depth_attention.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.frame_transport:
         routing.append(model.frame_controls)

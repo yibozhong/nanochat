@@ -189,6 +189,7 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
+    p.add_argument('--ffn-depth-mix-learned-query', action='store_true', default=None)
     p.add_argument('--ffn-depth-mix-projected', action='store_true', default=None)
     p.add_argument('--ffn-depth-mix', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
@@ -254,8 +255,10 @@ def main():
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
     if a.ffn_depth_mix_projected is None:
         a.ffn_depth_mix_projected = bool(a.resume and state['config'].get('ffn_depth_mix_projected'))
+    if a.ffn_depth_mix_learned_query is None:
+        a.ffn_depth_mix_learned_query = bool(a.resume and state['config'].get('ffn_depth_mix_learned_query'))
     if a.ffn_depth_mix is None:
-        a.ffn_depth_mix = a.ffn_depth_mix_projected or bool(a.resume and state['config'].get('ffn_depth_mix'))
+        a.ffn_depth_mix = a.ffn_depth_mix_projected or a.ffn_depth_mix_learned_query or bool(a.resume and state['config'].get('ffn_depth_mix'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -266,7 +269,8 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
-    c=ConnectionConfig(**shape, ffn_depth_mix_projected=a.ffn_depth_mix_projected,
+    c=ConnectionConfig(**shape, ffn_depth_mix_learned_query=a.ffn_depth_mix_learned_query,
+                       ffn_depth_mix_projected=a.ffn_depth_mix_projected,
                        ffn_depth_mix=a.ffn_depth_mix, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
@@ -329,7 +333,9 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.ffn_depth_mix_projected != (source.get('model_variant') == 'ffn_depth_mix_projected'):
         p.error('Projected FFN depth mix differs from the submission manifest')
-    if a.formal_training and c.ffn_depth_mix != (source.get('model_variant') in ('ffn_depth_mix','ffn_depth_mix_projected')):
+    if a.formal_training and c.ffn_depth_mix_learned_query != (source.get('model_variant') == 'ffn_depth_mix_learned_query'):
+        p.error('Learned FFN query differs from the submission manifest')
+    if a.formal_training and c.ffn_depth_mix != (source.get('model_variant') in ('ffn_depth_mix','ffn_depth_mix_projected','ffn_depth_mix_learned_query')):
         p.error('Final FFN depth mix differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
         p.error('Frame transport differs from submission manifest')

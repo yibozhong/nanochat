@@ -46,7 +46,7 @@ def manifest_runs(manifest, run_id, recipe):
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
         if s['recipe'] in ABLATION_ARGS or s['recipe'] in TOKEN_COMPONENTS:
             assert s['model_args'] == chord_args(s['recipe'])
-        if s['recipe'] == 'vanilla_ffn_depth_mix_projected':
+        if s['recipe'] in ('vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query'):
             assert not s.get('ce_gate') and s['quarter_ce_early_stop'] is False
             assert s['speed_gate_mode'] in ('report_only','enforce')
         if s['recipe'] in CHORD_EXPIRY_RECIPES:
@@ -222,8 +222,9 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                elif vanilla_trial in ('ffn_depth_mix', 'ffn_depth_mix_projected'):
-                    extra = 4*(4*d)**2 if vanilla_trial == 'ffn_depth_mix_projected' else 0
+                elif vanilla_trial in ('ffn_depth_mix', 'ffn_depth_mix_projected', 'ffn_depth_mix_learned_query'):
+                    extra = {'ffn_depth_mix': 0, 'ffn_depth_mix_projected': 4*(4*d)**2,
+                             'ffn_depth_mix_learned_query': 2*(4*d)}[vanilla_trial]
                     layer_stats = read(out/'ffn-layer-weights.json')
                     assert layer_stats['step'] == nsteps and len(layer_stats['mean_weights']) == shape['depth']
                     assert math.isclose(sum(layer_stats['mean_weights']), 1., abs_tol=1e-5)
