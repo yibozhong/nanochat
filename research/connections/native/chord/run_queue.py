@@ -373,9 +373,6 @@ def finished(s, out, ckpt):
 
 
 def main(run_id, recipe):
-    if recipe == 'future_bert':
-        from scripts.future_bert_train import execute
-        return execute(run_id, recipe)
     runs = manifest_runs(read(ROOT/'source.json'), run_id, recipe)
     suite = recipe in SUITES
     folders = [RESULTS/s['run_id'] if suite else RESULTS for s in runs]

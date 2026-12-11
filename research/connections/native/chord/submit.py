@@ -1,5 +1,4 @@
 """Submit nanochat-1b experiments in one sequential job on Hopper."""
-from dataclasses import asdict
 import argparse
 import fcntl
 import json
@@ -18,7 +17,6 @@ STAGING = Path('/staging/y') / HOME.name
 ASSETS = HOME / 'nanochat-runtime-assets'
 sys.path.insert(0, str(REPO))
 from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, ENTITY, PROJECT, STEPS
-from nanochat import future_bert_protocol as bert
 from nanochat.procedural import DYCK, TASKS, ProceduralData
 from nanochat.research_protocol import validate_identity
 
@@ -108,18 +106,6 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         data_uri=data['data_uri'],
         dataset_revision=data['manifest']['dataset_revision'], tokenizer=data['manifest']['tokenizer'],
         runtime='mhc-official-runtime-7546767.tar.gz + frozen uv.lock', checkpoint_seconds=CHECKPOINT_INTERVAL_SECONDS)
-    if recipe == 'future_bert':
-        if (steps not in (0, bert.STEPS) or baseline != 'self' or any((velocity_init, geometry, zero_mu,
-                depth_study_layers, vanilla_value_embeddings, lookahead_strength, channel_normalized))
-                or future_latent_lambda is not None):
-            raise ValueError('Future BERT uses its standalone packed-data protocol')
-        source.update(architecture='future_bert', model_variant='bidirectional_encoder', schedule_steps=bert.STEPS,
-                      batch_tokens=bert.CORPUS_PER_STEP, training_tokens=steps*bert.CORPUS_PER_STEP,
-                      target_tokens_per_step=bert.TARGETS_PER_STEP, training_target_tokens=steps*bert.TARGETS_PER_STEP,
-                      microbatch=bert.EXAMPLES_PER_STEP, model_config=asdict(bert.FutureBertConfig()),
-                      tokenizer_vocab_size=bert.FutureBertConfig().vocab_size, history_length=bert.HISTORY,
-                      masked_length=bert.HORIZON, vanilla_data_reference='a2793a7e')
-        return source
     if channel_normalized:
         source.update(channel_normalized_attention=True, baseline_project=PROJECT)
         if baseline == 'a2793a7e':
@@ -213,11 +199,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
 
 
 def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, lookahead_strength=0., future_latent_lambda=None, future_latent_horizon=1, channel_normalized=False):
-    if recipe not in (*RECIPES, *SUITES, 'future_bert'):
+    if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
     if recipe in VE_TRIALS:
         vanilla_value_embeddings = True
-    if (recipe in VANILLA_TRIALS or recipe in CHORD_EXPIRY_RECIPES or recipe == 'future_bert') and procedural:
+    if (recipe in VANILLA_TRIALS or recipe in CHORD_EXPIRY_RECIPES) and procedural:
         raise ValueError('These experiments use the packed FineWeb recipe')
     if channel_normalized and (recipe != 'vanilla_baseline' or procedural or lookahead_strength or
                                future_latent_lambda is not None or depth_study_layers or vanilla_value_embeddings):
@@ -305,7 +291,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(recipe in (*CHORD_EXPIRY_RECIPES, 'future_bert') or depth_study_layers or vanilla_value_embeddings or lookahead_strength)
+    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or depth_study_layers or vanilla_value_embeddings or lookahead_strength)
     collection = 'nanochat-checkpoints'
     if lookahead_strength:
         collection = 'nanochat-1b-lookahead-data'
@@ -375,7 +361,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--recipe', choices=(*RECIPES, *SUITES, 'future_bert'), default='chord_next_bf16',
+    parser.add_argument('--recipe', choices=(*RECIPES, *SUITES), default='chord_next_bf16',
                         help='Default: token-dependent Chord. Select chord_scalar_bf16 for the static ablation.')
     parser.add_argument('--velocity-init', choices=VELOCITY_INITS,
                         help='Chord initial velocity: token table (default), transform of normalized h0, or zero')
@@ -426,8 +412,7 @@ def main(argv=None):
             if args.procedural_task != 'union' or not warm_steps <= args.procedural_reference_updates <= min(2501,16*warm_steps):
                 parser.error('Select Union and reference updates compatible with the 2K packed budget')
             procedural['reference_updates'] = args.procedural_reference_updates
-    budget = bert.STEPS if args.recipe == 'future_bert' else STEPS
-    steps = 0 if args.debug_only else budget
+    steps = 0 if args.debug_only else STEPS
     suffix = f"-{procedural['task']}-len{length}-{procedural['tokens']}t" if procedural else ''
     if args.procedural_reset_vocab:
         suffix += '-reset-vocab'
