@@ -87,8 +87,11 @@ class ConnectionConfig:
     expiry_horizon_read: bool = False
     frame_transport: bool = False
     ffn_depth_mix: bool = False
+    ffn_depth_mix_projected: bool = False
 
     def __post_init__(self):
+        if self.ffn_depth_mix_projected and not self.ffn_depth_mix:
+            raise ValueError('Projected FFN depth attention requires FFN depth mixing')
         if self.ffn_depth_mix and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.vanilla_value_embeddings or self.frame_transport
                 or self.writer_expiry or self.latent_feedback or self.chord_attnres or self.attention_kernel != 'original'):
@@ -527,6 +530,7 @@ class ConnectionBlock(Block):
                                or (config.chord_component_gates and self.residual_mode == 'lookahead_only'))
         self.compiled_attention = self.compiled_mlp = None
         self.fuse_frame_expiry = False
+        self.depth_attention = None
         if config.residual_mode != 'vanilla':
             from nanochat.momentum import residual_update
             self.attn_residual = residual_update(config, fixed_unit_mu=index == 0 and config.fixed_first_attention_mu)
@@ -592,7 +596,11 @@ class ConnectionBlock(Block):
             activation = self.mlp.output_features(norm(x))
             if mix_sources is None:
                 return x + self.mlp.c_proj(activation), activation
-            mixed, weights = mix_ffn_activations((*mix_sources, activation))
+            sources = (*mix_sources, activation)
+            if self.depth_attention is None:
+                mixed, weights = mix_ffn_activations(sources)
+            else:
+                mixed, weights = self.depth_attention(sources)
             return x + self.mlp.c_proj(mixed), weights.detach()
         if frame_controls is not None and expiry_controls is not None:
             from nanochat.frame_write_expiry import normalized_read, write
@@ -737,6 +745,10 @@ class ConnectionModel(nn.Module):
                 self.horizon_gains = nn.Parameter(torch.zeros(2*config.depth-1, 2, config.width))
         self.compiled_steps = None
         self.ffn_layer_sums = None
+        if config.ffn_depth_mix_projected:
+            # Build after all vanilla weights so the seed-matched backbone stays identical.
+            from nanochat.ffn_depth_attention import FFNDepthAttention
+            self.blocks[-1].depth_attention = FFNDepthAttention(config.ffn_width, config.heads)
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
             for block in self.blocks:

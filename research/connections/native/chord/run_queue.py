@@ -46,6 +46,9 @@ def manifest_runs(manifest, run_id, recipe):
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
         if s['recipe'] in ABLATION_ARGS or s['recipe'] in TOKEN_COMPONENTS:
             assert s['model_args'] == chord_args(s['recipe'])
+        if s['recipe'] == 'vanilla_ffn_depth_mix_projected':
+            assert not s.get('ce_gate') and s['quarter_ce_early_stop'] is False
+            assert s['speed_gate_mode'] in ('report_only','enforce')
         if s['recipe'] in CHORD_EXPIRY_RECIPES:
             assert bool(s.get('chord_expiry_bypass')) == (s['recipe'] == 'chord_expiry_bypass')
             if s.get('chord_expiry_bypass'):
@@ -169,7 +172,7 @@ def preflight(s, directory):
                 save(Path('source.json'), control_source)
             if vanilla_trial:
                 control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
-                control_source.pop('ce_gate')
+                control_source.pop('ce_gate', None)
                 save(Path('source.json'), control_source)
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
@@ -218,8 +221,8 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                elif vanilla_trial == 'ffn_depth_mix':
-                    extra = 0
+                elif vanilla_trial in ('ffn_depth_mix', 'ffn_depth_mix_projected'):
+                    extra = 4*(4*d)**2 if vanilla_trial == 'ffn_depth_mix_projected' else 0
                     layer_stats = read(out/'ffn-layer-weights.json')
                     assert layer_stats['step'] == nsteps and len(layer_stats['mean_weights']) == shape['depth']
                     assert math.isclose(sum(layer_stats['mean_weights']), 1., abs_tol=1e-5)
@@ -262,7 +265,7 @@ def preflight(s, directory):
                 ratio = paired['vanilla']['tokens_per_second'] / paired[label]['tokens_per_second']
                 save(directory/'speed-comparison.json', dict(paired=paired, step_time_ratio=ratio,
                                                            max_ratio=s['max_paired_step_time_ratio']))
-                report_only = bypass and s.get('speed_gate_mode') == 'report_only'
+                report_only = (bypass or vanilla_trial == 'ffn_depth_mix_projected') and s.get('speed_gate_mode') == 'report_only'
                 if not math.isfinite(ratio) or ratio <= 0:
                     raise ValueError(f'Invalid paired timing for {label}')
                 if ratio > s['max_paired_step_time_ratio'] and not report_only:
