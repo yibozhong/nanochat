@@ -196,6 +196,7 @@ def main():
     p.add_argument('--microbatch', type=int, default=16)
     p.add_argument('--streams', type=int, default=None)
     p.add_argument('--sinkhorn-iterations', type=int, default=20)
+    p.add_argument('--two-tower-lambda', type=int, choices=(0,1))
     p.add_argument('--activation-checkpoint', action=argparse.BooleanOptionalAction, default=False)
     p.add_argument('--data-dir', default='data')
     p.add_argument('--check-zero-init-gradients', action='store_true', help='Measure the first diagnostic NTP backward')
@@ -320,7 +321,7 @@ def main():
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
-                       attention_kernel=a.attention_kernel,
+                       attention_kernel=a.attention_kernel, two_tower_lambda=a.two_tower_lambda,
                        architecture=a.architecture, window_pattern=a.window_pattern, native_chord_write=a.native_chord_write,
                        native_chord_control_lr=a.native_chord_control_lr,
                        latent_feedback=a.latent_feedback, feedback_eval_passes=a.feedback_eval_passes,
@@ -373,6 +374,8 @@ def main():
         source = state['source'].copy()
     else:
         source=dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip())
+    if a.formal_training and c.two_tower_lambda != source.get('two_tower_lambda'):
+        p.error('Two-tower loss weight differs from the submission manifest')
     if a.formal_training and c.chord_expiry_bypass != bool(source.get('chord_expiry_bypass')):
         p.error('Chord bypass differs from the submission manifest')
     if a.formal_training and c.chord_expiry != bool(source.get('chord_expiry')):
@@ -439,6 +442,9 @@ def main():
                   microbatch=a.microbatch,grad_accum=rows_per_step//a.microbatch,seed=a.seed,
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
+    if c.two_tower_lambda is not None:
+        protocol['two_tower'] = dict(shared_layers=model.trunk_layers, prediction_layers=2,
+            lookahead_layers=1, offsets=8, window=256, auxiliary_lambda=c.two_tower_lambda)
     if predict_future:
         protocol['future_latent'] = {'target': 'final_block_output', 'horizon': a.future_latent_horizon,
                                      'lambda': a.future_latent_lambda, 'bottleneck': max(1, c.width//4),
@@ -547,7 +553,7 @@ def main():
     if a.chord_kernel != 'current':
         config['chord_kernel'] = a.chord_kernel
     from nanochat.connection_cost import model_cost
-    cost=model_cost(c,batch=rows_per_step)
+    cost=model_cost(c,batch=rows_per_step) if c.two_tower_lambda is None else None
     clean_cost = cost
     if lookahead is not None:
         # Each frozen probe needs a forward and input VJP. Both inputs of
@@ -564,7 +570,11 @@ def main():
                                'Excludes elementwise work, optimizer and kernel rematerialization.')
     config['compute_estimate']=cost
     nominal_flops = cost['estimated_training_flops'] if cost else None
-    if nominal_flops is None and c.architecture == 'native':
+    if c.two_tower_lambda is not None:
+        config['non_token_embedding_head_parameters'] = config['parameters']-model.wte.weight.numel()-model.lm_head.weight.numel()
+        config['non_embedding_head_parameters'] = config['non_token_embedding_head_parameters']-model.offset_queries.weight.numel()
+        config['flops_scope'] = 'not estimated for the private query groups'
+    elif nominal_flops is None and c.architecture == 'native':
         nominal_flops = model.native.estimate_flops() * protocol['batch_tokens']
         config['flops_scope'] = 'native GPT matrix and attention estimate; excludes connector arithmetic'
     elif cost:
@@ -589,6 +599,9 @@ def main():
             name: initial_groups[next(i for i, group in enumerate(language_groups) if any(p is weight for p in group['params']))]
             for name, weight in anchors.items()}
         config['comparison_protocol'] = comparison_protocol(config)
+        if c.two_tower_lambda is not None:
+            config['comparison_protocol']['two_tower'] = {k:v for k,v in protocol['two_tower'].items() if k!='auxiliary_lambda'}
+            config['tower_attention_backend'] = 'block-sparse FlexAttention with a joint softmax'
         config['arguments'] = vars(a).copy()
     baseline_ce = {}
     if a.formal_training and source.get('baseline_curve'):
@@ -729,6 +742,7 @@ def main():
         return evaluate_procedural(model, procedural_dev, a.microbatch, with_accuracy=True, class_ids=class_ids)
 
     prediction_dev = {} if predict_future else None
+    offset_dev = {} if c.two_tower_lambda == 1 else None
 
     def dev_metrics(dev, final_procedural_score=None):
         nonlocal procedural_val_ce
@@ -754,6 +768,8 @@ def main():
             metrics.update(stats)
             json_write(out/'expiry-read-gains.json', dict(step=step, tokens=step*BATCH_TOKENS,
                        lifetimes=[1,4], first_reader_sublayer=1, effective_gains=gains.tolist(), metrics=stats))
+        if offset_dev is not None:
+            metrics.update({f'dev/future_ce_offset_{j}': v for j,v in enumerate(offset_dev['ce'],1)})
         if prediction_dev is not None:
             metrics['dev/prediction_mse'] = prediction_dev['prediction_mse']
         if procedural:
@@ -778,7 +794,7 @@ def main():
         return metrics
     try:
         torch.cuda.reset_peak_memory_stats()
-        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
+        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev,offset_metrics=offset_dev)
         if initial_dev is None:initial_dev=dev
         if step==0:
             best=dev;save_best(dev);save()
@@ -801,7 +817,7 @@ def main():
                 sample_depth = a.residual_grad_every and (step == 0 or (step+1) % a.residual_grad_every == 0)
                 residual_grads = {} if sample_depth else None
                 gradient_stats = {} if log_procedural_run or sample_depth else None
-                prediction_train = {} if predict_future else None
+                prediction_train = {} if predict_future or c.two_tower_lambda == 1 else None
                 if warming and reference_union:
                     loss, targets = reference_union.train(model, opt, step, class_ids, a.microbatch, gradient_stats)
                     warm_supervised += targets
@@ -854,7 +870,7 @@ def main():
                           'perf/peak_reserved_bytes':torch.cuda.max_memory_reserved()}
                     if prediction_train is not None:
                         perf.update({'train/ce': prediction_train['ntp_ce'], 'train/loss': loss,
-                                     'train/prediction_mse': prediction_train['prediction_mse']})
+                                     **{'train/'+k:v for k,v in prediction_train.items() if k != 'ntp_ce'}})
                     if gradient_stats:
                         prefix = 'procedural' if warming else 'train'
                         perf[prefix+'/gradient_norm'] = gradient_stats['gradient_norm']
@@ -901,7 +917,7 @@ def main():
                         del before, after
                     print(f'PROCEDURAL_TRANSFER step={step} fineweb_next_row=0', flush=True)
                 if transfer or step==50 or step%250==0 or step==a.steps:
-                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev)
+                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch,prediction_metrics=prediction_dev,offset_metrics=offset_dev)
                     assert math.isfinite(dev)
                     if dev<best or transfer:
                         best=dev;save_best(dev)
@@ -949,6 +965,12 @@ def main():
             test_evaluated=a.evaluate_test,checkpoint_files=checkpoint_files,**token_counts(),**test_result)
         if procedural:
             result['procedural_val_ce'] = procedural_val_ce
+        if c.two_tower_lambda is not None:
+            result.update(non_embedding_head_parameters=config['non_embedding_head_parameters'],
+                non_token_embedding_head_parameters=config['non_token_embedding_head_parameters'],
+                tokens_per_second=step*32768/training_seconds)
+            if offset_dev is not None:
+                result['dev_future_offsets'] = offset_dev
         if prediction_dev is not None:
             result['final_dev_prediction_mse'] = prediction_dev['prediction_mse']
         json_write(out/'summary.json',result);run.summary.update(result);run.finish()

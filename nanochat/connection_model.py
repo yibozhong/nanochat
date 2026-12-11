@@ -34,6 +34,7 @@ class ConnectionConfig:
     fused_connection_grad: bool = False
     architecture: str = 'vanilla'
     window_pattern: str = 'SSSL'  # native only; vanilla is always full attention
+    two_tower_lambda: int | None = None
     attention_kernel: str = 'original'
     compact_routing: bool = False
     attnres_block_size: int = 2  # Moonshot paper's S: Attention and MLP each count once
@@ -925,6 +926,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if getattr(model, 'velocity_position_embedding', None) is not None:
         groups[1]['params'].append(model.velocity_position_embedding.weight)
     matrices, routing = [], []
+    if c.two_tower_lambda is not None:
+        groups[1]['params'].append(model.offset_queries.weight)
+        matrices.extend(model.lookahead.parameters())
     if getattr(model, 'velocity_projection', None) is not None:
         matrices.append(model.velocity_projection.weight)
     for b in model.blocks:
@@ -977,6 +981,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
 
 
 def build_connection_model(config):
+    if config.two_tower_lambda is not None:
+        from nanochat.two_tower import TwoTowerModel
+        return TwoTowerModel(config)
     if config.architecture == 'native':
         from nanochat.native_connection_model import NativeConnectionModel
         return NativeConnectionModel(config)
