@@ -34,7 +34,8 @@ VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read'}
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
+TWO_TOWERS = {'two_tower_ntp': 0, 'two_tower_future': 1}
+RECIPES = (*TWO_TOWERS, *RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -106,6 +107,9 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         data_uri=data['data_uri'],
         dataset_revision=data['manifest']['dataset_revision'], tokenizer=data['manifest']['tokenizer'],
         runtime='mhc-official-runtime-7546767.tar.gz + frozen uv.lock', checkpoint_seconds=CHECKPOINT_INTERVAL_SECONDS)
+    if recipe in TWO_TOWERS:
+        source.update(two_tower_lambda=TWO_TOWERS[recipe], external_vanilla_run='a2793a7e',
+                      shared_layers=6, prediction_layers=2, lookahead_layers=1, offsets=8, history_window=256)
     if channel_normalized:
         source.update(channel_normalized_attention=True, baseline_project=PROJECT)
         if baseline == 'a2793a7e':
@@ -291,7 +295,7 @@ def submit(recipe, root, steps, group, name, baseline, procedural=None, velocity
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or depth_study_layers or vanilla_value_embeddings or lookahead_strength)
+    large_checkpoints = bool(recipe in TWO_TOWERS or recipe in CHORD_EXPIRY_RECIPES or depth_study_layers or vanilla_value_embeddings or lookahead_strength)
     collection = 'nanochat-checkpoints'
     if lookahead_strength:
         collection = 'nanochat-1b-lookahead-data'
