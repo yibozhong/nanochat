@@ -13,3 +13,8 @@ NTP 使用 vanilla 的完整 packed 目标，包括 BOS。λ=1 的辅助项只�
 | 双 tower λ=1 | 待完成 | 28,311,552 | 待完成 | 待完成 | 待调度 |
 
 参数列排除了词元 embedding、LM head 和 8×512 的 offset embedding。只排除词元 embedding 与 LM head 时，两组双 tower 各有 28,315,648 个参数。吞吐以真实 NTP token 除以训练步用时，计入辅助计算。每个 GPU 作业内还用相同硬件短测 vanilla 和对应 tower。正式验证记录完整 dev 的 NTP CE，λ=1 另记录每个 offset 的 CE 和有效数。正确性预检使用非零残差输出投影，核对未来扰动、并行与缓存解码、窗口边界、私有组隔离、联合 softmax 的数值及梯度。
+
+## 验证曲线
+
+<!-- sync:begin -->
+<!-- sync:end -->
