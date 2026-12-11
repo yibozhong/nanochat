@@ -270,6 +270,7 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual(set(launcher.RECIPES), {
             'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
+            'vanilla_ffn_depth_mix', 'vanilla_ffn_depth_mix_projected',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_expiry_bypass', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()
@@ -464,7 +465,12 @@ class ReportsTest(unittest.TestCase):
                         self.assertEqual(s['model_args'], launcher.chord_args('chord_next_bf16') + ['--' + recipe.replace('_','-')])
                         self.assertEqual((s['baseline_run'], s['gate_baseline_run']), ('7337b20d', 'a2793a7e'))
                     if recipe in launcher.VANILLA_TRIALS:
-                        self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.06))
+                        if recipe == 'vanilla_ffn_depth_mix_projected':
+                            self.assertNotIn('ce_gate', s)
+                            self.assertIs(s['quarter_ce_early_stop'], False)
+                            self.assertEqual(s['depth_mix_projections'], ['Q', 'K', 'V', 'O'])
+                        else:
+                            self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.06))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
                     if recipe in ('vanilla_writer_expiry_no_ve', 'vanilla_expiry_horizon_read', 'vanilla_frame_write_expiry'):

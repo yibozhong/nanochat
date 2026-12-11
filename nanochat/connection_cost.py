@@ -42,6 +42,9 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     if getattr(c, 'ffn_depth_mix', False):
         # Per token: depth dot products and a depth-weighted sum, with FMA counted as two.
         mix_flops = 4*batch*t*depth*c.ffn_width
+        if c.ffn_depth_mix_projected:
+            # Shared K over all layers; Q, head-wise V and O once per token.
+            mix_flops += 2*batch*t*(depth+3)*c.ffn_width**2
         ve_component['ffn_depth_mix'] = mix_flops
         ve_flops += mix_flops
     forward=projections+head+attention+ve_flops

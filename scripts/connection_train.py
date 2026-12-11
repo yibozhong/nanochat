@@ -189,6 +189,7 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
+    p.add_argument('--ffn-depth-mix-projected', action='store_true', default=None)
     p.add_argument('--ffn-depth-mix', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -251,8 +252,10 @@ def main():
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
+    if a.ffn_depth_mix_projected is None:
+        a.ffn_depth_mix_projected = bool(a.resume and state['config'].get('ffn_depth_mix_projected'))
     if a.ffn_depth_mix is None:
-        a.ffn_depth_mix = bool(a.resume and state['config'].get('ffn_depth_mix'))
+        a.ffn_depth_mix = a.ffn_depth_mix_projected or bool(a.resume and state['config'].get('ffn_depth_mix'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -263,7 +266,8 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
-    c=ConnectionConfig(**shape, ffn_depth_mix=a.ffn_depth_mix, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
+    c=ConnectionConfig(**shape, ffn_depth_mix_projected=a.ffn_depth_mix_projected,
+                       ffn_depth_mix=a.ffn_depth_mix, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
@@ -323,7 +327,9 @@ def main():
     project = state['source'].get('wandb_project', 'nanochat') if a.formal_training and a.resume else PROJECT
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
-    if a.formal_training and c.ffn_depth_mix != (source.get('model_variant') == 'ffn_depth_mix'):
+    if a.formal_training and c.ffn_depth_mix_projected != (source.get('model_variant') == 'ffn_depth_mix_projected'):
+        p.error('Projected FFN depth mix differs from the submission manifest')
+    if a.formal_training and c.ffn_depth_mix != (source.get('model_variant') in ('ffn_depth_mix','ffn_depth_mix_projected')):
         p.error('Final FFN depth mix differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
         p.error('Frame transport differs from submission manifest')
@@ -610,6 +616,9 @@ def main():
             label = 'chord' if c.chord_expiry else 'vanilla'
             metrics.update({f'dev/{label}_ce': paired_ce, f'dev/ce_minus_{label}': dev-paired_ce})
             print(f'PAIRED_DEV step={step} ce={dev:.8f} {label}={paired_ce:.8f} delta={dev-paired_ce:+.8f}', flush=True)
+        if c.ffn_depth_mix_projected and a.formal_training and step == 7750:
+            unprojected = source['projection_free_7750_ce']
+            metrics.update({'dev/projection_free_ce': unprojected, 'dev/ce_minus_projection_free': dev-unprojected})
         if step*BATCH_TOKENS in vanilla_gate_curve:
             vanilla_ce = vanilla_gate_curve[step*BATCH_TOKENS]
             metrics.update({'dev/vanilla_ce': vanilla_ce, 'dev/ce_minus_vanilla': dev-vanilla_ce})
