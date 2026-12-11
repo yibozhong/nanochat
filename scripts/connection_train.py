@@ -189,6 +189,7 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
+    p.add_argument('--ffn-depth-mix', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
@@ -250,6 +251,8 @@ def main():
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
+    if a.ffn_depth_mix is None:
+        a.ffn_depth_mix = bool(a.resume and state['config'].get('ffn_depth_mix'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -260,7 +263,7 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
-    c=ConnectionConfig(**shape, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
+    c=ConnectionConfig(**shape, ffn_depth_mix=a.ffn_depth_mix, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
@@ -320,6 +323,8 @@ def main():
     project = state['source'].get('wandb_project', 'nanochat') if a.formal_training and a.resume else PROJECT
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.ffn_depth_mix != (source.get('model_variant') == 'ffn_depth_mix'):
+        p.error('Final FFN depth mix differs from the submission manifest')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
         p.error('Frame transport differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry')):
@@ -581,8 +586,25 @@ def main():
     def save_best(dev):
         atomic_save(dict(model=model.state_dict(),config=asdict(c),protocol=protocol,source=source,
             run_id=run_id,step=step,dev_ce=dev,data_manifest=data.manifest),ckpt/'best.pt')
+    layer_metrics = {}
+    def evaluate_dev():
+        if not c.ffn_depth_mix:
+            return evaluate(model, data, microbatch=a.microbatch)
+        sums = torch.zeros(c.depth, device=model.cos.device)
+        model.ffn_layer_sums = sums
+        try:
+            dev, count = evaluate(model, data, microbatch=a.microbatch)
+        finally:
+            model.ffn_layer_sums = None
+        means = (sums / count).tolist()
+        if not math.isclose(sum(means), 1., abs_tol=1e-5) or not all(v >= 0 for v in means):
+            raise FloatingPointError(f'Invalid validation layer weights: {means}')
+        layer_metrics.update({f'dev/ffn_attention_layer_{i}': v for i, v in enumerate(means, start=1)})
+        json_write(out/'ffn-layer-weights.json', dict(step=step, dev_tokens=count, mean_weights=means))
+        return dev, count
+
     def dev_metrics(dev):
-        metrics={'dev/ce':dev}
+        metrics={'dev/ce':dev, **layer_metrics}
         if step*BATCH_TOKENS in baseline_ce:
             paired_ce = baseline_ce[step*BATCH_TOKENS]
             label = 'chord' if c.chord_expiry else 'vanilla'
@@ -619,7 +641,7 @@ def main():
         return metrics
     try:
         torch.cuda.reset_peak_memory_stats()
-        dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch)
+        dev,dev_tokens=evaluate_dev()
         if initial_dev is None:initial_dev=dev
         if step==0:
             best=dev;save_best(dev);save()
@@ -687,7 +709,7 @@ def main():
                         perf['perf/profile_additional_peak_reserved_bytes']=profile_reference['additional_peak_reserved_bytes']
                     run.log(dict(step=step,tokens=row['tokens'],**perf))
                 if step==50 or step%250==0 or step==a.steps:
-                    dev,dev_tokens=evaluate(model,data,microbatch=a.microbatch)
+                    dev,dev_tokens=evaluate_dev()
                     assert math.isfinite(dev)
                     if dev<best:
                         best=dev;save_best(dev)

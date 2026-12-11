@@ -218,6 +218,12 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                elif vanilla_trial == 'ffn_depth_mix':
+                    extra = 0
+                    layer_stats = read(out/'ffn-layer-weights.json')
+                    assert layer_stats['step'] == nsteps and len(layer_stats['mean_weights']) == shape['depth']
+                    assert math.isclose(sum(layer_stats['mean_weights']), 1., abs_tol=1e-5)
+                    report['mean_dev_layer_weights'] = layer_stats['mean_weights']
                 elif vanilla_trial == 'frame_write_expiry':
                     assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']
                     assert not shape['vanilla_value_embeddings']

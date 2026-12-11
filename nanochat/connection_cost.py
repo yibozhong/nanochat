@@ -39,6 +39,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             frame_cost += batch*t*(sites*(4*d+2*groups)-4*d)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
+    if getattr(c, 'ffn_depth_mix', False):
+        # Per token: depth dot products and a depth-weighted sum, with FMA counted as two.
+        mix_flops = 4*batch*t*depth*c.ffn_width
+        ve_component['ffn_depth_mix'] = mix_flops
+        ve_flops += mix_flops
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.

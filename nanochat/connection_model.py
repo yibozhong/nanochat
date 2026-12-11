@@ -86,8 +86,13 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
+    ffn_depth_mix: bool = False
 
     def __post_init__(self):
+        if self.ffn_depth_mix and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.vanilla_value_embeddings or self.frame_transport
+                or self.writer_expiry or self.latent_feedback or self.chord_attnres or self.attention_kernel != 'original'):
+            raise ValueError('Final FFN depth mixing requires the plain vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -497,6 +502,17 @@ class ConnectionConfig:
         return cls(**config)
 
 
+def mix_ffn_activations(sources):
+    """Per-token full-width scaled dot products. Only the small score tensor stacks across depth."""
+    query = sources[-1].float()
+    scores = torch.stack([(query * key.float()).sum(dim=-1) for key in sources], dim=-1)
+    weights = (scores * (query.size(-1) ** -0.5)).softmax(dim=-1)
+    mixed = sources[0].float() * weights[..., 0:1]
+    for i in range(1, len(sources)):
+        mixed = mixed + sources[i].float() * weights[..., i:i+1]
+    return mixed.to(sources[-1].dtype), weights
+
+
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
@@ -569,7 +585,15 @@ class ConnectionBlock(Block):
         return (mlp_update or self.mlp_residual)(h, v, force)
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None,
-                expiry_controls=None, horizon_gains=None, frame_controls=None):
+                expiry_controls=None, horizon_gains=None, frame_controls=None,
+                return_inner=False, mix_sources=None):
+        if return_inner or mix_sources is not None:
+            x = x + self.attention_branch(x, cos, sin, kv_cache)
+            activation = self.mlp.output_features(norm(x))
+            if mix_sources is None:
+                return x + self.mlp.c_proj(activation), activation
+            mixed, weights = mix_ffn_activations((*mix_sources, activation))
+            return x + self.mlp.c_proj(mixed), weights.detach()
         if frame_controls is not None and expiry_controls is not None:
             from nanochat.frame_write_expiry import normalized_read, write
             query = normalized_read(x, frame_controls[0], horizon_gains[0], fused=self.fuse_frame_expiry)
@@ -712,6 +736,7 @@ class ConnectionModel(nn.Module):
                 # The first attention site has no outstanding writes.
                 self.horizon_gains = nn.Parameter(torch.zeros(2*config.depth-1, 2, config.width))
         self.compiled_steps = None
+        self.ffn_layer_sums = None
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
             for block in self.blocks:
@@ -780,8 +805,14 @@ class ConnectionModel(nn.Module):
         elif self.config.writer_expiry:
             zero = torch.zeros_like(x)
             x = (x, zero, zero, zero, zero)
+        inner_sources = [] if self.config.ffn_depth_mix else None
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if inner_sources is not None:
+                if i + 1 == self.config.depth:
+                    ve_args['mix_sources'] = tuple(inner_sources)
+                else:
+                    ve_args['return_inner'] = True
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -800,6 +831,12 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
+            if inner_sources is not None:
+                x, aux = x
+                if i + 1 < self.config.depth:
+                    inner_sources.append(aux)
+                elif self.ffn_layer_sums is not None:
+                    self.ffn_layer_sums.add_(aux.sum(dim=(0, 1)))
             if i in self.residual_grad_hooks:
                 block_total = x[0] if has_auxiliary_state else x
                 block_total.register_hook(self.residual_grad_hooks[i])

@@ -27,6 +27,7 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
+                  'vanilla_ffn_depth_mix': 'ffn_depth_mix',
                   'vanilla_frame_write_expiry': 'frame_write_expiry',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
@@ -114,6 +115,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
                       ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=1.15)
+    if recipe == 'vanilla_ffn_depth_mix':
+        if vanilla_value_embeddings or channel_normalized:
+            raise ValueError('FFN depth mix is paired with plain vanilla')
+        source.update(depth_mix_query='final_relu_squared', depth_mix_score='dot/sqrt(ffn_width)',
+                      depth_mix_values='all_relu_squared_including_self', depth_mix_site='final_down_projection')
     if recipe in ('vanilla_frame_transport', 'vanilla_frame_write_expiry'):
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')
