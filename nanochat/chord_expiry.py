@@ -23,7 +23,25 @@ def split_write(force, route, due_two, tau):
     return direction, near.to(force.dtype), (medium * grouped).flatten(-2).to(force.dtype)
 
 
-def expiry_block(block, h, v, queue, cos, sin, kv_cache=None, *, route, gains, read, split):
+def bypass_read(query, queue, gains):
+    short, newest, age_two, age_three, oldest = queue
+    one, four = effective_gains(gains).unbind(0)
+    live_four = (newest.float() + age_two.float()) + (age_three.float() + oldest.float())
+    return (query.float() + one * short.float() + four * live_four).to(query.dtype)
+
+
+def effective_gains(gains):
+    return 2 * gains.tanh()
+
+
+def bypass_parts(force, route):
+    short, conditional, _ = gate_values(force, route)
+    grouped = force.float().unflatten(-1, (route.size(0), -1))
+    medium = (1 - short) * conditional
+    return (short * grouped).flatten(-2).to(force.dtype), (medium * grouped).flatten(-2).to(force.dtype)
+
+
+def expiry_block(block, h, v, queue, cos, sin, kv_cache=None, *, route, gains, read, split, bypass=False):
     for j, site in enumerate((block.attn_residual, block.mlp_residual)):
         q, control = site.read(h, v)
         if gains[j] is not None:
@@ -33,7 +51,13 @@ def expiry_block(block, h, v, queue, cos, sin, kv_cache=None, *, route, gains, r
             force = (attention or block.attn)(q, None, (cos, sin), (-1, 0), kv_cache)
         else:
             force = (block.compiled_mlp or block.mlp)(q)
-        direction, near, last = split(force, route[j], queue[1], site.soft_tau)
-        h, v = site.write(h, v, direction, control, prenormalized=True)
-        queue = (near, queue[2], queue[3], last)
+        if bypass:
+            h, v = site.write(h, v, force, control)
+            if not site.terminal:
+                one, four = split(force, route[j])
+                queue = (one, four, *queue[1:4])
+        else:
+            direction, near, last = split(force, route[j], queue[1], site.soft_tau)
+            h, v = site.write(h, v, direction, control, prenormalized=True)
+            queue = (near, queue[2], queue[3], last)
     return h, v, queue
