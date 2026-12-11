@@ -73,26 +73,17 @@ def future_prediction_mask(ids, bos, horizon):
 
 
 @torch.no_grad()
-def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metrics=None,offset_metrics=None,**forward_options):
+def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metrics=None,**forward_options):
     was_training=model.training
     model.eval()
     total=0.; count=0
     if prediction_metrics is not None:
         mse_sum = torch.zeros((), device='cuda')
         pair_count = torch.zeros((), device='cuda', dtype=torch.long)
-    if offset_metrics is not None:
-        from nanochat.two_tower import SLOTS, future_labels
-        sums = torch.zeros(SLOTS, device='cuda', dtype=torch.float64)
-        counts = torch.zeros(SLOTS, device='cuda', dtype=torch.long)
     limit=len(data.arrays[split]) if max_rows is None else min(max_rows,len(data.arrays[split]))
     for start in range(0,limit,microbatch):
         x,y=data.batch(split,start,min(microbatch,limit-start))
-        if offset_metrics is not None:
-            labels = future_labels(x, y, data.bos_token_id)
-            loss, auxiliary = model.losses(x, y, labels)
-            sums += auxiliary.sum(dim=(0,1), dtype=torch.float64)
-            counts += (labels >= 0).sum(dim=(0,1))
-        elif prediction_metrics is None:
+        if prediction_metrics is None:
             loss=model(x,y,**forward_options)
         else:
             valid = future_prediction_mask(x, data.bos_token_id, model.config.future_latent_horizon)
@@ -103,8 +94,6 @@ def evaluate(model,data,split='dev',microbatch=16,max_rows=None,prediction_metri
     model.train(was_training)
     if prediction_metrics is not None:
         prediction_metrics['prediction_mse'] = (mse_sum / pair_count.clamp_min(1)).item()
-    if offset_metrics is not None:
-        offset_metrics.update(ce=(sums/counts.clamp_min(1)).tolist(), count=counts.tolist())
     return total/count,count
 
 
@@ -157,13 +146,6 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
         current, probes = lookahead.prepare_step(model, data, step, rows, microbatch)
     else:
         probes = historical.probes(model) if historical is not None else None
-    tower_aux = getattr(model.config, 'two_tower_lambda', None) == 1
-    if tower_aux:
-        from nanochat.two_tower import future_labels
-        current = data.batch('train',step*rows,rows)
-        labels = future_labels(*current,data.bos_token_id)
-        auxiliary_count = (labels >= 0).sum().clamp_min(1)
-        ntp_total = torch.zeros_like(total)
     if prediction_weight is not None:
         if alignment is not None or masked_batch is not None:
             raise ValueError('Future latent prediction expects ordinary packed NTP')
@@ -188,14 +170,6 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
                     embeddings = model.wte(x)
                     delta = alignment.perturbation(model, x, y, embeddings, probes)
                     options['input_embeddings'] = (embeddings + delta).to(embeddings.dtype)
-                if tower_aux:
-                    ntp, auxiliary = model.losses(x,y,labels[start:start+microbatch])
-                    ntp_part = ntp/(rows//microbatch)
-                    loss = ntp_part + auxiliary.sum()/auxiliary_count
-                    loss.backward()
-                    ntp_total += ntp_part.detach()
-                    total += loss.detach()
-                    continue
                 if prediction_weight is not None:
                     valid = valid_pairs[start:start+microbatch]
                     ntp, aux_sum = model.future_latent_losses(x, y, valid)
@@ -236,8 +210,6 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
                         loss = F.cross_entropy(logits[mask[sl]], labels, reduction='sum') / valid
                         loss.backward()
             total += loss.detach()
-    if tower_aux and prediction_metrics is not None:
-        prediction_metrics.update(ntp_ce=ntp_total.item(), future_ce=(total-ntp_total).item())
     if prediction_weight is not None and prediction_metrics is not None:
         prediction_metrics.update(ntp_ce=ce_total.item(), prediction_mse=aux_total.item())
     # Preserve nanochat's lack of clipping, but stop before a nonfinite update.

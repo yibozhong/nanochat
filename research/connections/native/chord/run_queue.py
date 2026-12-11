@@ -80,8 +80,6 @@ def train_args(s, *, smoke=False):
     flags = [] if not warm else [
         '--procedural-task', warm['task'], '--procedural-input-length', str(warm['length']),
         '--procedural-tokens', str(2*BATCH_TOKENS if smoke else warm['tokens'])]
-    if s.get('two_tower_lambda') is not None:
-        flags += ['--two-tower-lambda', str(s['two_tower_lambda'])]
     if s.get('channel_normalized_attention'):
         flags += ['--attention-kernel', 'channel_normalized']
     if s['recipe'] in VANILLA_TRIALS:
@@ -127,9 +125,6 @@ def preflight(s, directory):
     channel_normalized = bool(s.get('channel_normalized_attention'))
     chord_expiry = s['recipe'] in CHORD_EXPIRY_RECIPES
     bypass = s['recipe'] == 'chord_expiry_bypass'
-    if s.get('two_tower_lambda') is not None:
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', '-s', 'tests/test_two_tower.py'],
-                       env=env, check=True, timeout=1800)
     if chord_expiry:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', f"tests/test_{s['recipe']}.py"],
                        env=env, check=True, timeout=900)
@@ -175,8 +170,7 @@ def preflight(s, directory):
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='residual-smoke-') as tmp:
         out = Path(tmp)
         paired_run = bool(lookahead_strength) or future_prediction or channel_normalized or bool(vanilla_trial) or chord_expiry
-        tower = s.get('two_tower_lambda') is not None
-        nsteps = 40 if paired_run else (8 if tower else 4)
+        nsteps = 40 if paired_run else 4
         args = [*train_args(s, smoke=True), '--output-dir', tmp, '--steps', str(nsteps), '--run-id', 'smoke-'+s['run_id']]
         first_stop = 1 if s.get('procedural') else 2
         first = subprocess.run([*args, '--check-zero-init-gradients', '--segment-steps', str(first_stop)],
@@ -214,21 +208,6 @@ def preflight(s, directory):
         assert config['logging_backend'] == 'local' and config['actual_attention_backend'] == backend
         report = dict(source=s, first_gradients=read(out/'first-gradients.json'), gpu=config['gpu'],
                       step_losses=[r['loss'] for r in rows], resumed_at=2, final_dev_ce=summary['final_dev_ce'])
-        if tower:
-            # Same-device throughput reference, with separate weights and no W&B run.
-            from statistics import median
-            ctrl = expiry_control(s, 'vanilla_baseline')
-            control_dir = out/'vanilla'
-            save(Path('source.json'), ctrl)
-            subprocess.run([*train_args(ctrl, smoke=True), '--steps', str(nsteps), '--output-dir',
-                            str(control_dir), '--run-id', 'vanilla-smoke-'+s['run_id']],
-                           env=env, check=True, timeout=2400)
-            save(Path('source.json'), s)
-            base = [json.loads(line) for line in (control_dir/'steps.jsonl').read_text().splitlines()]
-            report['paired_tokens_per_second'] = {name:BATCH_TOKENS/median(row['seconds'] for row in trace[4:])
-                                                  for name, trace in [('tower',rows),('vanilla',base)]}
-            report['peak_allocated_bytes'] = summary['peak_allocated_bytes']
-            print('TWO_TOWER_PREFLIGHT', json.dumps(report['paired_tokens_per_second']), flush=True)
         if paired_run:
             control = out/'vanilla'
             control_source = dict(s, lookahead_strength=0., future_latent_lambda=None, channel_normalized_attention=False)
