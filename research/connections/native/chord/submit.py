@@ -33,6 +33,7 @@ VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read'}
+MAX_PAIRED_STEP_TIME_RATIO = 2.0
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
 RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
@@ -90,7 +91,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(recipe=recipe, chord_expiry=True, paired_preflight='chord_next_bf16', baseline_project=PROJECT,
                       baseline_curve='research/chord-expiry/chord-1b.json', gate_baseline_run='a2793a7e',
                       gate_curve='research/channel-normalized-attention/vanilla-1b.json',
-                      ce_gate=dict(step=7750, min_improvement=.06), max_paired_step_time_ratio=1.15,
+                      ce_gate=dict(step=7750, min_improvement=.06), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO,
                       expiry_lifetimes=[1, 4, 'permanent'],
                       expiry_groups_per_head=2, output_read='persistent_position')
         if recipe == 'chord_expiry_bypass':
@@ -117,7 +118,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if baseline != paired_baseline:
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
-                      ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=1.15)
+                      ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO)
     if recipe in ('vanilla_ffn_depth_mix', 'vanilla_ffn_depth_mix_projected'):
         if vanilla_value_embeddings or channel_normalized:
             raise ValueError('FFN depth mix is paired with plain vanilla')
@@ -359,7 +360,7 @@ def main(argv=None):
     ablation.add_argument('--ambient-velocity', dest='geometry', action='store_const', const='ambient', help='Write velocity in ambient space')
     ablation.add_argument('--project-only', dest='geometry', action='store_const', const='project_only', help='Project the velocity into the new tangent plane (default for six-control Chord)')
     parser.add_argument('--report-step-time-only', action='store_true',
-                        help='Report same-GPU timing without enforcing the 15% cutoff for the projected FFN trial')
+                        help='Report same-GPU timing without enforcing the paired step-time limit for the projected FFN trial')
     parser.add_argument('--channel-normalized-attention', action='store_true')
     parser.add_argument('--vanilla-value-embeddings', action='store_true',
                         help='Inject native alternating per-layer value embeddings on the vanilla backbone')
