@@ -157,7 +157,7 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,mask
         current, probes = lookahead.prepare_step(model, data, step, rows, microbatch)
     else:
         probes = historical.probes(model) if historical is not None else None
-    tower_aux = model.config.two_tower_lambda == 1
+    tower_aux = getattr(model.config, 'two_tower_lambda', None) == 1
     if tower_aux:
         from nanochat.two_tower import future_labels
         current = data.batch('train',step*rows,rows)
