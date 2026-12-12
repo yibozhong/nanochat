@@ -321,7 +321,7 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
-            'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
+            'vanilla_source_channel', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
             'vanilla_ffn_depth_mix', 'vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_expiry_bypass', 'chord_token_sphere_only', 'chord_token_lookahead_only',

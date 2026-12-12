@@ -49,6 +49,14 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             mix_flops += 2*batch*t*depth*c.ffn_width  # per-source squared RMS reduction
         ve_component['ffn_depth_mix'] = mix_flops
         ve_flops += mix_flops
+    if getattr(c, 'source_channel', False):
+        # One code per input, temporary attention output and completed block.
+        # Two reads per block, four iterations of marginal and KL reductions.
+        r = 2*depth
+        entries = 2*sum(range(2, depth+2))
+        extra = batch*t*((r+1)*(2*r+3)*d + entries*(2*d+4*5*r))
+        ve_component['source_channel'] = extra
+        ve_flops += extra
     forward=projections+head+attention+ve_flops
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
@@ -279,10 +287,12 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         channel_denominator = attention//2
         forward += gate_projection + channel_denominator
         ve_component.update(channel_gate_projection=gate_projection, channel_denominator=channel_denominator)
-    return dict(estimated_forward_flops=forward,estimated_training_flops=3*forward,
+    return dict(estimated_forward_flops=forward,
+        estimated_training_flops=3*forward,
         components_forward=dict(backbone_projections=projections,vocab_head=head,
             attention=attention, **ve_component),
         **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters) if ve_layers or expiry_parameters or frame_parameters else {}),
+        **(dict(additional_parameters=2*d*depth) if getattr(c, 'source_channel', False) else {}),
         **(dict(additional_parameters=2*c.ffn_width) if getattr(c, 'ffn_depth_mix_learned_query', False) else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')

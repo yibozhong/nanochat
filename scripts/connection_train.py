@@ -192,6 +192,7 @@ def main():
     p.add_argument('--ffn-depth-mix-learned-query', action='store_true', default=None)
     p.add_argument('--ffn-depth-mix-projected', action='store_true', default=None)
     p.add_argument('--ffn-depth-mix', action='store_true', default=None)
+    p.add_argument('--source-channel', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
@@ -259,6 +260,8 @@ def main():
         a.ffn_depth_mix_learned_query = bool(a.resume and state['config'].get('ffn_depth_mix_learned_query'))
     if a.ffn_depth_mix is None:
         a.ffn_depth_mix = a.ffn_depth_mix_projected or a.ffn_depth_mix_learned_query or bool(a.resume and state['config'].get('ffn_depth_mix'))
+    if a.source_channel is None:
+        a.source_channel = bool(a.resume and state['config'].get('source_channel'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
     if a.writer_expiry is None:
@@ -269,7 +272,8 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
-    c=ConnectionConfig(**shape, ffn_depth_mix_learned_query=a.ffn_depth_mix_learned_query,
+    c=ConnectionConfig(**shape, source_channel=a.source_channel,
+                       ffn_depth_mix_learned_query=a.ffn_depth_mix_learned_query,
                        ffn_depth_mix_projected=a.ffn_depth_mix_projected,
                        ffn_depth_mix=a.ffn_depth_mix, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
@@ -337,6 +341,10 @@ def main():
         p.error('Learned FFN query differs from the submission manifest')
     if a.formal_training and c.ffn_depth_mix != (source.get('model_variant') in ('ffn_depth_mix','ffn_depth_mix_projected','ffn_depth_mix_learned_query')):
         p.error('Final FFN depth mix differs from the submission manifest')
+    if a.formal_training and c.source_channel != (source.get('model_variant') == 'source_channel'):
+        p.error('Source channel differs from the submission manifest')
+    if c.source_channel and source.get('channel') != dict(outputs=16, rounds=4, clip=6., rms_floor=0.05, read="sender_posterior"):
+        p.error('Invalid source channel specification')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
         p.error('Frame transport differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry')):
@@ -431,7 +439,10 @@ def main():
         actual_attention_backend='channel_normalized_triton' if a.attention_kernel=='channel_normalized' else actual_attention_backend,
         explicit_portability_gate=os.environ.get('NANOCHAT_MHC_TEST_PORTABILITY')=='1',
         parameters=sum(p.numel() for p in model.parameters()),
-        residual_mixing=(c.residual_mode if c.residual_mode != 'vanilla' else
+        attention_rule='original' if c.source_channel else c.attention_kernel,
+        ffn_rule='original',
+        residual_mixing=('source_channel' if c.source_channel else
+                         c.residual_mode if c.residual_mode != 'vanilla' else
                          'sinkhorn' if a.variant=='mhc' else
                          'unconstrained_raw' if a.variant=='mhc_no_sinkhorn' else
                          'local_channel_unconstrained_raw' if a.variant=='mhc_channel_no_sinkhorn' else
@@ -602,6 +613,30 @@ def main():
             run_id=run_id,step=step,dev_ce=dev,data_manifest=data.manifest),ckpt/'best.pt')
     layer_metrics = {}
     def evaluate_dev():
+        if c.source_channel and step in (7750, a.steps):
+            sums = torch.zeros(2*c.depth, 5, device=model.cos.device)
+            model.channel_sums = sums
+            try:
+                dev, count = evaluate(model, data, microbatch=a.microbatch)
+            finally:
+                model.channel_sums = None
+            stats = sums / count
+            assert torch.isfinite(stats).all()
+            checks = dict(step=step, tokens=step*BATCH_TOKENS, dev_tokens=count, full=dev,
+                          layers=dict(initial_mi=stats[:, 0].tolist(), final_mi=stats[:, 1].tolist(),
+                                      capacity_gap_bound=stats[:, 2].tolist(),
+                                      posterior_tv=stats[:, 3].tolist(), prior_tv=stats[:, 4].tolist()))
+            try:
+                for mode in ('plain', 'flat', 'direct', 'past', 'entropy', 'eight'):
+                    model.channel_mode = mode
+                    ce, n = evaluate(model, data, microbatch=a.microbatch)
+                    assert n == count and math.isfinite(ce)
+                    checks[mode] = ce
+            finally:
+                model.channel_mode = 'full'
+            json_write(out/f'channel-{step}.json', checks)
+            print('CHANNEL_DEV', json.dumps(checks), flush=True)
+            return dev, count
         if not c.ffn_depth_mix:
             return evaluate(model, data, microbatch=a.microbatch)
         sums = torch.zeros(c.depth, device=model.cos.device)

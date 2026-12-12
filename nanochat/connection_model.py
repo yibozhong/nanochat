@@ -89,6 +89,7 @@ class ConnectionConfig:
     ffn_depth_mix: bool = False
     ffn_depth_mix_projected: bool = False
     ffn_depth_mix_learned_query: bool = False
+    source_channel: bool = False
 
     def __post_init__(self):
         if self.ffn_depth_mix_projected and not self.ffn_depth_mix:
@@ -132,6 +133,12 @@ class ConnectionConfig:
             raise ValueError('nGPT weight projection is supported with ngpt_hbformer')
         if self.residual_projection_init is None:
             self.residual_projection_init = 'normal' if hbformer or lookahead else 'zero'
+        if self.source_channel and (self.depth != 8 or self.architecture != 'vanilla' or self.width not in (128, 512)
+                or self.variant != 'baseline' or self.residual_mode != 'vanilla'
+                or self.attention_kernel != 'original' or self.residual_projection_init != 'zero'
+                or self.vanilla_value_embeddings or self.writer_expiry or self.frame_transport
+                or self.ffn_depth_mix or self.latent_feedback or self.chord_attnres or self.fused_connection_grad):
+            raise ValueError('The source channel model requires width 128 or 512, eight vanilla blocks and zero output projections')
         if self.residual_projection_init not in ('zero', 'normal'):
             raise ValueError('Unknown residual output projection initialization')
         if not math.isfinite(self.residual_projection_init_std) or self.residual_projection_init_std <= 0:
@@ -597,7 +604,18 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None,
                 expiry_controls=None, horizon_gains=None, frame_controls=None,
-                return_inner=False, mix_sources=None):
+                return_inner=False, mix_sources=None, channel=None):
+        if channel is not None:
+            from nanochat.source_channel import encode, read
+            h, values, codes = x
+            mode, reader, controls, stats = channel
+            attn = self.compiled_attention if kv_cache is None else None
+            a = (attn or self.attention_branch)(h, cos, sin, kv_cache)
+            temp = read((*values, a), (*codes, encode(a, controls)), reader, mode, stats)
+            f = a + (self.compiled_mlp or self.mlp_branch)(temp)
+            values = (*values, f)
+            codes = (*codes, encode(f, controls))
+            return read(values, codes, reader+1, mode, stats), values, codes
         if return_inner or mix_sources is not None:
             x = x + self.attention_branch(x, cos, sin, kv_cache)
             activation = self.mlp.output_features(norm(x))
@@ -681,6 +699,10 @@ class ConnectionModel(nn.Module):
             raise ValueError('Use build_connection_model for native nanochat')
         self.config = config
         self.residual_grad_hooks = {}
+        if config.source_channel:
+            self.channel_mode = 'full'
+            self.channel_controls = nn.Parameter(torch.zeros(2*config.depth, config.width))
+            self.channel_sums = None
         native = GPTConfig(sequence_len=config.sequence_length, vocab_size=config.vocab_size,
             n_layer=config.depth, n_head=config.heads, n_kv_head=config.heads,
             n_embd=config.width, window_pattern='L')
@@ -792,7 +814,7 @@ class ConnectionModel(nn.Module):
             self.expiry_readout = torch.compile(self.expiry_readout, dynamic=False, fullgraph=True)
         self.value_embeds.to(dtype=dtype)
         self.cos = self.cos.to(dtype); self.sin = self.sin.to(dtype)
-        if compile_blocks and self.config.variant in ('baseline', 'skip_scale'):
+        if compile_blocks and self.config.variant in ('baseline', 'skip_scale') and not self.config.source_channel:
             self.compiled_steps = [torch.compile(b.forward, dynamic=False, fullgraph=True) for b in self.blocks]
         elif compile_blocks:
             # NVIDIA TE supplies its own kernels and custom backward.
@@ -816,9 +838,15 @@ class ConnectionModel(nn.Module):
         if self.config.variant not in ('baseline', 'skip_scale'):
             x = expand_streams(x, self.config.streams)
         cos, sin = self.cos[:, start:start+x.shape[1]], self.sin[:, start:start+x.shape[1]]
-        has_auxiliary_state = self.config.writer_expiry or self.config.frame_transport
+        channel = self.config.source_channel and self.channel_mode != 'plain'
+        if channel and self.channel_mode not in ('full', 'flat', 'direct', 'past', 'entropy', 'eight'):
+            raise ValueError(f'Unknown source channel mode {self.channel_mode}')
+        has_auxiliary_state = self.config.writer_expiry or self.config.frame_transport or channel
         states = [] if return_layers else None
-        if self.config.frame_transport:
+        if channel:
+            from nanochat.source_channel import encode
+            x = (x, (x,), (encode(x, self.channel_controls),))
+        elif self.config.frame_transport:
             from nanochat.frame_transport import initial_frame
             x = initial_frame(x)
             if self.config.writer_expiry:
@@ -830,6 +858,8 @@ class ConnectionModel(nn.Module):
         inner_sources = [] if self.config.ffn_depth_mix else None
         for i, b in enumerate(self.blocks):
             ve_args = {}
+            if channel:
+                ve_args['channel'] = (self.channel_mode, 2*i, self.channel_controls, self.channel_sums)
             if inner_sources is not None:
                 if i + 1 == self.config.depth:
                     ve_args['mix_sources'] = tuple(inner_sources)
@@ -864,7 +894,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if self.config.frame_transport:
+        if channel or self.config.frame_transport:
             x = x[0]
         elif self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -943,6 +973,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
                 or (c.ffn_depth_mix_learned_query and name.startswith('depth_attention.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
+    if c.source_channel:
+        routing.append(model.channel_controls)
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry or c.chord_expiry:

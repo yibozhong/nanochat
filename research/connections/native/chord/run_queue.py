@@ -174,6 +174,7 @@ def preflight(s, directory):
             if vanilla_trial:
                 control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
                 control_source.pop('ce_gate', None)
+                control_source.pop('channel', None)
                 save(Path('source.json'), control_source)
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
@@ -229,6 +230,17 @@ def preflight(s, directory):
                     assert layer_stats['step'] == nsteps and len(layer_stats['mean_weights']) == shape['depth']
                     assert math.isclose(sum(layer_stats['mean_weights']), 1., abs_tol=1e-5)
                     report['mean_dev_layer_weights'] = layer_stats['mean_weights']
+                elif vanilla_trial == 'source_channel':
+                    extra = 2*d*shape['depth']
+                    assert shape['source_channel'] and shape['architecture'] == 'vanilla'
+                    assert config['residual_mixing'] == 'source_channel'
+                    assert config['attention_rule'] == 'original' and config['ffn_rule'] == 'original'
+                    assert not shape['vanilla_value_embeddings'] and shape['variant'] == 'baseline'
+                    assert config['compute_estimate']['additional_parameters'] == extra
+                    report['channel_checks'] = read(out/'channel-40.json')
+                    assert report['channel_checks']['step'] == nsteps
+                    assert all(math.isfinite(report['channel_checks'][k]) for k in ('plain', 'flat', 'direct', 'past', 'entropy', 'eight'))
+                    assert report['channel_checks']['full'] == summary['final_dev_ce']
                 elif vanilla_trial == 'frame_write_expiry':
                     assert shape['frame_transport'] and shape['writer_expiry'] and shape['expiry_horizon_read']
                     assert not shape['vanilla_value_embeddings']
