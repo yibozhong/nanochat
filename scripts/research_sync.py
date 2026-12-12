@@ -225,6 +225,9 @@ def local_record(job, archive, cache):
         row.update(url=f'{group}/configs/{rid}.json')
         if row['status'] == '已完成':
             row['wandb_state'] = 'local_archive'
+    elif job.get('stopped') and folder is not None and (folder/'REPORT.md').is_file():
+        # A retired run may retain just a local summary after W&B cleanup.
+        row['url'] = f'{group}/REPORT.md'
     return row
 
 

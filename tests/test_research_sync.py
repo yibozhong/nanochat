@@ -126,6 +126,17 @@ class ReportsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync.local_record(dict(job, source=dict(src, commit='other')), root, root)
 
+    def test_stopped_run_without_remote_or_curve_links_to_local_summary(self):
+        src = dict(run_id='trial', run_name='test', group='study', steps=STEPS,
+                   batch_tokens=BATCH_TOKENS, wandb_project=PROJECT)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'study').mkdir()
+            (root/'study/REPORT.md').write_text('<!-- sync:summary-only -->')
+            row = sync.local_record(dict(source=src, stopped=True), root, root)
+            self.assertEqual((row['status'], row['url']), ('主动终止', 'study/REPORT.md'))
+            self.assertIsNone(row['final_ce'])
+
     def test_matching_and_closed_group_review(self):
         end = STEPS*BATCH_TOKENS
         self.assertEqual(end,1_000_013_824)
