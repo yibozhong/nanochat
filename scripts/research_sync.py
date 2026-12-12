@@ -134,7 +134,8 @@ def history(run, cache, refresh):
         if isinstance(token, (float, int)) and token >= 0 and int(token) == token and isinstance(ce, (int,float)) and math.isfinite(ce):
             points[int(token)] = ce
     if terminal and points.get(stamp[1]) is not None and math.isclose(points[stamp[1]],stamp[2],abs_tol=2e-6):
-        atomic(path, json.dumps(dict(stamp=stamp, points=sorted(points.items()))))
+        performance = {k: summary.get(k) for k in ('training_seconds', 'peak_allocated_bytes', 'estimated_training_flops')}
+        atomic(path, json.dumps(dict(stamp=stamp, points=sorted(points.items()), performance=performance)))
     return points
 
 
@@ -185,6 +186,48 @@ def remove_quarter_stops(runs, root, jobs):
     return removed
 
 
+def local_record(job, archive, cache):
+    """A scheduler entry alone must not replace a previously verified curve or config."""
+    src = job['source']
+    rid, group, name = src['run_id'], src['group'], src['run_name']
+    cfg, points, summary = {'source': src}, {}, {}
+    folder = archive/group if archive is not None else None
+    if folder is not None:
+        path = folder/'configs'/f'{rid}.json'
+        if path.is_file():
+            saved = json.loads(path.read_text())
+            pinned = saved.get('source', {})
+            keys = ('run_id', 'group', 'plan', 'commit', 'wandb_project', 'steps', 'batch_tokens')
+            if any(pinned.get(k) != src.get(k) for k in keys):
+                raise ValueError(f'{rid}: saved source differs from the job')
+            cfg = saved
+        if (folder/'curves.csv').is_file():
+            with (folder/'curves.csv').open() as handle:
+                points = {int(p['tokens']): float(p['validation_ce']) for p in csv.DictReader(handle)
+                          if p['run_id'] == rid}
+    # history() caches a terminal stamp only after matching the final validation point.
+    snapshot = cache/(rid+'.json')
+    ad = job.get('ad', {})
+    terminal = not ad or (ad.get('JobStatus') == 4 and not ad.get('ExitBySignal') and ad.get('ExitCode') == 0)
+    if (terminal and snapshot.is_file() and cfg.get('comparison_protocol') and not job.get('stopped')
+            and not job.get('training_failed') and not job.get('suite_wait')):
+        saved = json.loads(snapshot.read_text())
+        _, tokens, ce = saved['stamp']
+        cached = dict(saved['points'])
+        if (tokens == src['steps']*src['batch_tokens'] and max(cached, default=None) == tokens
+                and math.isclose(cached[tokens], ce, abs_tol=2e-6)
+                and all(t in cached and math.isclose(v, cached[t], abs_tol=2e-6) for t,v in points.items())):
+            points = cached
+            summary.update(saved.get('performance', {}))
+            summary.update(complete=True, training_tokens=tokens, final_dev_ce=ce)
+    row = make_record(rid, name, group, '', cfg, summary, points, job)
+    if points:
+        row.update(url=f'{group}/configs/{rid}.json')
+        if row['status'] == '已完成':
+            row['wandb_state'] = 'local_archive'
+    return row
+
+
 def fetch(jobs, cache, refresh=False, *, archive=None):
     import wandb
     local = scheduler_states(jobs)
@@ -197,9 +240,8 @@ def fetch(jobs, cache, refresh=False, *, archive=None):
         points = history(run, cache, refresh)
         records.append(make_record(run.id, run.name, run.group, run.state, run.config, run.summary,
                                    points, local.pop(run.id, {})))
-    for rid, job in local.items():
-        s = job['source']
-        records.append(make_record(rid, s['run_name'], s['group'], '', {'source':s}, {}, {}, job))
+    for job in local.values():
+        records.append(local_record(job, archive, cache))
     return sorted(records, key=lambda r: (r['group'], r['name'], r['run_id']))
 
 

@@ -98,6 +98,34 @@ class ReportsTest(unittest.TestCase):
                     sync.update_block(report, '', 'invalid')
                 self.assertEqual(report.read_text(), original + malformed)
 
+    def test_missing_remote_preserves_local_curve_and_requires_terminal_evidence(self):
+        end = STEPS*BATCH_TOKENS
+        src = dict(run_id='trial', run_name='test', group='study', plan='job', commit='version',
+                   steps=STEPS, batch_tokens=BATCH_TOKENS, wandb_project=PROJECT)
+        job = dict(source=src, ad=dict(JobStatus=4, ExitCode=0))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'study/configs').mkdir(parents=True)
+            cfg = record('trial', 'self', {0:10, end:3.5}, complete=True)['config']
+            cfg['source'] = src
+            (root/'study/configs/trial.json').write_text(json.dumps(cfg))
+            (root/'study/curves.csv').write_text('run_id,tokens,validation_ce\ntrial,0,10\nother,10,9\n')
+            r = sync.local_record(job, root, root)
+            self.assertEqual((r['curve'],r['config'],r['final_ce']), ({0:10.},cfg,None))
+            cache = dict(stamp=[12,end,3.5], points=[[0,10],[end,3.5]], performance={'training_seconds':100})
+            (root/'trial.json').write_text(json.dumps(cache))
+            r = sync.local_record(job, root, root)
+            self.assertEqual((r['status'],r['wandb_state'],r['final_ce'],r['tokens_per_second']),
+                             ('已完成','local_archive',3.5,end/100))
+            for override in (dict(stopped=True), dict(ad=dict(JobStatus=2)), dict(training_failed=True),
+                             dict(ad=dict(JobStatus=4, ExitCode=1)), dict(ad=dict(JobStatus=3))):
+                self.assertIsNone(sync.local_record(dict(job, **override), root, root)['final_ce'])
+            cache['stamp'][-1] = 3.4
+            (root/'trial.json').write_text(json.dumps(cache))
+            self.assertIsNone(sync.local_record(job, root, root)['final_ce'])
+            with self.assertRaises(ValueError):
+                sync.local_record(dict(job, source=dict(src, commit='other')), root, root)
+
     def test_matching_and_closed_group_review(self):
         end = STEPS*BATCH_TOKENS
         self.assertEqual(end,1_000_013_824)
