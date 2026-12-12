@@ -84,6 +84,20 @@ class ReportsTest(unittest.TestCase):
         self.assertAlmostEqual(archive['e1579b8b']['delta_ce'], 0.002750217914581299)
         self.assertAlmostEqual(archive['aa44a2d7']['delta_ce'], 0.010261118412017822)
 
+    def test_initialize_manual_report_once_and_protect_malformed_sections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)/'REPORT.md'
+            original = '# 标题\n\n预登记与手工备注。'
+            report.write_text(original)
+            sync.update_block(report, '', 'first')
+            sync.update_block(report, '', 'second')
+            self.assertEqual(report.read_text(), f'{original}\n\n{sync.BEGIN}\n\nsecond\n\n{sync.END}\n')
+            for malformed in [sync.BEGIN, sync.END, sync.END+sync.BEGIN, sync.BEGIN*2+sync.END]:
+                report.write_text(original + malformed)
+                with self.assertRaises(ValueError):
+                    sync.update_block(report, '', 'invalid')
+                self.assertEqual(report.read_text(), original + malformed)
+
     def test_matching_and_closed_group_review(self):
         end = STEPS*BATCH_TOKENS
         self.assertEqual(end,1_000_013_824)

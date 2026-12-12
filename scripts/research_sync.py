@@ -55,7 +55,10 @@ def table(columns, rows):
 
 def update_block(path, initial, text):
     doc = path.read_text() if path.exists() else initial
-    if doc.count(BEGIN) != 1 or doc.count(END) != 1:
+    # A preregistered study may contain only the handwritten protocol before its first run.
+    if path.name == 'REPORT.md' and BEGIN not in doc and END not in doc:
+        doc += f'\n\n{BEGIN}\n{END}\n'
+    if doc.count(BEGIN) != 1 or doc.count(END) != 1 or doc.index(BEGIN) > doc.index(END):
         raise ValueError(f'{path}: automatic section markers missing or duplicated')
     left, rest = doc.split(BEGIN)
     _, right = rest.split(END)
