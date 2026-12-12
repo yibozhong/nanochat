@@ -20,11 +20,11 @@ class QuarterRunDeletion(unittest.TestCase):
         (self.jobs/'trial').mkdir(parents=True)
         source = dict(run_id='trial1', wandb_project=PROJECT, group='candidate', formal_training=True,
                       baseline_run='vanilla', plan='trial', batch_tokens=32768,
-                      ce_gate=dict(step=7750, min_improvement=0.06))
+                      ce_gate=dict(step=7750, min_improvement=0.05))
         self.run = Mock(id='trial1', group='candidate', config={'source': source}, summary={'complete': False})
         (folder/'configs/trial1.json').write_text(json.dumps({'source': source}))
         self.fact = dict(run_id='trial1', group='candidate', step=7750, tokens=253952000, baseline_run='vanilla',
-                         baseline_ce=3.72, validation_ce=3.71, improvement=3.72-3.71, min_improvement=0.06)
+                         baseline_ce=3.72, validation_ce=3.71, improvement=3.72-3.71, min_improvement=0.05)
         with (self.root/'quarter-stops.csv').open('w') as f:
             writer = csv.DictWriter(f, fieldnames=self.fact)
             writer.writeheader()

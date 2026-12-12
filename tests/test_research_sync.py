@@ -504,6 +504,7 @@ class ReportsTest(unittest.TestCase):
                     s=json.loads(manifest)
                     runs = run_queue.manifest_runs(s, s['run_id'], recipe)
                     if recipe in launcher.CHORD_EXPIRY_RECIPES:
+                        self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.05))
                         self.assertEqual(s['model_args'], launcher.chord_args('chord_next_bf16') + ['--' + recipe.replace('_','-')])
                         self.assertEqual((s['baseline_run'], s['gate_baseline_run']), ('7337b20d', 'a2793a7e'))
                     if recipe in (*launcher.VANILLA_TRIALS, *launcher.CHORD_EXPIRY_RECIPES):
@@ -515,7 +516,7 @@ class ReportsTest(unittest.TestCase):
                             projections = ['Q', 'K', 'V', 'O'] if recipe == 'vanilla_ffn_depth_mix_projected' else []
                             self.assertEqual(s['depth_mix_projections'], projections)
                         else:
-                            self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.06))
+                            self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.05))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
                     if recipe in ('vanilla_writer_expiry_no_ve', 'vanilla_expiry_horizon_read', 'vanilla_frame_write_expiry'):

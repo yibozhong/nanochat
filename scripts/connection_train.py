@@ -15,7 +15,7 @@ import time
 import uuid
 
 import torch
-from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, PROJECT, STEPS, training_run
+from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, PROJECT, QUARTER_MIN_IMPROVEMENT, STEPS, training_run
 
 from nanochat.connection_model import ARCHIVED_VANILLA_TRIALS, CONNECTION_VARIANTS, ConnectionConfig, build_connection_model, optimizer_for, schedule
 from nanochat.packed_training import PackedData, seed_all, evaluate, train_step, snapshot, atomic_save, restore_rng, json_write
@@ -494,7 +494,9 @@ def main():
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']
         # The submission freezes the threshold, including the 0.03 used by older runs.
-        assert gate_step == 7750 and gate_step < a.steps and ce_gate['min_improvement'] in (0.03, 0.06)
+        assert gate_step == 7750 and gate_step < a.steps
+        # Resumed runs keep their original manifest.
+        assert ce_gate['min_improvement'] in (0.03, QUARTER_MIN_IMPROVEMENT, 0.06)
         gate_reference = baseline_ce[gate_step * BATCH_TOKENS]
         gate_baseline = source['baseline_run']
         if c.vanilla_value_embeddings:

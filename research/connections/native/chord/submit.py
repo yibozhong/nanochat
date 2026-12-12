@@ -15,7 +15,7 @@ HOME = Path.home()
 STAGING = Path('/staging/y') / HOME.name
 ASSETS = HOME / 'nanochat-runtime-assets'
 sys.path.insert(0, str(REPO))
-from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, ENTITY, PROJECT, STEPS
+from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, ENTITY, PROJECT, QUARTER_MIN_IMPROVEMENT, STEPS
 from nanochat.research_protocol import validate_identity
 
 CHORD_ARGS = {
@@ -92,7 +92,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(recipe=recipe, chord_expiry=True, paired_preflight='chord_next_bf16', baseline_project=PROJECT,
                       baseline_curve='research/chord-expiry/chord-1b.json', gate_baseline_run='a2793a7e',
                       gate_curve='research/channel-normalized-attention/vanilla-1b.json',
-                      ce_gate=dict(step=7750, min_improvement=.06), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO,
+                      ce_gate=dict(step=7750, min_improvement=QUARTER_MIN_IMPROVEMENT), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO,
                       expiry_lifetimes=[1, 4, 'permanent'],
                       expiry_groups_per_head=2, output_read='persistent_position')
         if recipe == 'chord_expiry_bypass':
@@ -119,7 +119,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if baseline != paired_baseline:
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
-                      ce_gate=dict(step=7750, min_improvement=0.06), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO)
+                      ce_gate=dict(step=7750, min_improvement=QUARTER_MIN_IMPROVEMENT), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO)
     if recipe in ('vanilla_ffn_depth_mix', 'vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query'):
         if vanilla_value_embeddings or channel_normalized:
             raise ValueError('FFN depth mix is paired with plain vanilla')
