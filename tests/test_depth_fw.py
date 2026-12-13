@@ -5,6 +5,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from nanochat.connection_cost import model_cost
 from nanochat.connection_model import ConnectionConfig, build_connection_model
 from nanochat.depth_fw import _NS
 from nanochat.engine import KVCache
@@ -84,7 +85,22 @@ def test_unrolled_meta_gradients(recompute):
     oracle = torch.autograd.grad(expected.sum(), params)
     for (name, _), g, ref in zip(model.named_parameters(), grads, oracle):
         torch.testing.assert_close(g, ref, atol=1e-8, rtol=1e-7, msg=lambda m: name + ' ' + m)
-    assert dict(zip(map(id, params), grads))[id(model.fw.controls.weight)].abs().sum() > 0
+        if name == 'fw.controls.weight':
+            assert g.abs().sum() > 0
+
+
+def test_single_full_backbone_pass_and_cost():
+    model = small_model()
+    lengths = []
+    for block in model.blocks:
+        block.register_forward_pre_hook(lambda _, args: lengths.append(args[0].size(1)))
+    tokens = torch.randint(31, (2, 8))
+    model(tokens, tokens.roll(-1, 1)).backward()
+    assert lengths == [8, 8, 8]
+    cost = model_cost(model.config, batch=2)
+    assert cost['additional_parameters'] == sum(p.numel() for p in model.fw.parameters())
+    assert cost['components_forward']['inner_head_vjp'] == 2*2*6*16*31
+    assert cost['estimated_forward_flops'] == sum(cost['components_forward'].values())
 
 
 @torch.inference_mode()

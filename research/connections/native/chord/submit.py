@@ -204,7 +204,9 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(model_args=flags, model_variant='channel_normalized' if channel_normalized else variant)
         if recipe == 'depth_fw':
             flags.append('--depth-fw')
-            source.update(model_variant='depth_fw', microbatch=4, depth_fw_chunk=256, depth_fw_hidden=1344)
+            source.update(model_variant='depth_fw', depth_fw_chunk=256, depth_fw_hidden=1344,
+                          depth_fw_heads=1, depth_fw_init_rank=64, depth_fw_inner_lr=.001,
+                          depth_fw_muon_steps=5, depth_fw_meta_gradient='full')
         if recipe in VANILLA_TRIALS:
             source['model_variant'] = VANILLA_TRIALS[recipe]
     return source

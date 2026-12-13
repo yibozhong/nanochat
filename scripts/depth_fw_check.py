@@ -66,7 +66,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--data-dir', default='../data')
-    parser.add_argument('--microbatch', type=int, default=4)
+    parser.add_argument('--microbatch', type=int, default=16)
     a = parser.parse_args()
     configure_attention('fa2')
     torch.backends.cuda.matmul.allow_tf32 = False
