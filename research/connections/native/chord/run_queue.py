@@ -111,7 +111,7 @@ def preflight(s, directory):
     channel_normalized = bool(s.get('channel_normalized_attention'))
     chord_expiry = s['recipe'] in CHORD_EXPIRY_RECIPES
     bypass = s['recipe'] == 'chord_expiry_bypass'
-    if chord_expiry:
+    if chord_expiry or s['recipe'] == 'depth_fw':
         subprocess.run([sys.executable, '-m', 'pytest', '-q', f"tests/test_{s['recipe']}.py"],
                        env=env, check=True, timeout=900)
     vanilla_trial = VANILLA_TRIALS.get(s['recipe'])

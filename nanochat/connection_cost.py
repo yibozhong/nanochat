@@ -48,6 +48,22 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         ve_component['source_channel'] = extra
         ve_flops += extra
     forward=projections+head+attention+ve_flops
+    if getattr(c, 'depth_fw', False):
+        f, chunk = c.depth_fw_hidden, c.depth_fw_chunk
+        updates = (t - 1) // chunk
+        one = 2*batch*depth*d*f
+        rank = min(d, 64)
+        parts = dict(backbone_projections=projections, vocab_head=head, attention=attention,
+                     fw_init=4*rank*d*f, fw_controls=2*batch*t*depth*d*4,
+                     fw_read=3*t*one, fw_vjp=4*chunk*updates*one,
+                     inner_head_vjp=2*batch*updates*chunk*d*c.vocab_size,
+                     fw_muon=3*5*batch*updates*(4*d*d*f + 2*d**3))
+        forward = sum(parts.values())
+        return dict(estimated_forward_flops=forward, estimated_training_flops=3*forward,
+                    components_forward=parts, fast_state_elements_per_sequence=3*d*f,
+                    additional_parameters=2*rank*(d+f) + d*f + 9*d + 4,
+                    accounting='Matrix FLOPs including the online VJP and five Muon steps per write. '
+                               'Backward estimated at 2x. Excludes elementwise ops, recomputation and outer optimizer.')
     if c.residual_mode != 'vanilla':
         # Matrix-only reference plus residual multiply/add/reduction arithmetic.
         # Normalized mode: target norm (3d-1), target-h (d), HB (5d), hidden norm (3d-1).

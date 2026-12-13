@@ -95,8 +95,17 @@ class ConnectionConfig:
     expiry_horizon_read: bool = False
     frame_transport: bool = False
     source_channel: bool = False
+    depth_fw: bool = False
+    depth_fw_chunk: int = 256
+    depth_fw_hidden: int = 1344
 
     def __post_init__(self):
+        if self.depth_fw and (self.depth_fw_chunk <= 0 or self.depth_fw_hidden < self.width
+                or self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.source_channel or self.writer_expiry or self.frame_transport
+                or self.vanilla_value_embeddings or self.latent_feedback or self.chord_attnres):
+            raise ValueError('Depth FW needs plain vanilla, a positive chunk and hidden >= width')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -626,6 +635,8 @@ def _widen_chord_ffns(blocks, config):
 class ConnectionModel(nn.Module):
     def __init__(self, config):
         super().__init__()
+        if config.depth_fw and type(self) is ConnectionModel:
+            raise ValueError('Use build_connection_model for depth FW')
         if config.residual_mode != 'vanilla' and type(self) is ConnectionModel:
             raise ValueError('Use build_connection_model for momentum residuals')
         if config.variant in ('attnres','attnres_scale'):
@@ -899,6 +910,10 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         routing.extend(model.stream_head.parameters())
     if c.variant in ('attnres','attnres_scale') or c.chord_attnres:
         routing.extend(model.residual_parameters())
+    if c.depth_fw:
+        fw = model.fw
+        matrices.extend([*fw.left, *fw.right, fw.down])
+        routing.extend([fw.in_gain, fw.scale, fw.shift, fw.out_gain, fw.query, *fw.controls.parameters()])
     if routing:
         groups.append(dict(kind='adamw', params=routing, lr=.008*batch_scale*width_scale,
                            betas=(.8, .96), eps=1e-10, weight_decay=0.))
@@ -914,7 +929,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
             lr=.02*batch_scale, momentum=.95, ns_steps=5, beta2=.9, weight_decay=wd))
     ids = [id(p) for g in groups for p in g['params']]
     assert len(ids) == len(set(ids)) and set(ids) == {id(p) for p in model.parameters()}
-    if c.residual_mode != 'vanilla' or c.variant in ('mhc_channel_no_sinkhorn', 'scaled_hc', 'scaled_hc_all', 'attnres_scale'):
+    if c.depth_fw or c.residual_mode != 'vanilla' or c.variant in ('mhc_channel_no_sinkhorn', 'scaled_hc', 'scaled_hc_all', 'attnres_scale'):
         # Like native.setup_optimizer: the unchanged compiled AdamW function
         # specializes once per routing shape/dtype. Local generators introduce
         # two extra tensor ranks; this is a compiler cache budget, not an LR or
@@ -935,6 +950,9 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
 
 
 def build_connection_model(config):
+    if config.depth_fw:
+        from nanochat.depth_fw import DepthFWModel
+        return DepthFWModel(config)
     if config.architecture == 'native':
         from nanochat.native_connection_model import NativeConnectionModel
         return NativeConnectionModel(config)

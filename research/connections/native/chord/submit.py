@@ -43,7 +43,7 @@ VANILLA_TRIALS = {**VE_TRIALS,
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
+RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', 'depth_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -202,6 +202,9 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if recipe == 'mhc':
             flags = (HERE/'mhc.args').read_text().splitlines()
         source.update(model_args=flags, model_variant='channel_normalized' if channel_normalized else variant)
+        if recipe == 'depth_fw':
+            flags.append('--depth-fw')
+            source.update(model_variant='depth_fw', microbatch=4, depth_fw_chunk=256, depth_fw_hidden=1344)
         if recipe in VANILLA_TRIALS:
             source['model_variant'] = VANILLA_TRIALS[recipe]
     return source

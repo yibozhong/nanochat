@@ -189,6 +189,8 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
+    p.add_argument('--depth-fw', action='store_true', default=None,
+                   help='Post-backbone single-head SwiGLU fast weights, chunk 256')
     p.add_argument('--source-channel', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -251,6 +253,8 @@ def main():
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
+    if a.depth_fw is None:
+        a.depth_fw = bool(a.resume and state['config'].get('depth_fw'))
     if a.source_channel is None:
         a.source_channel = bool(a.resume and state['config'].get('source_channel'))
     if a.frame_transport is None:
@@ -263,7 +267,7 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
-    c=ConnectionConfig(**shape, source_channel=a.source_channel,
+    c=ConnectionConfig(**shape, depth_fw=a.depth_fw, source_channel=a.source_channel,
                        frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
@@ -324,6 +328,8 @@ def main():
     project = state['source'].get('wandb_project', 'nanochat') if a.formal_training and a.resume else PROJECT
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and c.depth_fw != (source.get('model_variant') == 'depth_fw'):
+        p.error('Depth FW differs from the submission manifest')
     if a.formal_training and c.source_channel != (source.get('model_variant') == 'source_channel'):
         p.error('Source channel differs from the submission manifest')
     if c.source_channel and source.get('channel') != dict(outputs=16, rounds=4, clip=6., rms_floor=0.05, read="sender_posterior"):
@@ -424,7 +430,8 @@ def main():
         parameters=sum(p.numel() for p in model.parameters()),
         attention_rule='original' if c.source_channel else c.attention_kernel,
         ffn_rule='original',
-        residual_mixing=('source_channel' if c.source_channel else
+        residual_mixing=('depth_fw' if c.depth_fw else
+                         'source_channel' if c.source_channel else
                          c.residual_mode if c.residual_mode != 'vanilla' else
                          'sinkhorn' if a.variant=='mhc' else
                          'unconstrained_raw' if a.variant=='mhc_no_sinkhorn' else
@@ -440,7 +447,8 @@ def main():
                    'Arc matrix updates + native AdamW' if a.matrix_optimizer == 'arc' else
                    'native MuonAdamW; connector AdamW at native unembedding LR, no decay'),
         optimizer_groups=initial_groups,
-        loss='full-token full-vocabulary CCE; no gradient filtering',
+        loss=('full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw else
+              'full-token full-vocabulary CCE; no gradient filtering'),
         references='research/connections/references.json')
     if a.chord_kernel != 'current':
         config['chord_kernel'] = a.chord_kernel
