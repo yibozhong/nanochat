@@ -93,7 +93,7 @@ def test_single_full_backbone_pass_and_cost():
     model = small_model()
     lengths = []
     for block in model.blocks:
-        block.register_forward_pre_hook(lambda _, args: lengths.append(args[0].size(1)))
+        block.attn.c_q.register_forward_pre_hook(lambda _, args: lengths.append(args[0].size(1)))
     tokens = torch.randint(31, (2, 8))
     model(tokens, tokens.roll(-1, 1)).backward()
     assert lengths == [8, 8, 8]
