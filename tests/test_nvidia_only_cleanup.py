@@ -29,6 +29,8 @@ def test_checkpoint_config_migration_and_removed_options():
 
 @pytest.mark.parametrize(('field', 'label'), [('depth_coalescence', 'Depth coalescence'), ('depth_area', 'Depth area'),
     ('secant_bracket', 'Secant bracket'), ('arc_interval', 'Arc interval'), ('residual_admission', 'Residual admission'),
+    ('ffn_depth_mix', 'ffn_depth_mix'), ('ffn_depth_mix_projected', 'ffn_depth_mix_projected'),
+    ('ffn_depth_mix_learned_query', 'ffn_depth_mix_learned_query'),
     ('depth_regression', 'depth_regression'), ('depth_slope_values', 'depth_slope_values'),
     ('lexical_depth_observation', 'lexical_depth_observation'), ('lexical_signature_values', 'lexical_signature_values')])
 def test_retired_depth_checkpoint_metadata(field, label):

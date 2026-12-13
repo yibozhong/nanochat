@@ -39,16 +39,6 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             frame_cost += batch*t*(sites*(4*d+2*groups)-4*d)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
-    if getattr(c, 'ffn_depth_mix', False):
-        # Per token: depth dot products and a depth-weighted sum, with FMA counted as two.
-        mix_flops = 4*batch*t*depth*c.ffn_width
-        if c.ffn_depth_mix_projected:
-            # Shared K over all layers; Q, head-wise V and O once per token.
-            mix_flops += 2*batch*t*(depth+3)*c.ffn_width**2
-        if c.ffn_depth_mix_learned_query:
-            mix_flops += 2*batch*t*depth*c.ffn_width  # per-source squared RMS reduction
-        ve_component['ffn_depth_mix'] = mix_flops
-        ve_flops += mix_flops
     if getattr(c, 'source_channel', False):
         # One code per input, temporary attention output and completed block.
         # Two reads per block, four iterations of marginal and KL reductions.
@@ -293,6 +283,5 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             attention=attention, **ve_component),
         **(dict(value_embedding_parameters=ve_parameters, additional_parameters=ve_parameters+expiry_parameters+frame_parameters) if ve_layers or expiry_parameters or frame_parameters else {}),
         **(dict(additional_parameters=2*d*depth) if getattr(c, 'source_channel', False) else {}),
-        **(dict(additional_parameters=2*c.ffn_width) if getattr(c, 'ffn_depth_mix_learned_query', False) else {}),
         accounting='FMA=2 FLOPs; allowed attention pairs, not masked dense-kernel execution. Backward approximated as2x consumed forward matrix FLOPs. Excludes softmax/norm/activation/optimizer/recomputation and is not measured hardware FLOPs.',
         memory_note='Actual training peak VRAM must be measured separately.')

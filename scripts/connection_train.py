@@ -15,7 +15,7 @@ import time
 import uuid
 
 import torch
-from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, PROJECT, QUARTER_MIN_IMPROVEMENT, STEPS, training_run
+from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, PROJECT, QUARTER_MIN_IMPROVEMENT, QUARTER_STEP, STEPS, passes_quarter_gate, training_run
 
 from nanochat.connection_model import ARCHIVED_VANILLA_TRIALS, CONNECTION_VARIANTS, ConnectionConfig, build_connection_model, optimizer_for, schedule
 from nanochat.packed_training import PackedData, seed_all, evaluate, train_step, snapshot, atomic_save, restore_rng, json_write
@@ -189,9 +189,6 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
-    p.add_argument('--ffn-depth-mix-learned-query', action='store_true', default=None)
-    p.add_argument('--ffn-depth-mix-projected', action='store_true', default=None)
-    p.add_argument('--ffn-depth-mix', action='store_true', default=None)
     p.add_argument('--source-channel', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -254,12 +251,6 @@ def main():
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
-    if a.ffn_depth_mix_projected is None:
-        a.ffn_depth_mix_projected = bool(a.resume and state['config'].get('ffn_depth_mix_projected'))
-    if a.ffn_depth_mix_learned_query is None:
-        a.ffn_depth_mix_learned_query = bool(a.resume and state['config'].get('ffn_depth_mix_learned_query'))
-    if a.ffn_depth_mix is None:
-        a.ffn_depth_mix = a.ffn_depth_mix_projected or a.ffn_depth_mix_learned_query or bool(a.resume and state['config'].get('ffn_depth_mix'))
     if a.source_channel is None:
         a.source_channel = bool(a.resume and state['config'].get('source_channel'))
     if a.frame_transport is None:
@@ -273,9 +264,7 @@ def main():
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
     c=ConnectionConfig(**shape, source_channel=a.source_channel,
-                       ffn_depth_mix_learned_query=a.ffn_depth_mix_learned_query,
-                       ffn_depth_mix_projected=a.ffn_depth_mix_projected,
-                       ffn_depth_mix=a.ffn_depth_mix, frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
+                       frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
@@ -335,12 +324,6 @@ def main():
     project = state['source'].get('wandb_project', 'nanochat') if a.formal_training and a.resume else PROJECT
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
-    if a.formal_training and c.ffn_depth_mix_projected != (source.get('model_variant') == 'ffn_depth_mix_projected'):
-        p.error('Projected FFN depth mix differs from the submission manifest')
-    if a.formal_training and c.ffn_depth_mix_learned_query != (source.get('model_variant') == 'ffn_depth_mix_learned_query'):
-        p.error('Learned FFN query differs from the submission manifest')
-    if a.formal_training and c.ffn_depth_mix != (source.get('model_variant') in ('ffn_depth_mix','ffn_depth_mix_projected','ffn_depth_mix_learned_query')):
-        p.error('Final FFN depth mix differs from the submission manifest')
     if a.formal_training and c.source_channel != (source.get('model_variant') == 'source_channel'):
         p.error('Source channel differs from the submission manifest')
     if c.source_channel and source.get('channel') != dict(outputs=16, rounds=4, clip=6., rms_floor=0.05, read="sender_posterior"):
@@ -505,7 +488,7 @@ def main():
         assert config['actual_attention_backend'] == reference['protocol']['attention']
         gate_step = ce_gate['step']
         # The submission freezes the threshold, including the 0.03 used by older runs.
-        assert gate_step == 7750 and gate_step < a.steps
+        assert gate_step == QUARTER_STEP and gate_step < a.steps
         # Resumed runs keep their original manifest.
         assert ce_gate['min_improvement'] in (0.03, QUARTER_MIN_IMPROVEMENT, 0.06)
         gate_reference = baseline_ce[gate_step * BATCH_TOKENS]
@@ -611,9 +594,8 @@ def main():
     def save_best(dev):
         atomic_save(dict(model=model.state_dict(),config=asdict(c),protocol=protocol,source=source,
             run_id=run_id,step=step,dev_ce=dev,data_manifest=data.manifest),ckpt/'best.pt')
-    layer_metrics = {}
     def evaluate_dev():
-        if c.source_channel and step in (7750, a.steps):
+        if c.source_channel and step in (QUARTER_STEP, a.steps):
             sums = torch.zeros(2*c.depth, 5, device=model.cos.device)
             model.channel_sums = sums
             try:
@@ -637,31 +619,15 @@ def main():
             json_write(out/f'channel-{step}.json', checks)
             print('CHANNEL_DEV', json.dumps(checks), flush=True)
             return dev, count
-        if not c.ffn_depth_mix:
-            return evaluate(model, data, microbatch=a.microbatch)
-        sums = torch.zeros(c.depth, device=model.cos.device)
-        model.ffn_layer_sums = sums
-        try:
-            dev, count = evaluate(model, data, microbatch=a.microbatch)
-        finally:
-            model.ffn_layer_sums = None
-        means = (sums / count).tolist()
-        if not math.isclose(sum(means), 1., abs_tol=1e-5) or not all(v >= 0 for v in means):
-            raise FloatingPointError(f'Invalid validation layer weights: {means}')
-        layer_metrics.update({f'dev/ffn_attention_layer_{i}': v for i, v in enumerate(means, start=1)})
-        json_write(out/'ffn-layer-weights.json', dict(step=step, dev_tokens=count, mean_weights=means))
-        return dev, count
+        return evaluate(model, data, microbatch=a.microbatch)
 
     def dev_metrics(dev):
-        metrics={'dev/ce':dev, **layer_metrics}
+        metrics={'dev/ce':dev}
         if step*BATCH_TOKENS in baseline_ce:
             paired_ce = baseline_ce[step*BATCH_TOKENS]
             label = 'chord' if c.chord_expiry else 'vanilla'
             metrics.update({f'dev/{label}_ce': paired_ce, f'dev/ce_minus_{label}': dev-paired_ce})
             print(f'PAIRED_DEV step={step} ce={dev:.8f} {label}={paired_ce:.8f} delta={dev-paired_ce:+.8f}', flush=True)
-        if c.ffn_depth_mix_projected and a.formal_training and step == 7750:
-            unprojected = source['projection_free_7750_ce']
-            metrics.update({'dev/projection_free_ce': unprojected, 'dev/ce_minus_projection_free': dev-unprojected})
         if step*BATCH_TOKENS in vanilla_gate_curve:
             vanilla_ce = vanilla_gate_curve[step*BATCH_TOKENS]
             metrics.update({'dev/vanilla_ce': vanilla_ce, 'dev/ce_minus_vanilla': dev-vanilla_ce})
@@ -767,7 +733,7 @@ def main():
                         best=dev;save_best(dev)
                     run.log(dict(step=step,tokens=step*32768,**dev_metrics(dev),**{'dev/tokens':dev_tokens}))
                     if ce_gate and step == gate_step:
-                        passed = dev <= gate_reference - ce_gate['min_improvement']
+                        passed = passes_quarter_gate(dev, gate_reference, ce_gate['min_improvement'])
                         decision = dict(run_id=run_id, step=step, tokens=step*BATCH_TOKENS,
                             validation_ce=dev, baseline_run=gate_baseline, baseline_ce=gate_reference,
                             delta=dev-gate_reference, min_improvement=ce_gate['min_improvement'], passed=passed)

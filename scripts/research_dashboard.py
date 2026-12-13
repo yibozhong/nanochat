@@ -72,10 +72,13 @@ def empty(message):
 
 def render(root, groups, ranked, reviewed, synced_at=None, overview_notes=''):
     topics, reports, boards, active, archive = [], [], [], [], []
-    topic_links = {(root/g/'REPORT.md').resolve():g for g in groups}
+    topic_links = {(root/g/'REPORT.md').resolve():g for g in groups if (root/g/'REPORT.md').is_file()}
     titles, findings = {}, {}
     for group, rows in sorted(groups.items()):
         folder = root/group
+        if not (folder/'REPORT.md').is_file():
+            findings[group] = '已归档至 failure.md'
+            continue
         doc = (folder/'REPORT.md').read_text()
         heading = re.search(r'^# (.+)$',doc,re.M)
         title = titles[group] = heading[1] if heading else group
@@ -102,6 +105,11 @@ def render(root, groups, ranked, reviewed, synced_at=None, overview_notes=''):
         md = mistune.create_markdown(renderer=ReportHTML(root, [], topic_links), plugins=['table'])
         topics.append('<div class="prose">'+md(overview_notes)+'</div>')
 
+    def topic_link(group):
+        if group not in titles:
+            return esc(group)
+        return f'<a href="#topic-{esc(group)}">{esc(titles[group])}</a>'
+
     worse = set()
     for cohort, rows in sorted(ranked.items()):
         first = rows[0]
@@ -111,7 +119,7 @@ def render(root, groups, ranked, reviewed, synced_at=None, overview_notes=''):
         for i,r in enumerate(rows,1):
             if r['delta_ce'] > 0:
                 worse.add(r['run_id'])
-            entries.append([str(i),esc(r['name']),f'<a href="#topic-{esc(r["group"])}">{esc(titles[r["group"]])}</a>',
+            entries.append([str(i),esc(r['name']),topic_link(r['group']),
                             ce(r['final_ce']),ce(r['delta_ce']),esc(r['baseline_run'])])
         boards.append(f'<h3>{esc(context)}</h3><p class="meta">{first["target_tokens"]:,} tokens · 协议 {esc(cohort)}</p>'
                       +grid(['排名','配置','研究问题','最终 CE','ΔCE','基线 ID'],entries))
@@ -119,7 +127,7 @@ def render(root, groups, ranked, reviewed, synced_at=None, overview_notes=''):
     interrupted = {'失败','主动终止','已中断'}
     for group, rows in sorted(groups.items()):
         for r in rows:
-            title = f'<a href="#topic-{esc(group)}">{esc(titles[group])}</a>'
+            title = topic_link(group)
             name = f'<strong>{esc(r["name"])}</strong><small>{title}</small>'
             status = r['status']
             if status != '已完成' and status not in interrupted:
@@ -150,7 +158,7 @@ def render(root, groups, ranked, reviewed, synced_at=None, overview_notes=''):
     flat = [r for rows in groups.values() for r in rows]
     updated = f'最近同步 <time>{esc(synced_at)}</time>' if synced_at else ''
     return Template(Path(__file__).with_name('research_dashboard.html').read_text()).substitute(
-        updated=updated, topic_count=len(groups), run_count=len(flat),
+        updated=updated, topic_count=len(reports), run_count=len(flat),
         running_count=sum(r['status']=='运行中' for r in flat),
         overview=''.join(topics) or empty('尚未登记研究方向。'),
         leaderboard=''.join(boards) or empty('暂无同时完成预算的配置与配对基线。'),

@@ -15,9 +15,17 @@ HOME = Path.home()
 STAGING = Path('/staging/y') / HOME.name
 ASSETS = HOME / 'nanochat-runtime-assets'
 sys.path.insert(0, str(REPO))
-from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, ENTITY, PROJECT, QUARTER_MIN_IMPROVEMENT, STEPS
+from nanochat.experiment_logging import BATCH_TOKENS, CHECKPOINT_INTERVAL_SECONDS, ENTITY, PROJECT, QUARTER_MIN_IMPROVEMENT, QUARTER_STEP, STEPS
 from nanochat.research_protocol import validate_identity
 
+# Check and ship the same pinned inputs. Reports, dashboards and past results stay on the AP.
+TRAINING_INPUTS = (
+    'nanochat', 'scripts', 'tests', 'pyproject.toml', 'uv.lock', 'LICENSE',
+    'research/baselines', 'research/connections/references.json',
+    'research/connections/runtime', 'research/connections/toolchain',
+    'research/connections/*.py', 'research/connections/*.args', 'research/connections/*.sh',
+    'research/connections/*LICENSE*', ':(exclude)research/connections/archive',
+)
 CHORD_ARGS = {
     'chord_scalar_bf16': HERE.parents[1] / 'ngpt/chord_scalar.args',
     'chord_next_bf16': HERE.parents[1] / 'ngpt/chord_next.args',
@@ -28,14 +36,12 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
 VE_TRIALS = {'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_source_channel': 'source_channel',
-                  'vanilla_ffn_depth_mix': 'ffn_depth_mix',
-                  'vanilla_ffn_depth_mix_learned_query': 'ffn_depth_mix_learned_query',
-                  'vanilla_ffn_depth_mix_projected': 'ffn_depth_mix_projected',
                   'vanilla_frame_write_expiry': 'frame_write_expiry',
                   'vanilla_frame_transport': 'frame_transport',
                   'vanilla_writer_expiry_no_ve': 'writer_expiry',
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read'}
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
+VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
 RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
@@ -81,9 +87,7 @@ def chord_args(recipe, velocity_init=None, geometry=None, zero_mu=False):
     return flags
 
 
-def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, channel_normalized=False, report_step_time_only=False):
-    if report_step_time_only and recipe != 'vanilla_ffn_depth_mix_projected':
-        raise ValueError('The optional timing override applies to the projected FFN depth mix')
+def make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init=None, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, channel_normalized=False):
     if recipe in CHORD_EXPIRY_RECIPES:
         if (baseline != '7337b20d' or velocity_init or geometry or zero_mu or depth_study_layers or
                 vanilla_value_embeddings or channel_normalized):
@@ -91,9 +95,9 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source = make_source('chord_next_bf16', key, steps, group, name, baseline, commit, data)
         source['model_args'].append('--' + recipe.replace('_', '-'))
         source.update(recipe=recipe, chord_expiry=True, paired_preflight='chord_next_bf16', baseline_project=PROJECT,
-                      baseline_curve='research/chord-expiry/chord-1b.json', gate_baseline_run='a2793a7e',
-                      gate_curve='research/channel-normalized-attention/vanilla-1b.json',
-                      ce_gate=dict(step=7750, min_improvement=QUARTER_MIN_IMPROVEMENT), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO,
+                      baseline_curve='research/baselines/chord-1b.json', gate_baseline_run='a2793a7e',
+                      gate_curve=VANILLA_CURVE,
+                      ce_gate=dict(step=QUARTER_STEP, min_improvement=QUARTER_MIN_IMPROVEMENT), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO,
                       expiry_lifetimes=[1, 4, 'permanent'],
                       expiry_groups_per_head=2, output_read='persistent_position')
         if recipe == 'chord_expiry_bypass':
@@ -114,36 +118,18 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     if channel_normalized:
         source.update(channel_normalized_attention=True, baseline_project=PROJECT)
         if baseline == 'a2793a7e':
-            source['baseline_curve'] = 'research/channel-normalized-attention/vanilla-1b.json'
+            source['baseline_curve'] = VANILLA_CURVE
     if recipe in VANILLA_TRIALS:
         paired_baseline = 'ff02097b' if recipe in VE_TRIALS else 'a2793a7e'
         if baseline != paired_baseline:
             raise ValueError(f'This recipe pairs with {paired_baseline}')
-        source.update(baseline_project=PROJECT, baseline_curve='research/channel-normalized-attention/vanilla-1b.json',
-                      ce_gate=dict(step=7750, min_improvement=QUARTER_MIN_IMPROVEMENT), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO)
+        source.update(baseline_project=PROJECT, baseline_curve=VANILLA_CURVE,
+                      ce_gate=dict(step=QUARTER_STEP, min_improvement=QUARTER_MIN_IMPROVEMENT), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO)
     if recipe == 'vanilla_source_channel':
         if vanilla_value_embeddings or channel_normalized:
             raise ValueError('The source channel model is paired with plain vanilla')
         source.update(channel=dict(outputs=16, rounds=4, clip=6., rms_floor=0.05, read="sender_posterior"),
                       vanilla_value_embeddings=False)
-    if recipe in ('vanilla_ffn_depth_mix', 'vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query'):
-        if vanilla_value_embeddings or channel_normalized:
-            raise ValueError('FFN depth mix is paired with plain vanilla')
-        source.update(depth_mix_query='final_relu_squared', depth_mix_score='dot/sqrt(ffn_width)',
-                      depth_mix_values='all_relu_squared_including_self', depth_mix_site='final_down_projection')
-    if recipe == 'vanilla_ffn_depth_mix_learned_query':
-        source.pop('ce_gate')
-        source.update(depth_mix_query='learned_shared_across_tokens_and_layers',
-                      depth_mix_score='dot(query, RMSNorm(activation))', depth_mix_heads=1,
-                      depth_mix_width=2048, depth_mix_projections=[], depth_mix_query_std=.02,
-                      depth_mix_norm_eps=1e-5, quarter_ce_early_stop=False, speed_gate_mode='enforce')
-    if recipe == 'vanilla_ffn_depth_mix_projected':
-        source.pop('ce_gate')
-        source.update(projection_free_control='81ac1b10', projection_free_7750_ce=3.7294198870658875,
-                      depth_mix_heads=4, depth_mix_width=2048,
-                      depth_mix_projections=['Q', 'K', 'V', 'O'], depth_mix_score='nanochat_qk_rms_1.2/sqrt(head_width)',
-                      depth_mix_values='shared_V_all_layers', quarter_ce_early_stop=False,
-                      speed_gate_mode='report_only' if report_step_time_only else 'enforce')
     if recipe in ('vanilla_frame_transport', 'vanilla_frame_write_expiry'):
         if vanilla_value_embeddings:
             raise ValueError('Frame transport is registered without additional embeddings')
@@ -151,8 +137,8 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
                       frame_tau=.05, frame_step_init=.125, frame_angles_radians=[-.35,.35])
     if recipe in VE_TRIALS:
         vanilla_value_embeddings = True
-        source.update(baseline_curve='research/lexical-signature-values/vanilla-ve-1b.json',
-                      gate_baseline_run='a2793a7e', gate_curve='research/channel-normalized-attention/vanilla-1b.json')
+        source.update(baseline_curve='research/baselines/vanilla-ve-1b.json',
+                      gate_baseline_run='a2793a7e', gate_curve=VANILLA_CURVE)
     if recipe == 'vanilla_frame_write_expiry':
         source.update(frame_control='2d390a25', expiry_horizon_control='1c26e3e8',
                       rotation_normalization='full_branch_rms', permanent_readout='first_frame_axis')
@@ -221,7 +207,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     return source
 
 
-def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, channel_normalized=False, report_step_time_only=False):
+def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, geometry=None, zero_mu=False, depth_study_layers=None, vanilla_value_embeddings=False, channel_normalized=False):
     if recipe not in (*RECIPES, *SUITES):
         raise ValueError(f'Unknown active recipe: {recipe}')
     if recipe in VE_TRIALS:
@@ -247,8 +233,6 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
         pinned = state['source']
         if recipe in CHORD_ARGS and pinned.get('model_args') != chord_args(recipe, velocity_init, geometry, zero_mu):
             raise ValueError('This job directory has different Chord controls or initial velocity; choose a distinct --name')
-        if recipe == 'vanilla_ffn_depth_mix_projected' and (pinned['speed_gate_mode'] == 'report_only') != report_step_time_only:
-            raise ValueError('Submitted projected FFN job has a different paired timing policy')
         if pinned.get('model_shape', {}).get('depth') != depth_study_layers:
             raise ValueError('This job directory belongs to another model depth')
         if bool(pinned.get('channel_normalized_attention')) != channel_normalized:
@@ -261,15 +245,12 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
         return
     assert not any((root/marker).exists() for marker in ('submission-intent.json','STOPPED','STOPPED.json'))
     assert not json.loads(run('condor_q', '-constraint', f'{ad_key} == "{key}"', '-json') or '[]')
-    assert not run('git', 'status', '--porcelain', '--', '.', ':(exclude)research/RESULTS.csv',
-                   ':(exclude)research/OVERVIEW.md', ':(exclude)research/*/REPORT.md',
-                   ':(exclude)research/*/curves*.png', ':(exclude)research/*/curves.csv', ':(exclude)research/*/configs/*.json',
-                   ':(exclude)research/LEADERBOARD.md', ':(exclude)research/index.html'), 'Commit training code before creating the archive'
+    assert not run('git', 'status', '--porcelain', '--', *TRAINING_INPUTS), 'Commit training code before creating the archive'
     for d in ('bundles','logs','results'):
         (root/d).mkdir(exist_ok=True)
     bundles = root/'bundles'
     commit = run('git','rev-parse','HEAD')
-    run('git','archive','--prefix=nanochat-src/','-o',str(bundles/'source.tar'),commit)
+    run('git','archive','--prefix=nanochat-src/','-o',str(bundles/'source.tar'),commit,'--',*TRAINING_INPUTS)
     shutil.copy2(HERE/'train.sh', root/'train.sh')
     wheel, = (ASSETS/'bundles').glob('transformer_engine_torch-*.whl')
     (bundles/wheel.name).symlink_to(wheel)
@@ -288,13 +269,13 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
         source = dict(recipe=recipe, run_id=run_id, group=group, run_name=name, baseline_run=baseline, runs=sources)
     else:
         source = make_source(recipe, key, steps, group, name, baseline, commit, data, velocity_init,
-                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, channel_normalized, report_step_time_only)
+                             geometry, zero_mu, depth_study_layers, vanilla_value_embeddings, channel_normalized)
         run_id = source['run_id']
     job_args = f'{run_id} {recipe}'
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe in ('vanilla_source_channel', 'vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query')
+    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe == 'vanilla_source_channel'
                              or depth_study_layers or vanilla_value_embeddings)
     collection = 'nanochat-checkpoints'
     if vanilla_value_embeddings:
@@ -372,8 +353,6 @@ def main(argv=None):
     ablation.add_argument('--parallel-transport', dest='geometry', action='store_const', const='parallel_transport', help='Carry the old velocity along the short great-circle arc before splitting the chord')
     ablation.add_argument('--ambient-velocity', dest='geometry', action='store_const', const='ambient', help='Write velocity in ambient space')
     ablation.add_argument('--project-only', dest='geometry', action='store_const', const='project_only', help='Project the velocity into the new tangent plane (default for six-control Chord)')
-    parser.add_argument('--report-step-time-only', action='store_true',
-                        help='Report same-GPU timing without enforcing the paired step-time limit for the projected FFN trial')
     parser.add_argument('--channel-normalized-attention', action='store_true')
     parser.add_argument('--vanilla-value-embeddings', action='store_true',
                         help='Inject native alternating per-layer value embeddings on the vanilla backbone')
@@ -384,8 +363,6 @@ def main(argv=None):
     parser.add_argument('--baseline-run', required=True, help='nanochat-1b baseline ID or self')
     parser.add_argument('--debug-only', action='store_true', help='Local checks only, without a W&B run')
     args = parser.parse_args(argv)
-    if args.report_step_time_only and args.recipe != 'vanilla_ffn_depth_mix_projected':
-        parser.error('--report-step-time-only applies to the projected FFN depth mix')
     if args.velocity_init and args.recipe not in CHORD_ARGS:
         parser.error('--velocity-init requires an individual six-coefficient Chord recipe')
     steps = 0 if args.debug_only else STEPS
@@ -422,7 +399,7 @@ def main(argv=None):
         submit(args.recipe, root, steps, group, name, baseline, args.velocity_init,
                geometry=args.geometry, zero_mu=args.chord_zero_mu, depth_study_layers=args.depth_study_layers,
                vanilla_value_embeddings=args.vanilla_value_embeddings,
-               channel_normalized=args.channel_normalized_attention, report_step_time_only=args.report_step_time_only)
+               channel_normalized=args.channel_normalized_attention)
 
 
 if __name__ == '__main__':

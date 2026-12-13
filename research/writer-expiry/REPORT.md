@@ -16,7 +16,7 @@ DepthSSD 已在 125M 至 1B 语言模型的预训练中用状态空间方法进�
 
 ## 配对与判据
 
-正式对照普通 VE `ff02097b`，只将相对它的差值解释为到期机制的增量。会话的总改善用无 VE 的普通 vanilla `a2793a7e` 计算。维持 seed 42、FineWeb-Edu packed 2K、8×512、4 头、32,768 tokens/步和 30,518 步预算。GPU 验证逐深度的可见流和永久流是否等价于显式求和，比较梯度、初始 logits、因果前缀、解码缓存、2→40 步断点恢复和同卡第 11–39 步步速。单步时间最多比普通 vanilla 高 15%。第 7,750 步验证 CE 须 ≤3.6979356122；完整预算 ≤3.2626530242 达到保留线，≤3.2089092016 达到约定的 Chord 量级。该终点需要比普通 VE 再改善 0.021632。完整报告包含两条参照的曲线与测试 CE。[VE 曲线](../lexical-signature-values/vanilla-ve-1b.json) · [普通 vanilla 曲线](../channel-normalized-attention/vanilla-1b.json)
+正式对照普通 VE `ff02097b`，只将相对它的差值解释为到期机制的增量。会话的总改善用无 VE 的普通 vanilla `a2793a7e` 计算。维持 seed 42、FineWeb-Edu packed 2K、8×512、4 头、32,768 tokens/步和 30,518 步预算。GPU 验证逐深度的可见流和永久流是否等价于显式求和，比较梯度、初始 logits、因果前缀、解码缓存、2→40 步断点恢复和同卡第 11–39 步步速。单步时间最多比普通 vanilla 高 15%。第 7,750 步验证 CE 须 ≤3.6979356122；完整预算 ≤3.2626530242 达到保留线，≤3.2089092016 达到约定的 Chord 量级。该终点需要比普通 VE 再改善 0.021632。完整报告包含两条参照的曲线与测试 CE。[VE 曲线](../baselines/vanilla-ve-1b.json) · [普通 vanilla 曲线](../baselines/vanilla-1b.json)
 
 ## 关闭 VE 的独立消融
 

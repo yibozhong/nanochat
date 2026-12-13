@@ -16,7 +16,15 @@ from nanochat.nvidia_connections import NvidiaHyperConnection, NvidiaHyperHead, 
 from nanochat.optim import MuonAdamW
 
 CONNECTION_VARIANTS = ('baseline', 'mhc', 'mhc_no_sinkhorn', 'mhc_channel_no_sinkhorn', 'attnres', 'scaled_hc', 'scaled_hc_all', 'skip_scale', 'attnres_scale')
-ARCHIVED_VANILLA_TRIALS = ('depth_regression', 'depth_slope_values', 'lexical_depth_observation', 'lexical_signature_values')
+# Older successful checkpoints serialized inactive experiment flags as False.
+ARCHIVED_VANILLA_TRIALS = (
+    'depth_regression', 'depth_slope_values', 'lexical_depth_observation', 'lexical_signature_values',
+    'expiry_private_kv', 'nested_feature_bounds', 'surface_form_depth', 'readout_inverse_feedback',
+    'prefix_frame_ffn', 'mention_origin', 'secant_bracket', 'residual_admission', 'arc_interval',
+    'depth_area', 'depth_coalescence', 'lexical_affine_values', 'suffix_expert_evidence',
+    'residual_cancellation', 'lexical_residual_rotation', 'ffn_depth_memory', 'ffn_attention_contrast',
+    'ngram_activation_response', 'ffn_depth_mix', 'ffn_depth_mix_projected', 'ffn_depth_mix_learned_query',
+)
 
 
 @dataclass
@@ -86,20 +94,9 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
-    ffn_depth_mix: bool = False
-    ffn_depth_mix_projected: bool = False
-    ffn_depth_mix_learned_query: bool = False
     source_channel: bool = False
 
     def __post_init__(self):
-        if self.ffn_depth_mix_projected and not self.ffn_depth_mix:
-            raise ValueError('Projected FFN depth attention requires FFN depth mixing')
-        if self.ffn_depth_mix_learned_query and (not self.ffn_depth_mix or self.ffn_depth_mix_projected):
-            raise ValueError('The learned FFN query requires depth mixing and is exclusive with projected attention')
-        if self.ffn_depth_mix and (self.architecture != 'vanilla' or self.variant != 'baseline'
-                or self.residual_mode != 'vanilla' or self.vanilla_value_embeddings or self.frame_transport
-                or self.writer_expiry or self.latent_feedback or self.chord_attnres or self.attention_kernel != 'original'):
-            raise ValueError('Final FFN depth mixing requires the plain vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -137,7 +134,7 @@ class ConnectionConfig:
                 or self.variant != 'baseline' or self.residual_mode != 'vanilla'
                 or self.attention_kernel != 'original' or self.residual_projection_init != 'zero'
                 or self.vanilla_value_embeddings or self.writer_expiry or self.frame_transport
-                or self.ffn_depth_mix or self.latent_feedback or self.chord_attnres or self.fused_connection_grad):
+                or self.latent_feedback or self.chord_attnres or self.fused_connection_grad):
             raise ValueError('The source channel model requires width 128 or 512, eight vanilla blocks and zero output projections')
         if self.residual_projection_init not in ('zero', 'normal'):
             raise ValueError('Unknown residual output projection initialization')
@@ -407,41 +404,8 @@ class ConnectionConfig:
         config.pop('future_latent_horizon', None)
         for field in ARCHIVED_VANILLA_TRIALS:
             if config.pop(field, False):
-                raise ValueError(f'{field} checkpoints require their archived trainer revision')
-        if config.pop('expiry_private_kv', False):
-            raise ValueError('Private KV checkpoints require their archived trainer revision')
-        if config.pop('nested_feature_bounds', False):
-            raise ValueError('Nested feature intervals require their archived trainer revision')
-        if config.pop('surface_form_depth', False):
-            raise ValueError('Depth-specific spelling probabilities require their archived trainer revision')
-        if config.pop('readout_inverse_feedback', False):
-            raise ValueError('Inverse-feedback training requires its archived trainer revision')
-        if config.pop('prefix_frame_ffn', False):
-            raise ValueError('Prefix-frame FFN checkpoints require their archived trainer revision')
-        if config.pop('mention_origin', False):
-            raise ValueError('Mention-origin checkpoints require their archived trainer revision')
-        if config.pop('secant_bracket', False):
-            raise ValueError('Secant bracket checkpoints require their archived trainer revision')
-        if config.pop('residual_admission', False):
-            raise ValueError('Residual admission checkpoints require their archived trainer revision')
-        if config.pop('arc_interval', False):
-            raise ValueError('Arc interval checkpoints require their archived trainer revision')
-        if config.pop('depth_area', False):
-            raise ValueError('Depth area checkpoints require their archived trainer revision')
-        if config.pop('depth_coalescence', False):
-            raise ValueError('Depth coalescence checkpoints require their archived trainer revision')
-        if config.pop('lexical_affine_values', False):
-            raise ValueError('Use the archived lexical affine values revision for this checkpoint')
-        if config.pop('suffix_expert_evidence', False):
-            raise ValueError('Use the archived suffix expert revision for this checkpoint')
-        if config.pop('residual_cancellation', False):
-            raise ValueError('Use the archived residual cancellation revision for this checkpoint')
-        if config.pop('lexical_residual_rotation', False):
-            raise ValueError('Use the archived lexical residual rotation revision for this checkpoint')
-        if config.pop('ffn_depth_memory', False):
-            raise ValueError('Use the archived FFN depth memory revision for this checkpoint')
-        if config.pop('ffn_attention_contrast', False):
-            raise ValueError('Use the archived FFN attention contrast revision for this checkpoint')
+                label = field.replace('_', ' ').capitalize()
+                raise ValueError(f'{label} ({field}) checkpoints require their archived trainer revision')
         if config.pop('riemannian_momentum', False) or config.get('residual_dynamics') in ('riemannian', 'sphere'):
             raise ValueError('Checkpoint belongs to the retired sphere residual route; use its archived code')
         # Historical checkpoints predating this field used v0=0. Preserve their
@@ -451,8 +415,6 @@ class ConnectionConfig:
         config.setdefault('chord_velocity_geometry', 'parallel_transport')
         # Never reinterpret an ambient checkpoint as tangent/normalized momentum.
         config.setdefault('ngpt_velocity_mode', 'ambient')
-        if config.pop('ngram_activation_response', False):
-            raise ValueError('N-gram response checkpoints require their pinned trainer revision')
         if config.pop('vocab_gate', False):
             raise ValueError('Checkpoint belongs to the retired vocabulary gate experiment')
         for name in ('vocab_gate_alpha', 'vocab_gate_backend', 'vocab_gate_chunk'):
@@ -515,21 +477,6 @@ class ConnectionConfig:
         return cls(**config)
 
 
-def mix_ffn_activations(sources):
-    """Per-token full-width scaled dot products. Only the small score tensor stacks across depth."""
-    query = sources[-1].float()
-    scores = torch.stack([(query * key.float()).sum(dim=-1) for key in sources], dim=-1)
-    weights = (scores * (query.size(-1) ** -0.5)).softmax(dim=-1)
-    return weighted_ffn_sum(sources, weights), weights
-
-
-def weighted_ffn_sum(sources, weights):
-    mixed = sources[0].float() * weights[..., 0:1]
-    for i in range(1, len(sources)):
-        mixed = mixed + sources[i].float() * weights[..., i:i+1]
-    return mixed.to(sources[-1].dtype)
-
-
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
@@ -544,7 +491,6 @@ class ConnectionBlock(Block):
                                or (config.chord_component_gates and self.residual_mode == 'lookahead_only'))
         self.compiled_attention = self.compiled_mlp = None
         self.fuse_frame_expiry = False
-        self.depth_attention = None
         if config.residual_mode != 'vanilla':
             from nanochat.momentum import residual_update
             self.attn_residual = residual_update(config, fixed_unit_mu=index == 0 and config.fixed_first_attention_mu)
@@ -604,7 +550,7 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None,
                 expiry_controls=None, horizon_gains=None, frame_controls=None,
-                return_inner=False, mix_sources=None, channel=None):
+                channel=None):
         if channel is not None:
             from nanochat.source_channel import encode, read
             h, values, codes = x
@@ -616,17 +562,6 @@ class ConnectionBlock(Block):
             values = (*values, f)
             codes = (*codes, encode(f, controls))
             return read(values, codes, reader+1, mode, stats), values, codes
-        if return_inner or mix_sources is not None:
-            x = x + self.attention_branch(x, cos, sin, kv_cache)
-            activation = self.mlp.output_features(norm(x))
-            if mix_sources is None:
-                return x + self.mlp.c_proj(activation), activation
-            sources = (*mix_sources, activation)
-            if self.depth_attention is None:
-                mixed, weights = mix_ffn_activations(sources)
-            else:
-                mixed, weights = self.depth_attention(sources)
-            return x + self.mlp.c_proj(mixed), weights.detach()
         if frame_controls is not None and expiry_controls is not None:
             from nanochat.frame_write_expiry import normalized_read, write
             query = normalized_read(x, frame_controls[0], horizon_gains[0], fused=self.fuse_frame_expiry)
@@ -773,14 +708,6 @@ class ConnectionModel(nn.Module):
                 # The first attention site has no outstanding writes.
                 self.horizon_gains = nn.Parameter(torch.zeros(2*config.depth-1, 2, config.width))
         self.compiled_steps = None
-        self.ffn_layer_sums = None
-        if config.ffn_depth_mix_projected:
-            # Build after all vanilla weights so the seed-matched backbone stays identical.
-            from nanochat.ffn_depth_attention import FFNDepthAttention
-            self.blocks[-1].depth_attention = FFNDepthAttention(config.ffn_width, config.heads)
-        if config.ffn_depth_mix_learned_query:
-            from nanochat.attention_residuals import FFNActivationReader
-            self.blocks[-1].depth_attention = FFNActivationReader(config.ffn_width)
         if config.attention_kernel == 'channel_normalized':
             # Initialize after the backbone so seed-matched vanilla weights are identical.
             for block in self.blocks:
@@ -855,16 +782,10 @@ class ConnectionModel(nn.Module):
         elif self.config.writer_expiry:
             zero = torch.zeros_like(x)
             x = (x, zero, zero, zero, zero)
-        inner_sources = [] if self.config.ffn_depth_mix else None
         for i, b in enumerate(self.blocks):
             ve_args = {}
             if channel:
                 ve_args['channel'] = (self.channel_mode, 2*i, self.channel_controls, self.channel_sums)
-            if inner_sources is not None:
-                if i + 1 == self.config.depth:
-                    ve_args['mix_sources'] = tuple(inner_sources)
-                else:
-                    ve_args['return_inner'] = True
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -883,12 +804,6 @@ class ConnectionModel(nn.Module):
                 x = checkpoint(fn, x, cos, sin, use_reentrant=False, **ve_args)
             else:
                 x = fn(x, cos, sin, kv_cache, **ve_args)
-            if inner_sources is not None:
-                x, aux = x
-                if i + 1 < self.config.depth:
-                    inner_sources.append(aux)
-                elif self.ffn_layer_sums is not None:
-                    self.ffn_layer_sums.add_(aux.sum(dim=(0, 1)))
             if i in self.residual_grad_hooks:
                 block_total = x[0] if has_auxiliary_state else x
                 block_total.register_hook(self.residual_grad_hooks[i])
@@ -971,7 +886,6 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     for b in model.blocks:
         for name, p in b.named_parameters():
             (routing if '_connection.' in name or name.startswith(('attn_residual.', 'mlp_residual.'))
-                or (c.ffn_depth_mix_learned_query and name.startswith('depth_attention.'))
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.source_channel:
         routing.append(model.channel_controls)

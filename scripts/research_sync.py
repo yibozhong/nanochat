@@ -23,7 +23,7 @@ import time
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from nanochat.experiment_logging import ENTITY, PROJECT
+from nanochat.experiment_logging import ENTITY, PROJECT, passes_quarter_gate
 from scripts.research_dashboard import render as render_dashboard
 
 COLUMNS = ('group name run_id status wandb_state baseline_run protocol_id target_tokens trained_tokens '
@@ -139,6 +139,12 @@ def history(run, cache, refresh):
     return points
 
 
+def evidence_folder(root, group, rid):
+    # A fresh run may reuse a retired group. Look up the particular run's evidence.
+    archived = root/'archive'/group
+    return archived if (archived/'configs'/f'{rid}.json').is_file() else root/group
+
+
 def remove_quarter_stops(runs, root, jobs):
     """Remove only runs with an archived, matched quarter-budget stop receipt."""
     index = root/'quarter-stops.csv'
@@ -157,7 +163,7 @@ def remove_quarter_stops(runs, root, jobs):
                 or run.summary.get('complete') is True
                 or (run.summary.get('tokens') or 0) > int(fact['tokens'])):
             raise ValueError(f'{run.id}: remote run disagrees with archived gate result')
-        folder = root/fact['group']
+        folder = evidence_folder(root, fact['group'], run.id)
         cfg = json.loads((folder/'configs'/f'{run.id}.json').read_text())['source']
         if (cfg['run_id'], cfg['group'], cfg['wandb_project'], cfg['plan']) != (
                 run.id, run.group, PROJECT, source.get('plan')):
@@ -172,7 +178,8 @@ def remove_quarter_stops(runs, root, jobs):
                 or stop['baseline_run'] != fact['baseline_run'] or cfg.get('gate_baseline_run', cfg['baseline_run']) != fact['baseline_run']
                 or stop['validation_ce'] != ce or stop['baseline_ce'] != baseline
                 or stop['min_improvement'] != threshold or gate['min_improvement'] != threshold
-                or threshold <= 0 or not baseline - ce < threshold
+                or not all(map(math.isfinite, (ce, baseline, threshold)))
+                or threshold <= 0 or passes_quarter_gate(ce, baseline, threshold)
                 or not math.isclose(baseline - ce, float(fact['improvement']), abs_tol=1e-12)):
             raise ValueError(f'{run.id}: local receipt does not confirm the archived gate failure')
         with (folder/'curves.csv').open() as handle:
@@ -191,7 +198,7 @@ def local_record(job, archive, cache):
     src = job['source']
     rid, group, name = src['run_id'], src['group'], src['run_name']
     cfg, points, summary = {'source': src}, {}, {}
-    folder = archive/group if archive is not None else None
+    folder = evidence_folder(archive, group, rid) if archive is not None else None
     if folder is not None:
         path = folder/'configs'/f'{rid}.json'
         if path.is_file():
@@ -222,9 +229,12 @@ def local_record(job, archive, cache):
             summary.update(complete=True, training_tokens=tokens, final_dev_ce=ce)
     row = make_record(rid, name, group, '', cfg, summary, points, job)
     if points:
-        row.update(url=f'{group}/configs/{rid}.json')
+        if folder is not None:
+            row['url'] = str((folder/'configs'/f'{rid}.json').relative_to(archive))
         if row['status'] == '已完成':
             row['wandb_state'] = 'local_archive'
+    elif job.get('stopped') and archive and (archive/'failure.md').is_file() and not (archive/group/'REPORT.md').exists():
+        row['url'] = f'failure.md#idea-{group}'
     elif job.get('stopped') and folder is not None and (folder/'REPORT.md').is_file():
         # A retired run may retain just a local summary after W&B cleanup.
         row['url'] = f'{group}/REPORT.md'
@@ -384,7 +394,7 @@ OVERVIEW = '''# Nanochat 1B 研究总览
 
 正式研究使用 [nanochat-1b](https://wandb.ai/yibozhong657-none/nanochat-1b)。默认从零、seed 42，使用同一 packed 数据，30,518 步 × 32,768 tokens。
 
-[每日看板](index.html) · [实验总表](RESULTS.csv) · [同协议排名](LEADERBOARD.md) · [实验规范](../AGENTS.md)
+[成功记录](INSIGHTS.md) · [每日看板](index.html) · [实验总表](RESULTS.csv) · [同协议排名](LEADERBOARD.md) · [实验规范](../AGENTS.md)
 
 ## 研究方向与状态
 
@@ -393,7 +403,7 @@ OVERVIEW = '''# Nanochat 1B 研究总览
 
 ## 核心发现与待验证问题
 
-上方按方向汇总已复核的结论和待验证问题。首次实验前可打开对应 REPORT 查看假设、对照和判据。
+上方按方向汇总已复核的结论和待验证问题。
 '''
 
 
@@ -446,7 +456,7 @@ def include_archived_runs(records, root, *, index=None):
         job = dict(stopped='stop_reason' in fact, stop_reason=fact.get('stop_reason'))
         row = make_record(rid, source['run_name'], archive.name, fact.get('wandb_state', ''), cfg,
                           fact['summary'], dict(fact['points']), job)
-        row['url'] = f'{archive.name}/configs/{rid}.json'
+        row['url'] = str((archive/'configs'/f'{rid}.json').relative_to(root))
         rows.append(row)
     return sorted(rows, key=lambda r: (r['group'], r['name'], r['run_id']))
 
@@ -463,7 +473,7 @@ def restore_quarter_stops(records, root):
             current = by_id.get(rid, {})
             if current.get('wandb_state'):
                 continue
-            folder = root/group
+            folder = evidence_folder(root, group, rid)
             cfg_path = folder/'configs'/f'{rid}.json'
             cfg = json.loads(cfg_path.read_text()) if cfg_path.is_file() else current.get('config', {})
             token, ce = int(fact['tokens']), float(fact['validation_ce'])
@@ -490,7 +500,7 @@ def restore_quarter_stops(records, root):
 
 
 def publish(records, root, reviewer=None, *, synced_at=None):
-    for index in sorted(root.glob('*/manual-stops.json')):
+    for index in sorted([*root.glob('*/manual-stops.json'), *root.glob('archive/*/manual-stops.json')]):
         records = include_archived_runs(records, root, index=index)
     records = restore_quarter_stops(include_archived_runs(records, root), root)
     # A research question can be re-paired after launch. Keep the training manifest intact.
@@ -510,6 +520,14 @@ def publish(records, root, reviewer=None, *, synced_at=None):
         if (r['group'] != 'legacy-chord-1b' and r['status']=='已完成' and r['delta_ce'] is not None
                 and baseline and baseline['status']=='已完成'):
             ranked[r['protocol_id']].append(r)
+    # Only known closed runs are retired. A later experiment gets a fresh report.
+    failed = (root/'failure.md').read_text() if (root/'failure.md').exists() else ''
+    closed = dict(re.findall(r'<a id="idea-([a-z0-9-]+)"></a>([^|\n]*)', failed))
+    retired = {g for g, rows in groups.items() if g in closed and not (root/g/'REPORT.md').exists()
+               and all(r['run_id'] in closed[g].split() for r in rows)}
+
+    def topic_path(g):
+        return f'failure.md#idea-{g}' if g in retired else f'{g}/REPORT.md'
     board = ['# 全局 leaderboard', '', '按协议分榜。配置和配对基线都完成全部训练后，按最终 validation CE 升序排列。']
     for cohort, rows in sorted(ranked.items()):
         board.extend(['', f'## {cohort} · {rows[0]["target_tokens"]:,} tokens','',
@@ -517,24 +535,21 @@ def publish(records, root, reviewer=None, *, synced_at=None):
                       '| 配置 | 研究问题 | 最终 CE | ΔCE | 基线 |','|---|---|---:|---:|---|'])
         rows.sort(key=lambda r:(r['final_ce'],r['run_id']))
         for r in rows:
-            board.append(f"| {label(r['name'])} ({r['run_id']}) | [{r['group']}]({r['group']}/REPORT.md) | {fmt(r['final_ce'])} | {fmt(r['delta_ce'])} | {r['baseline_run']} |")
+            board.append(f"| {label(r['name'])} ({r['run_id']}) | [{r['group']}]({topic_path(r['group'])}) | {fmt(r['final_ce'])} | {fmt(r['delta_ce'])} | {r['baseline_run']} |")
     if not ranked:
         board.extend(['', '暂无符合条件的已完成实验。'])
-    overview = []
+    overview = ['[失败与未验证记录](failure.md)\n'] if failed else []
     reviewed_groups = {}
     # Keep planned and manually authored topics visible even before their first run.
     for p in root.glob('*/REPORT.md'):
         if BEGIN in p.read_text():
             groups.setdefault(p.parent.name, [])
     for group, rows in sorted(groups.items()):
+        if group in retired:
+            continue
         folder = root/group
         counts = Counter(r['status'] for r in rows)
         overview.append(f"- [{group}]({group}/REPORT.md) · " + ('，'.join(f'{k} {n}' for k,n in sorted(counts.items())) or '待实验'))
-        report = folder/'REPORT.md'
-        if report.is_file() and '<!-- sync:summary-only -->' in report.read_text() and all(r['status'] == '主动终止' for r in rows):
-            # Keep retired findings visible without recreating their deleted experiment files.
-            reviewed_groups[group] = True
-            continue
         lines = ['| 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |','|---|---|---:|---:|---:|---|']
         for r in rows:
             rid = r['run_id']

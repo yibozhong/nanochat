@@ -9,8 +9,14 @@ PROJECT = 'nanochat-1b'
 ENTITY = 'yibozhong657-none'
 CHECKPOINT_INTERVAL_SECONDS = 3600
 BATCH_TOKENS = 32768
+QUARTER_STEP = 7750
 QUARTER_MIN_IMPROVEMENT = 0.05
 STEPS = (10**9 + BATCH_TOKENS - 1) // BATCH_TOKENS
+
+
+def passes_quarter_gate(ce, baseline, minimum=QUARTER_MIN_IMPROVEMENT):
+    """Use the same inclusive cutoff for training, stop receipts and cleanup."""
+    return ce <= baseline - minimum
 
 
 class LocalRun:

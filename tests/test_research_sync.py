@@ -29,7 +29,7 @@ def record(rid, baseline, points, *, complete=False, seed=42, wb='finished', job
 
 class ReportsTest(unittest.TestCase):
     def test_attention_baseline_matches_serialized_optimizer_groups(self):
-        baseline = json.loads((launcher.REPO/'research/channel-normalized-attention/vanilla-1b.json').read_text())['protocol']
+        baseline = json.loads((launcher.REPO/'research/baselines/vanilla-1b.json').read_text())['protocol']
         live = dict(baseline, attention='channel_normalized')
         groups = {name: dict(group) for name, group in baseline['backbone_optimizer_groups'].items()}
         live['backbone_optimizer_groups'] = groups
@@ -136,6 +136,22 @@ class ReportsTest(unittest.TestCase):
             row = sync.local_record(dict(source=src, stopped=True), root, root)
             self.assertEqual((row['status'], row['url']), ('主动终止', 'study/REPORT.md'))
             self.assertIsNone(row['final_ce'])
+
+    def test_retired_runs_stay_in_results_without_a_new_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'failure.md').write_text('<a id="idea-velocity"></a> stopped')
+            row = record('stopped','base',{100:3.8},wb='crashed',job={'stopped':True})
+            with patch.object(sync, 'plot', side_effect=AssertionError):
+                sync.publish([row], root)
+            self.assertFalse((root/'velocity').exists())
+            self.assertIn('stopped', (root/'RESULTS.csv').read_text())
+            self.assertIn('stopped', (root/'index.html').read_text())
+            self.assertIn('failure.md', (root/'OVERVIEW.md').read_text())
+            # A new ID (including a substring of a previous ID) must still be visible.
+            retry = record('stop', 'base', {}, wb='running')
+            sync.publish([retry], root)
+            self.assertIn('stop', (root/'velocity/REPORT.md').read_text())
 
     def test_matching_and_closed_group_review(self):
         end = STEPS*BATCH_TOKENS
@@ -323,7 +339,6 @@ class ReportsTest(unittest.TestCase):
         self.assertEqual(set(launcher.RECIPES), {
             'vanilla_source_channel', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
-            'vanilla_ffn_depth_mix', 'vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_expiry_bypass', 'chord_token_sphere_only', 'chord_token_lookahead_only',
             'vanilla_baseline', 'vanilla_baseline_zero', 'native_baseline', 'vanilla_mhc', 'vanilla_attnres', 'mhc'})
         scalar = launcher.CHORD_ARGS['chord_scalar_bf16'].read_text().splitlines()
@@ -520,14 +535,14 @@ class ReportsTest(unittest.TestCase):
                         self.assertEqual((s['baseline_run'], s['gate_baseline_run']), ('7337b20d', 'a2793a7e'))
                     if recipe in (*launcher.VANILLA_TRIALS, *launcher.CHORD_EXPIRY_RECIPES):
                         self.assertEqual(s['max_paired_step_time_ratio'], 2.0)
+                        for key, rid in [('baseline_curve', s['baseline_run']),
+                                         ('gate_curve', s.get('gate_baseline_run'))]:
+                            if rid:
+                                reference = json.loads((launcher.REPO/s[key]).read_text())
+                                self.assertEqual(reference['run_id'], rid)
+                                self.assertIn(str(7750*BATCH_TOKENS), reference['ce_by_tokens'])
                     if recipe in launcher.VANILLA_TRIALS:
-                        if recipe in ('vanilla_ffn_depth_mix_projected', 'vanilla_ffn_depth_mix_learned_query'):
-                            self.assertNotIn('ce_gate', s)
-                            self.assertIs(s['quarter_ce_early_stop'], False)
-                            projections = ['Q', 'K', 'V', 'O'] if recipe == 'vanilla_ffn_depth_mix_projected' else []
-                            self.assertEqual(s['depth_mix_projections'], projections)
-                        else:
-                            self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.05))
+                        self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.05))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
                     if recipe in ('vanilla_writer_expiry_no_ve', 'vanilla_expiry_horizon_read', 'vanilla_frame_write_expiry'):
@@ -540,10 +555,6 @@ class ReportsTest(unittest.TestCase):
                         self.assertTrue(s['vanilla_value_embeddings'])
                         self.assertEqual(s['baseline_run'], 'ff02097b')
                         self.assertEqual(s['gate_baseline_run'], 'a2793a7e')
-                        for key, rid in [('baseline_curve', 'ff02097b'), ('gate_curve','a2793a7e')]:
-                            reference = json.loads((launcher.REPO/s[key]).read_text())
-                            self.assertEqual(reference['run_id'],rid)
-                            self.assertIn(str(7750*BATCH_TOKENS),reference['ce_by_tokens'])
                     for member in runs:
                         self.assertEqual(member['checkpoint_seconds'], 3600)
                         self.assertEqual((member['schedule_steps'], member['steps'], member['wandb_project']),

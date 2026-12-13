@@ -1,11 +1,12 @@
 import csv
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock
 
-from nanochat.experiment_logging import PROJECT
+from nanochat.experiment_logging import PROJECT, passes_quarter_gate
 from scripts.research_sync import remove_quarter_stops
 
 
@@ -47,6 +48,21 @@ class QuarterRunDeletion(unittest.TestCase):
         self.run.delete.assert_called_once_with()
         self.assertEqual(remove_quarter_stops([other], self.root, self.jobs), set())
         other.delete.assert_not_called()
+
+    def test_exact_cutoff_is_a_pass_even_with_float_roundoff(self):
+        baseline = 3.7279356122016907
+        cutoff = baseline - 0.05
+        self.assertTrue(passes_quarter_gate(cutoff, baseline))
+        self.assertFalse(passes_quarter_gate(math.nextafter(cutoff, math.inf), baseline))
+        self.assertFalse(passes_quarter_gate(cutoff, baseline, 0.06))
+
+    def test_earlier_receipt_when_group_has_a_new_report(self):
+        (self.root/'archive').mkdir()
+        (self.root/'candidate').rename(self.root/'archive/candidate')
+        (self.root/'candidate').mkdir()
+        (self.root/'candidate/REPORT.md').write_text('new run')
+        self.assertEqual(remove_quarter_stops([self.run], self.root, self.jobs), {'trial1'})
+        self.run.delete.assert_called_once_with()
 
     def test_completed_run(self):
         self.run.summary['complete'] = True
