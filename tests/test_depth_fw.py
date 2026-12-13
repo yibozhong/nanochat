@@ -100,7 +100,7 @@ def test_causal_rows_and_cached_boundary():
     labels[0, :2] = -100
     ref = F.cross_entropy(z.flatten(0, 1), labels.flatten())
     torch.testing.assert_close(model(x, labels), ref)
-    torch.testing.assert_close(model.readout(model.hidden(x)), z, atol=1e-6, rtol=1e-5)
+    torch.testing.assert_close(model.readout(model.hidden(x)), z.float(), atol=1e-6, rtol=1e-5)
     def cache(b):
         return KVCache(b, 2, 8, 8, 3, 'cpu', torch.float64)
     prefix, kv = cache(1), cache(2)
