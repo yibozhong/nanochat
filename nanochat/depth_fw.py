@@ -1,4 +1,4 @@
-"""Post-backbone online SwiGLU, with a single shared read across all depths.
+"""Online SwiGLU with either a depth readout or a serial last-block readout.
 
 Each batch row owns one fast state. Only the write from chunk i to i+1
 is recurrent. The inner VJP is expressed as differentiable tensor operations
@@ -133,7 +133,6 @@ class DepthFW(nn.Module):
         return out.to(last.dtype), trace
 
     def write(self, state, trace, dh, rates, beta):
-        weights, master, momentum = state
         q, gate, up, hidden, unit, inv, values, keys, key_inv, attn, mix, out, out_inv = trace
         # Differentiate both the values and their contribution to the depth scores.
         dm = _rms_vjp(_wide(dh), out, out_inv)
@@ -144,27 +143,37 @@ class DepthFW(nn.Module):
         ds = attn * ((values - mix.unsqueeze(2)) * dm).sum(-1, keepdim=True)
         dv = attn * dm + _rms_vjp(ds * self.query, keys, key_inv)
         dy = _rms_vjp(dv * self.out_gain, unit, inv).to(q.dtype).flatten(1, 2)
-        dz = dy.bmm(weights[:, 2].mT)
-        sig = gate.sigmoid()
-        dg = dz * up * sig * (1. + gate * (1. - sig))
-        du = dz * F.silu(gate)
-        # As in LaCT-E2E the controller emits gate, down, up learning rates.
-        lg, ld, lu = rates.flatten(1, 2).split(1, dim=-1)
-        signed = -torch.stack((dg.mT.bmm((q * lg).to(q.dtype)),
-                               du.mT.bmm((q * lu).to(q.dtype)),
-                               (hidden * ld).to(q.dtype).mT.bmm(dy)), dim=1)
-        momentum = signed + momentum * beta.mean((1, 2))[:, None, None, None]
-        master = master + _muon(momentum, q.dtype)
-        read = torch.cat((_match_rows(master[:, :2], weights[:, :2], -1),
-                          _match_rows(master[:, 2:], weights[:, 2:], -2)), dim=1)
-        return read, master, momentum
+        return _update(state, q, gate, up, hidden, dy, rates.flatten(1, 2), beta.mean((1, 2)))
+
+
+def _update(state, q, gate, up, hidden, dy, rates, decay):
+    # Independent state per sequence (depth FW) or sequence and head (serial FW).
+    weights, master, momentum = state
+    dz = dy.bmm(weights[:, 2].mT)
+    sig = gate.sigmoid()
+    dg = dz * up * sig * (1. + gate * (1. - sig))
+    du = dz * F.silu(gate)
+    # As in LaCT-E2E the controller emits gate, down, up learning rates.
+    lg, ld, lu = rates.split(1, dim=-1)
+    signed = -torch.stack((dg.mT.bmm((q * lg).to(q.dtype)),
+                           du.mT.bmm((q * lu).to(q.dtype)),
+                           (hidden * ld).to(q.dtype).mT.bmm(dy)), dim=1)
+    momentum = signed + momentum * decay[:, None, None, None]
+    master = master + _muon(momentum, q.dtype)
+    read = torch.cat((_match_rows(master[:, :2], weights[:, :2], -1),
+                      _match_rows(master[:, 2:], weights[:, 2:], -2)), dim=1)
+    return read, master, momentum
 
 
 class DepthFWModel(ConnectionModel):
     def __init__(self, config):
         super().__init__(config)
-        self.fw = DepthFW(config.width, config.depth_fw_hidden,
-                          projection_source=self.blocks[-1].attn if config.depth_fw_qo else None)
+        if config.serial_fw:
+            from nanochat.serial_fw import SerialFW
+            self.fw = SerialFW(config)
+        else:
+            self.fw = DepthFW(config.width, config.depth_fw_hidden,
+                              projection_source=self.blocks[-1].attn if config.depth_fw_qo else None)
 
     def prepare(self, device='cuda', dtype=torch.bfloat16, compile_blocks=False):
         super().prepare(device, dtype, compile_blocks)
@@ -177,7 +186,11 @@ class DepthFWModel(ConnectionModel):
         return self
 
     def _chunk(self, state, last, q, rates, beta, head, targets, observed, dense, hidden_only):
-        h, trace = self.fw.read(q, last, state[0])
+        if self.config.serial_fw:
+            mlp = self.blocks[-1].mlp
+            h, trace = self.fw.read(q, last, state[0], mlp.c_fc.weight, mlp.c_proj.weight)
+        else:
+            h, trace = self.fw.read(q, last, state[0])
         if observed is None and hidden_only:
             return h, state
         logits = F.linear(h, head)
@@ -200,7 +213,10 @@ class DepthFWModel(ConnectionModel):
         start = kv_cache.get_pos() if kv_cache is not None else 0
         # Exactly one complete causal backbone pass, including the training case.
         from nanochat.gpt import norm
-        _, layers = self.backbone(norm(embeddings), kv_cache, return_layers=True, token_ids=idx)
+        if self.config.serial_fw:
+            layers = self.backbone(norm(embeddings), kv_cache, token_ids=idx).unsqueeze(2)
+        else:
+            _, layers = self.backbone(norm(embeddings), kv_cache, return_layers=True, token_ids=idx)
         chunk = self.config.depth_fw_chunk
         skip = 0
         if start:
@@ -215,8 +231,11 @@ class DepthFWModel(ConnectionModel):
             state = self.fw.initial(idx.size(0), layers.dtype)
             bank, tokens = layers, idx
         length = idx.size(1)
-        cos, sin = self.cos[:, start:start+length], self.sin[:, start:start+length]
-        q, rates, beta = self.fw.encode(layers, cos, sin)
+        if self.config.serial_fw:
+            q, rates, beta = self.fw.encode(layers.squeeze(2), start)
+        else:
+            cos, sin = self.cos[:, start:start+length], self.sin[:, start:start+length]
+            q, rates, beta = self.fw.encode(layers, cos, sin)
         head = self.lm_head.weight.to(layers.dtype)
         results = []
         for i in range(0, length, chunk):

@@ -1,0 +1,145 @@
+"""Independent unrolled reference for the single-site 700M-style E2E memory."""
+import math
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from nanochat.connection_cost import model_cost
+from nanochat.connection_model import ConnectionConfig, build_connection_model, optimizer_for
+from nanochat.depth_fw import _NS
+from nanochat.engine import KVCache
+from nanochat.gpt import norm
+
+
+def small_model(**kwargs):
+    torch.manual_seed(42)
+    c = ConnectionConfig(width=16, depth=3, heads=2, vocab_size=31, sequence_length=8,
+                         serial_fw=True, depth_fw_chunk=2, **kwargs)
+    return build_connection_model(c).double()
+
+
+def reference(model, ids, labels):
+    fw = model.fw
+    x = norm(model.wte(ids))
+    cos, sin = model.cos[:, :ids.size(1)], model.sin[:, :ids.size(1)]
+    for block in model.blocks[:-1]:
+        x = block(x, cos, sin)
+    final = model.blocks[-1]
+    x = x + final.attention_branch(x, cos, sin)
+    pre = F.rms_norm(x, (16,), fw.in_gain, 1e-6)
+    controls = fw.controls(pre)
+    rates = F.softplus(controls[..., :12].view(*ids.shape, 4, 3) + math.log(math.expm1(.001)))
+    beta = controls[..., 12:].sigmoid()
+    q = F.silu(fw.q_proj(pre)*fw.scale + fw.shift).view(*ids.shape, 4, 4)
+    q = q / (q.norm(dim=-1, keepdim=True)+1e-5) * math.sqrt(4/192)
+    angle = torch.outer(torch.arange(ids.size(1)).float(), 1/(1e6**(torch.arange(0, 16, 2).float()/16)))
+    a, b = q.flatten(-2).chunk(2, -1)
+    q = torch.cat((a*angle.cos()-b*angle.sin(), b*angle.cos()+a*angle.sin()), -1).view_as(q)
+    seeds = [l@r + .5*torch.eye(32, 4, dtype=x.dtype) for l, r in zip(fw.left, fw.right)]
+    result = []
+    for row in range(len(ids)):
+        w = master = [[seeds[2*h], fw.down[h], seeds[2*h+1]] for h in range(4)]
+        momentum = [[0.]*3 for _ in range(4)]
+        losses = []
+        for i in range(0, ids.size(1), 2):
+            s = slice(i, i+2)
+            raw = []
+            for h, (gate, down, up) in enumerate(w):
+                z = q[row, s, h]
+                raw.append(F.linear(F.silu(F.linear(z, gate)) * F.linear(z, up), down))
+            mem = F.rms_norm(torch.stack(raw, 1), (4,), fw.out_gain, 1e-5)
+            z = x[row, s] + fw.o_proj(mem.flatten(1))
+            z = z + final.mlp(norm(z))
+            logits = 15 * torch.tanh(model.lm_head(norm(z)) / 15)
+            losses.append(F.cross_entropy(logits, labels[row, s], reduction='none'))
+            if i+2 >= ids.size(1):
+                break
+            inner = F.cross_entropy(logits, ids[row, i+1:i+3])
+            dy = torch.autograd.grad(inner, raw, create_graph=True)
+            new_w, new_master = [], []
+            for h in range(4):
+                new_w.append([])
+                new_master.append([])
+                for j in range(3):
+                    g, = torch.autograd.grad(raw[h], w[h][j], dy[h]*rates[row, s, h, j:j+1],
+                                             create_graph=True)
+                    momentum[h][j] = beta[row, s, h].mean()*momentum[h][j] - g
+                    u = momentum[h][j] if j == 1 else momentum[h][j].T
+                    u = u / (u.norm()+1e-7)
+                    for ca, cb, cc in _NS:
+                        p = u @ u.T
+                        u = ca*u + (cb*p + cc*p@p)@u
+                    m = master[h][j] + (u if j == 1 else u.T)
+                    new_master[h].append(m)
+                    new_w[h].append(m/(m.norm(dim=1, keepdim=True)+1e-5)*w[h][j].norm(dim=1, keepdim=True))
+            master, w = new_master, new_w
+        result.append(torch.cat(losses))
+    return torch.stack(result)
+
+
+@pytest.mark.parametrize('recompute', [False, True])
+def test_serial_meta_gradients(recompute):
+    model = small_model(activation_checkpoint=recompute, residual_projection_init='normal')
+    with torch.no_grad():
+        model.lm_head.weight.normal_(std=.2)
+        model.blocks[-1].mlp.c_proj.weight.normal_(std=.1)
+    x = torch.randint(31, (2, 5))
+    y = torch.randint(31, x.shape)
+    y[:, :4] = -100  # Supervision only after both differentiable writes.
+    actual = model(x, y, loss_reduction='none')
+    expected = reference(model, x, y)
+    torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
+    params = list(model.parameters())
+    grads = torch.autograd.grad(actual.sum(), params)
+    oracle = torch.autograd.grad(expected.sum(), params)
+    for (name, _), g, ref in zip(model.named_parameters(), grads, oracle):
+        torch.testing.assert_close(g, ref, atol=1e-8, rtol=1e-7, msg=lambda m: name + ' ' + m)
+        if name in ('fw.controls.weight', 'fw.q_proj.weight', 'fw.o_proj.weight',
+                    'blocks.2.mlp.c_proj.weight'):
+            assert g.abs().sum() > 0
+
+
+def test_serial_initialization_and_cost():
+    model = small_model()
+    optimizer_for(model)
+    fw = model.fw
+    assert fw.o_proj.weight.norm() > 0 and fw.q_proj.weight.norm() > 0
+    assert model.blocks[-1].attn.c_proj.weight.count_nonzero() == 0
+    assert not hasattr(fw, 'query')
+    assert fw.initial(2, torch.float64)[0].shape == (2, 4, 3, 32, 4)
+    cost = model_cost(model.config, batch=2)
+    assert cost['additional_parameters'] == sum(p.numel() for p in fw.parameters())
+    assert cost['components_forward']['inner_mlp_vjp'] == 4*2*6*16*64
+    assert cost['components_forward']['fw_q'] == 2*2*8*16*16
+    lengths = []
+    for block in model.blocks:
+        block.attn.c_q.register_forward_pre_hook(lambda _, args: lengths.append(args[0].size(1)))
+    tokens = torch.randint(31, (2, 8))
+    model(tokens, tokens.roll(-1, 1)).backward()
+    assert lengths == [8, 8, 8]
+    assert fw.q_proj.weight.grad.norm() > 0 and fw.controls.weight.grad.norm() > 0
+    with pytest.raises(ValueError):
+        ConnectionConfig(serial_fw=True, depth_fw=True)
+
+
+@torch.inference_mode()
+def test_serial_causal_boundaries_and_cache():
+    model = small_model(residual_projection_init='normal').eval()
+    x = torch.randint(31, (2, 7))
+    x[1, :3] = x[0, :3]
+    z = model(x)
+    torch.testing.assert_close(z[0], model(x[:1])[0])
+    for n in range(1, 7):
+        torch.testing.assert_close(z[:, :n], model(x[:, :n]))
+    labels = torch.randint(31, x.shape)
+    torch.testing.assert_close(model(x, labels), F.cross_entropy(z.flatten(0, 1), labels.flatten()))
+    def cache(b):
+        return KVCache(b, 2, 8, 8, 3, 'cpu', torch.float64)
+    prefix, kv = cache(1), cache(2)
+    model(x[:1, :3], kv_cache=prefix)
+    kv.prefill(prefix)
+    for i, j in ((3, 4), (4, 5), (5, 7)):
+        torch.testing.assert_close(z[:, i:j], model(x[:, i:j], kv_cache=kv))
+    kv.reset()
+    torch.testing.assert_close(z, model(x, kv_cache=kv))

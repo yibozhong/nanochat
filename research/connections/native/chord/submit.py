@@ -43,7 +43,7 @@ VANILLA_TRIALS = {**VE_TRIALS,
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
+RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', 'serial_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -202,6 +202,15 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if recipe == 'mhc':
             flags = (HERE/'mhc.args').read_text().splitlines()
         source.update(model_args=flags, model_variant='channel_normalized' if channel_normalized else variant)
+        if recipe == 'serial_fw':
+            flags.append('--serial-fw')
+            source.update(model_variant='serial_fw', serial_fw_reference='795ca7bc',
+                          serial_fw_position='after_final_attention_before_mlp',
+                          serial_fw_heads=4, serial_fw_head_width=128, serial_fw_hidden_per_head=1024,
+                          serial_fw_chunk=256, serial_fw_init_rank=64, serial_fw_inner_lr=.001,
+                          serial_fw_muon_steps=5, serial_fw_meta_gradient='full',
+                          serial_fw_private_qo_std=.02, serial_fw_query_reference_dim=192,
+                          serial_fw_rope_dim=64, serial_fw_rope_theta=1000000)
         if recipe in ('depth_fw', 'depth_fw_qo'):
             flags.append('--depth-fw')
             source.update(model_variant='depth_fw', depth_fw_chunk=256, depth_fw_hidden=1344,
@@ -284,7 +293,7 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe in ('vanilla_source_channel', 'depth_fw_qo')
+    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe in ('vanilla_source_channel', 'depth_fw_qo', 'serial_fw')
                              or depth_study_layers or vanilla_value_embeddings)
     collection = 'nanochat-checkpoints'
     if vanilla_value_embeddings:

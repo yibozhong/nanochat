@@ -115,6 +115,12 @@ def preflight(s, directory):
         test = s['recipe'] if chord_expiry else 'depth_fw'
         subprocess.run([sys.executable, '-m', 'pytest', '-q', f'tests/test_{test}.py'],
                        env=env, check=True, timeout=900)
+    if s['recipe'] == 'serial_fw':
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_depth_fw.py', 'tests/test_serial_fw.py'],
+                       env=env, check=True, timeout=900)
+        subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check', '--compare-serial',
+                        '--microbatch', str(s['microbatch']), '--out', str(directory/'serial-comparison.json')],
+                       env=env, check=True, timeout=1800)
     if s['recipe'] == 'depth_fw_qo':
         subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check', '--compare-qo',
                         '--microbatch', str(s['microbatch']), '--out', str(directory/'qo-comparison.json')],

@@ -48,6 +48,28 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         ve_component['source_channel'] = extra
         ve_flops += extra
     forward=projections+head+attention+ve_flops
+    if getattr(c, 'serial_fw', False):
+        h, chunk = 4, c.depth_fw_chunk
+        k = d // h
+        f, rank = 8*k, min(k, 64)
+        updates = (t-1) // chunk
+        adapted = updates*chunk
+        one = 2*batch*h*k*f
+        projection = 2*batch*d*d
+        parts = dict(backbone_projections=projections, vocab_head=head, attention=attention,
+                     fw_init=4*h*rank*k*f, fw_controls=2*batch*t*d*4*h,
+                     fw_q=projection*t, fw_o=projection*t, fw_o_vjp=projection*adapted,
+                     fw_read=3*t*one, fw_vjp=4*adapted*one,
+                     inner_head_vjp=2*batch*adapted*d*c.vocab_size,
+                     inner_mlp_vjp=4*batch*adapted*d*c.ffn_width,
+                     fw_muon=3*5*batch*h*updates*(4*k*k*f + 2*k**3))
+        forward = sum(parts.values())
+        params = h*(2*rank*(k+f) + k*f) + 2*d*d + 3*d + k + 4*h*(d+1)
+        return dict(estimated_forward_flops=forward, estimated_training_flops=3*forward,
+                    components_forward=parts, fast_state_elements_per_sequence=3*h*k*f,
+                    additional_parameters=params,
+                    accounting='Matrix FLOPs including the final MLP and CE VJPs and five Muon steps. '
+                               'Backward estimated at 2x. Excludes elementwise ops, recomputation and outer optimizer.')
     if getattr(c, 'depth_fw', False):
         f, chunk = c.depth_fw_hidden, c.depth_fw_chunk
         updates = (t - 1) // chunk
