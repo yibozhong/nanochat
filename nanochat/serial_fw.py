@@ -37,6 +37,7 @@ class SerialFW(nn.Module):
         d = self.dim = width // self.heads
         self.post = config.post_fw
         self.adapter = config.post_fw_adapter
+        self.depth_parallel = config.fw_adapter_mode == 'depth'
         self.inner_optimizer = config.post_fw_inner_optimizer
         self.write_scale = config.post_fw_write_scale
         f = self.hidden = (4 if self.post else 8)*d
@@ -74,6 +75,9 @@ class SerialFW(nn.Module):
                                       for _ in range(2*self.heads))
         self.down = nn.ParameterList(nn.Parameter(torch.randn(d, f) / math.sqrt(f))
                                      for _ in range(self.heads))
+        # Create the only depth-specific parameter after all shared weights.
+        if self.depth_parallel:
+            self.depth_query = nn.Parameter(torch.randn(width) * .02)
         self.register_buffer('eye', .5 * torch.eye(f, d), persistent=False)
         # Use the reference's 64-channel RoPE groups, base and rotation sign.
         self.rope_dim = math.gcd(width, 64)
@@ -100,16 +104,22 @@ class SerialFW(nn.Module):
             beta = torch.stack((beta, F.silu(ctrl[..., 4*self.heads:])), dim=-1)
         query = pre if self.q_proj is None else self.q_proj(pre)
         q = F.silu(query * self.scale + self.shift)
-        q = q.view(*x.shape[:2], self.heads, self.dim)
+        q = q.view(*x.shape[:-1], self.heads, self.dim)
         q = q / (q.norm(dim=-1, keepdim=True) + 1e-5)
         if not self.post:
             q = q * math.sqrt(self.dim / 192.)
-        a, b = q.to(x.dtype).reshape(*x.shape[:2], -1, self.rope_dim).chunk(2, -1)
+        a, b = q.to(x.dtype).reshape(*x.shape[:-1], -1, self.rope_dim).chunk(2, -1)
         cos = self.cos[:, start:start+x.size(1)].to(x.dtype)
         sin = self.sin[:, start:start+x.size(1)].to(x.dtype)
+        if self.depth_parallel:
+            # The L layer states of a token share its original position.
+            cos, sin = cos.unsqueeze(2), sin.unsqueeze(2)
         return torch.cat((a*cos - b*sin, b*cos + a*sin), -1).view_as(q), rates, beta
 
     def read(self, q, last, weights, fc=None, proj=None, *, amplitude=None):
+        if self.depth_parallel:
+            batch, tokens, depth = q.shape[:3]
+            q = q.flatten(1, 2)
         b, t, heads, d = q.shape
         rows = q.transpose(1, 2).reshape(b*heads, t, d)
         pair, down = weights.flatten(0, 1).split((2, 1), dim=1)
@@ -117,6 +127,18 @@ class SerialFW(nn.Module):
         hidden = F.silu(gate) * up
         raw = hidden.bmm(down.squeeze(1))
         unit, inv = _rms(raw, 1e-5)
+        if self.depth_parallel:
+            values = (unit * self.out_gain).view(batch, heads, tokens, depth, d)
+            values = values.permute(0, 2, 3, 1, 4).flatten(-2)
+            keys, key_inv = _rms(values)
+            attention = (keys * self.depth_query).sum(-1, keepdim=True).softmax(dim=2)
+            mix = (attention * values).sum(2)
+            # Preserve the last layer's read gates and use a single O per token.
+            amp = amplitude[:, :, -1, :, None]
+            correction = mix.to(last.dtype).view(batch, tokens, heads, d) * amp
+            o = self.o_proj.weight.to(last.dtype)
+            z = last + F.linear(correction.flatten(-2), o)
+            return z, (rows, gate, up, hidden, unit, inv, o, amp, values, keys, key_inv, attention, mix)
         if self.post:
             amplitude = amplitude.transpose(1, 2).reshape(b*heads, t, 1)
             mem = (unit * self.out_gain).to(last.dtype) * amplitude
@@ -142,7 +164,15 @@ class SerialFW(nn.Module):
         return out.to(z.dtype), trace
 
     def write(self, state, trace, dh, rates, beta):
-        if self.post:
+        if self.depth_parallel:
+            q, gate, up, hidden, unit, inv, proj, amp, values, keys, key_inv, attention, mix = trace
+            # Full VJP through both the weighted sum and its normalized keys.
+            dm = (dh @ proj).unflatten(-1, (self.heads, self.dim)) * amp
+            dm = _wide(dm.flatten(-2)).unsqueeze(2)
+            ds = attention * ((values - mix.unsqueeze(2)) * dm).sum(-1, keepdim=True)
+            dm = (attention * dm + _rms_vjp(ds * self.depth_query, keys, key_inv)).flatten(1, 2)
+            rates, beta = rates.flatten(1, 2), beta.flatten(1, 2)
+        elif self.post:
             q, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv = trace
             dz = dh if self.adapter else _rms_vjp(_wide(dh), out, out_inv).to(q.dtype)
             dm = dz if proj is None else dz @ proj
@@ -153,7 +183,7 @@ class SerialFW(nn.Module):
             dz = dout + _rms_vjp(_wide(dpre), pre, pre_inv).to(q.dtype)
             dm = dz @ self.o_proj.weight.to(q.dtype)
         dm = dm.unflatten(-1, (self.heads, self.dim)).transpose(1, 2).reshape_as(unit)
-        if self.post:
+        if self.post and not self.depth_parallel:
             dm = dm * amplitude
         dy = _rms_vjp(_wide(dm) * self.out_gain, unit, inv).to(q.dtype)
         flat = tuple(x.flatten(0, 1) for x in state)

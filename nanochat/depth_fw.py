@@ -225,7 +225,11 @@ class DepthFWModel(ConnectionModel):
         start = kv_cache.get_pos() if kv_cache is not None else 0
         # Exactly one complete causal backbone pass, including the training case.
         from nanochat.gpt import norm
-        if self.config.serial_fw or self.config.post_fw:
+        depth_adapter = self.config.fw_adapter_mode == 'depth'
+        if depth_adapter:
+            _, layers = self.backbone(norm(embeddings), kv_cache, return_layers=True, token_ids=idx)
+            layers = norm(layers)
+        elif self.config.serial_fw or self.config.post_fw:
             last = self.backbone(norm(embeddings), kv_cache, token_ids=idx)
             # A frozen adapter adds a correction to the original LM head input.
             layers = (norm(last) if self.config.post_fw_adapter else last).unsqueeze(2)
@@ -246,16 +250,19 @@ class DepthFWModel(ConnectionModel):
             bank, tokens = layers, idx
         length = idx.size(1)
         if self.config.post_fw or self.config.serial_fw:
-            q, rates, beta = self.fw.encode(layers.squeeze(2), start)
+            q, rates, beta = self.fw.encode(layers if depth_adapter else layers.squeeze(2), start)
         else:
             cos, sin = self.cos[:, start:start+length], self.sin[:, start:start+length]
             q, rates, beta = self.fw.encode(layers, cos, sin)
         head = self.lm_head.weight.to(layers.dtype)
+        # Static training still differentiates all reads through the original
+        # adapter parameters. No inner NTP gradient or state update is built.
+        write = adapt and self.config.fw_adapter_mode != 'static'
         results = []
         for i in range(0, length, chunk):
             end = min(length, i+chunk)
             # Only visible NTP labels can drive adaptation. No write after the last chunk.
-            observed = idx[:, i+1:end+1] if adapt and end < length else None
+            observed = idx[:, i+1:end+1] if write and end < length else None
             labels = targets[:, i:end] if targets is not None else None
             args = (state, layers[:, i:end, -1], q[:, i:end], rates[:, i:end], beta[:, i:end],
                     head, labels, observed, dense, hidden_only)

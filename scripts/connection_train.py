@@ -208,6 +208,7 @@ def main():
     p.add_argument('--post-fw', action='store_true', default=None,
                    help='LaCT-E2E read after the completed backbone, private Q/O initialized from the last attention')
     p.add_argument('--fw-adapter-base', help='Frozen stage-one vanilla checkpoint for a post-norm FW adapter')
+    p.add_argument('--fw-adapter-mode', choices=('online', 'static', 'depth'))
     p.add_argument('--post-fw-no-qo', action='store_true', default=None,
                    help='Remove both FW projections and zero-initialize its per-head read gates')
     p.add_argument('--post-fw-identity-qo', action='store_true', default=None,
@@ -326,7 +327,10 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
+    if a.fw_adapter_mode is None:
+        a.fw_adapter_mode = state['config'].get('fw_adapter_mode', 'online') if a.resume else 'online'
     c=ConnectionConfig(**shape, post_fw=a.post_fw, post_fw_no_qo=a.post_fw_no_qo,
+                       fw_adapter_mode=a.fw_adapter_mode,
                        post_fw_adapter=bool(a.fw_adapter_base or (a.resume and state['config'].get('post_fw_adapter'))),
                        depth_fw_chunk=a.fw_chunk, post_fw_write_scale=a.post_fw_write_scale,
                        post_fw_inner_optimizer=a.post_fw_inner_optimizer,
@@ -399,6 +403,8 @@ def main():
         p.error('Post-backbone FW differs from the submission manifest')
     if c.post_fw_adapter != bool(source.get('adapter_base')) or (c.post_fw_adapter and a.matched_backbone_init):
         p.error('A frozen adapter requires a stage-one parent and its pretrained initialization')
+    if c.post_fw_adapter and c.fw_adapter_mode != source.get('fw_adapter_mode', 'online'):
+        p.error('Adapter mode differs from the submission manifest')
     if a.formal_training and c.post_fw and source.get('post_fw_qo') != ('none' if c.post_fw_no_qo else 'private'):
         p.error('Post-backbone FW projection setting differs from the submission manifest')
     if a.formal_training and c.post_fw_identity_qo != (source.get('post_fw_qo_init') == 'identity'):
@@ -472,6 +478,8 @@ def main():
     if c.post_fw_adapter:
         protocol.update(stage='adapter_replay', frozen_parent=source['adapter_base'],
                         parent_step=source['adapter_base_step'], replay_start_row=0)
+        if c.fw_adapter_mode != 'online':
+            protocol['fw_adapter_mode'] = c.fw_adapter_mode
     if a.velocity_embedding_lr is not None:
         protocol['velocity_embedding_peak_lr'] = a.velocity_embedding_lr
     if a.eval_zero_v0:
@@ -543,7 +551,8 @@ def main():
                    'Arc matrix updates + native AdamW' if a.matrix_optimizer == 'arc' else
                    'native MuonAdamW; connector AdamW at native unembedding LR, no decay'),
         optimizer_groups=initial_groups,
-        loss=('full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw or c.post_fw else
+        loss=('full-vocabulary softcapped NTP with static adapter' if c.fw_adapter_mode == 'static' else
+              'full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw or c.post_fw else
               'full-token full-vocabulary CCE; no gradient filtering'),
         references='research/connections/references.json')
     if a.chord_kernel != 'current':
@@ -759,6 +768,8 @@ def main():
             frozen, _ = evaluate(model, data, microbatch=a.microbatch, adapt=False)
             if not math.isfinite(frozen):
                 raise FloatingPointError('Non-finite frozen FW validation CE')
+            if c.fw_adapter_mode == 'static' and frozen != dev:
+                raise RuntimeError('Static adapter changed under frozen evaluation')
             metrics.update({'dev/frozen_fw_ce': frozen, 'dev/fw_update_gain': frozen-dev})
             tag = 'SWA_FW_DEV' if c.attention_window else 'FULL_FW_DEV'
             print(tag, json.dumps(dict(step=step, online=dev, frozen=frozen, gain=frozen-dev)), flush=True)

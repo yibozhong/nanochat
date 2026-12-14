@@ -22,10 +22,14 @@ def small_model(*, post=False, **kwargs):
 
 def reference(model, ids, labels):
     fw = model.fw
+    depth = model.config.fw_adapter_mode == 'depth'
     x = norm(model.wte(ids))
     cos, sin = model.cos[:, :ids.size(1)], model.sin[:, :ids.size(1)]
+    layers = []
     for block in model.blocks[:-1]:
         x = block(x, cos, sin)
+        if depth:
+            layers.append(norm(x))
     final = model.blocks[-1]
     x = x + final.attention_branch(x, cos, sin)
     post = model.config.post_fw
@@ -35,15 +39,19 @@ def reference(model, ids, labels):
     if adapter:
         x = norm(x)
     pre = x * fw.in_gain if adapter else F.rms_norm(x, (16,), fw.in_gain, 1e-6)
+    if depth:
+        pre = torch.stack([*layers, x], dim=2) * fw.in_gain
     controls = fw.controls(pre)
-    rates = F.softplus(controls[..., :12].view(*ids.shape, 4, 3) + math.log(math.expm1(.001)))
+    rates = F.softplus(controls[..., :12].view(*pre.shape[:-1], 4, 3) + math.log(math.expm1(.001)))
     beta = controls[..., 12:16].sigmoid()
     query = pre if model.config.post_fw_no_qo else fw.q_proj(pre)
-    q = F.silu(query*fw.scale + fw.shift).view(*ids.shape, 4, 4)
+    q = F.silu(query*fw.scale + fw.shift).view(*pre.shape[:-1], 4, 4)
     q = q / (q.norm(dim=-1, keepdim=True)+1e-5)
     if not post:
         q = q * math.sqrt(4/192)
     angle = torch.outer(torch.arange(ids.size(1)).float(), 1/(1e6**(torch.arange(0, 16, 2).float()/16)))
+    if depth:
+        angle = angle.unsqueeze(1)
     a, b = q.flatten(-2).chunk(2, -1)
     q = torch.cat((a*angle.cos()-b*angle.sin(), b*angle.cos()+a*angle.sin()), -1).view_as(q)
     seeds = [l@r + .5*torch.eye(16 if post else 32, 4, dtype=x.dtype) for l, r in zip(fw.left, fw.right)]
@@ -56,11 +64,16 @@ def reference(model, ids, labels):
             s = slice(i, i+2)
             raw = []
             for h, (gate, down, up) in enumerate(w):
-                z = q[row, s, h]
+                z = q[row, s, ..., h, :]
                 raw.append(F.linear(F.silu(F.linear(z, gate)) * F.linear(z, up), down))
-            mem = F.rms_norm(torch.stack(raw, 1), (4,), fw.out_gain, 1e-5)
+            mem = F.rms_norm(torch.stack(raw, -2), (4,), fw.out_gain, 1e-5)
             if post:
-                gated = mem * F.silu(controls[row, s, 16:]).unsqueeze(-1)
+                if depth:
+                    keys = F.rms_norm(mem.flatten(-2), (16,), eps=1e-6)
+                    weights = (keys @ fw.depth_query).softmax(-1)
+                    mem = torch.einsum('tl,tlhd->thd', weights, mem)
+                gate = controls[row, s, -1, 16:] if depth else controls[row, s, 16:]
+                gated = mem * F.silu(gate).unsqueeze(-1)
                 delta = gated.flatten(1)
                 z = x[row, s] + (delta if model.config.post_fw_no_qo else fw.o_proj(delta))
             else:
@@ -73,6 +86,8 @@ def reference(model, ids, labels):
             losses.append(F.cross_entropy(logits, labels[row, s], reduction='none'))
             if i+2 >= ids.size(1):
                 break
+            if model.config.fw_adapter_mode == 'static':
+                continue
             inner = F.cross_entropy(logits, ids[row, i+1:i+3])
             dy = torch.autograd.grad(inner, raw, create_graph=True)
             new_w, new_master = [], []
@@ -80,9 +95,9 @@ def reference(model, ids, labels):
                 new_w.append([])
                 new_master.append([])
                 for j in range(3):
-                    g, = torch.autograd.grad(raw[h], w[h][j], dy[h]*rates[row, s, h, j:j+1],
+                    g, = torch.autograd.grad(raw[h], w[h][j], dy[h]*rates[row, s, ..., h, j:j+1],
                                              create_graph=True)
-                    momentum[h][j] = beta[row, s, h].mean()*momentum[h][j] - g
+                    momentum[h][j] = beta[row, s, ..., h].mean()*momentum[h][j] - g
                     u = momentum[h][j] if j == 1 else momentum[h][j].T
                     if model.config.post_fw_inner_optimizer == 'muon':
                         u = u / (u.norm()+1e-7)
@@ -132,7 +147,8 @@ def test_serial_meta_gradients(recompute, post, no_qo, scale, inner):
             assert g.abs().sum() > 0
 
 
-def test_frozen_adapter_matches_parallel_logits_and_future_gradients(tmp_path):
+@pytest.mark.parametrize('mode', ['online', 'static', 'depth'])
+def test_frozen_adapter_matches_parallel_logits_and_future_gradients(tmp_path, mode, monkeypatch):
     from dataclasses import asdict
     from nanochat.serial_fw import load_adapter_base
     c = ConnectionConfig(width=16, depth=3, heads=2, vocab_size=31, sequence_length=8,
@@ -144,11 +160,19 @@ def test_frozen_adapter_matches_parallel_logits_and_future_gradients(tmp_path):
     path = tmp_path/'vanilla.pt'
     torch.save(dict(config=asdict(c), model=parent.state_dict(), data_manifest={}, step=3, run_id='base'), path)
     def attach():
-        model = small_model(post=True, attention_window=0, post_fw_identity_qo=True, post_fw_adapter=True)
+        model = small_model(post=True, attention_window=0, post_fw_identity_qo=True, post_fw_adapter=True,
+                            fw_adapter_mode=mode)
         load_adapter_base(model, path, {}, dict(adapter_base='base', adapter_base_step=3))
         return model
     model = attach()
     opt, _ = optimizer_for(model)
+    cost = model_cost(model.config, batch=2)
+    assert cost['additional_parameters'] == sum(p.numel() for p in model.fw.parameters())
+    if mode == 'static':
+        monkeypatch.setattr(model.fw, 'write', lambda *_: pytest.fail('Unexpected static write'))
+        assert all(cost['components_forward'][key] == 0 for key in ('fw_vjp', 'fw_muon', 'inner_head_vjp'))
+    if mode == 'depth':
+        assert cost['components_forward']['fw_q'] == c.depth*cost['components_forward']['fw_o']
     assert {id(p) for g in opt.param_groups for p in g['params']} == {id(p) for p in model.fw.parameters()}
     assert all(p.requires_grad == name.startswith('fw.') for name, p in model.named_parameters())
     x = torch.randint(31, (2, 8))
@@ -166,7 +190,14 @@ def test_frozen_adapter_matches_parallel_logits_and_future_gradients(tmp_path):
     actual.sum().backward()
     for p, grad in zip(params, ref):
         torch.testing.assert_close(p.grad, grad, atol=1e-8, rtol=1e-7)
-    assert all(g.norm() > 0 for g in model.fw.controls.weight.grad.split((12, 4, 4)))
+    rates, decay, read = model.fw.controls.weight.grad.split((12, 4, 4))
+    assert read.norm() > 0
+    if mode == 'static':
+        assert rates.count_nonzero() == decay.count_nonzero() == 0
+    else:
+        assert rates.norm() > 0 and decay.norm() > 0
+    if mode == 'depth':
+        assert model.fw.depth_query.grad.norm() > 0
     assert all(p.grad is None for p in model.parameters() if not p.requires_grad)
     restored = attach()
     restored.fw.load_state_dict(model.fw.state_dict())
@@ -200,13 +231,16 @@ def test_serial_initialization_and_cost():
         ConnectionConfig(serial_fw=True, depth_fw=True)
 
 
-@pytest.mark.parametrize('post,no_qo,inner,adapter', [(False, False, 'muon', False), (True, False, 'muon', False),
-                                                     (True, True, 'muon', False), (True, False, 'sgd', False),
-                                                     (True, False, 'muon', True)])
+@pytest.mark.parametrize('post,no_qo,inner,mode', [(False, False, 'muon', None), (True, False, 'muon', None),
+                                                  (True, True, 'muon', None), (True, False, 'sgd', None),
+                                                  (True, False, 'muon', 'online'), (True, False, 'muon', 'static'),
+                                                  (True, False, 'muon', 'depth')])
 @torch.inference_mode()
-def test_serial_causal_boundaries_and_cache(post, no_qo, inner, adapter):
+def test_serial_causal_boundaries_and_cache(post, no_qo, inner, mode):
+    adapter = mode is not None
     model = small_model(post=post, post_fw_no_qo=no_qo, attention_window=3 if post and not no_qo and not adapter else 0,
                         post_fw_adapter=adapter, post_fw_identity_qo=adapter,
+                        fw_adapter_mode=mode or 'online',
                         post_fw_inner_optimizer=inner, post_fw_write_scale=1000. if inner == 'sgd' else 1.,
                         residual_projection_init='normal').eval()
     if no_qo or adapter:

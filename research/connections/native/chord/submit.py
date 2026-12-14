@@ -42,14 +42,14 @@ VANILLA_TRIALS = {**VE_TRIALS,
                   'vanilla_expiry_horizon_read': 'expiry_horizon_read'}
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
-ADAPTER_RECIPE = 'full_fw_adapter'
+ADAPTER_MODES = {'full_fw_adapter': 'online', 'full_fw_adapter_static': 'static', 'full_fw_adapter_depth': 'depth'}
 ADAPTER_BASE = 'a2793a7e'
 ADAPTER_ARCHIVE = 'train-9090785.0-checkpoints.tar'
 ADAPTER_PARENT = STAGING/'nanochat-checkpoints'/'nanochat-1b-residual-mechanisms--residual-suite-s42-1b'/ADAPTER_ARCHIVE
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
 # Window, chunk, write multiplier, (online CE, backbone CE) coefficients, Q/O initialization, inner optimizer.
 POST_FW_SPECS = {
-    ADAPTER_RECIPE: (0, 256, 1., (1., 0.), 'identity', 'muon'),
+    **dict.fromkeys(ADAPTER_MODES, (0, 256, 1., (1., 0.), 'identity', 'muon')),
     'swa_post_fw': (256, 256, 1., (1., 0.), 'copy_final_attention', 'muon'),
     'swa_post_fw_identity_aux': (256, 256, 1., (.5, .5), 'identity', 'muon'),
     'swa_post_fw_identity_aux_sum': (256, 256, 1., (1., 1.), 'identity', 'muon'),
@@ -262,17 +262,28 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
                     raise ValueError('Zero-gated post-FW compares against vanilla a2793a7e')
                 flags.append('--post-fw-identity-qo' if qo_init == 'identity' else '--post-fw-no-qo')
                 source.update(post_fw_read_gate_init='zero')
-            if recipe == ADAPTER_RECIPE:
+            if recipe in ADAPTER_MODES:
+                mode = ADAPTER_MODES[recipe]
                 # All stage-two points compare to the *completed* frozen base.
                 source.pop('baseline_curve')
                 source.pop('output_projection_actual_std')
                 flags.append('--fw-adapter-base=../fw-base.pt')
+                flags.append(f'--fw-adapter-mode={mode}')
                 source.update(initialization='fresh_adapter_on_frozen_vanilla', matched_backbone_init=False,
+                              fw_adapter_mode=mode, post_fw_updates_per_sequence=0 if mode == 'static' else 2047//chunk,
                               adapter_base=ADAPTER_BASE, adapter_base_step=STEPS,
                               adapter_archive=ADAPTER_ARCHIVE, adapter_member=f'checkpoints/{ADAPTER_BASE}/latest.pt',
                               replay_training_rows=steps*BATCH_TOKENS//2048,
                               base_dev_ce=3.2926530242, base_test_ce=3.2793822698,
                               post_fw_position='after_final_norm_before_frozen_head', trainable='fw_only')
+                if mode != 'online':
+                    source['adapter_control_run'] = '483a37a4'
+                if mode == 'static':
+                    source.update(post_fw_meta_gradient='disabled', post_fw_muon_steps=0,
+                                  post_fw_momentum='disabled', post_fw_inner_lr=0.)
+                if mode == 'depth':
+                    source.update(adapter_input_layers=8, adapter_depth_queries=1,
+                                  adapter_depth_mix='attention_on_fw_outputs', adapter_gate_source='last_layer')
         if recipe == 'serial_fw':
             flags.append('--serial-fw')
             source.update(model_variant='serial_fw', serial_fw_reference='795ca7bc',
@@ -369,7 +380,7 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
     large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe in
                              ('vanilla_source_channel', 'depth_fw_qo', 'serial_fw', 'swa_depth_fw_qo', *POST_FW_SPECS)
                              or depth_study_layers or vanilla_value_embeddings)
-    if recipe == ADAPTER_RECIPE:
+    if recipe in ADAPTER_MODES:
         assert ADAPTER_PARENT.is_file() and ADAPTER_PARENT.stat().st_size > 500_000_000
         parent_uri = 'osdf:///chtc' + str(ADAPTER_PARENT)
     collection = 'nanochat-checkpoints'
@@ -389,7 +400,7 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
         line = line.replace('nanochat-depth-diagnostic', key)
         if line.startswith('transfer_input_files'):
             line = line.replace('bundles/gate-data.tar,bundles/inputs.sha256', data['data_uri']+','+str(HOME/'.netrc'))
-            if recipe == ADAPTER_RECIPE:
+            if recipe in ADAPTER_MODES:
                 line += ',' + parent_uri
         elif large_checkpoints and line.startswith('request_memory'):
             line = 'request_memory = 32GB'
@@ -424,7 +435,7 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
     assert ad['RequestMemory']==(32768 if large_checkpoints else 16384) and ad['RequestCpus']==2 and ad['InteractiveJob']
     assert 'H100|H200' in ad['RequireGPUs'] and ad['GPUsMinCapability']==9
     assert data['data_uri'] in ad['TransferInput'] and 'nanochat-uv-v4.sif' in ad['TransferInput']
-    if recipe == ADAPTER_RECIPE:
+    if recipe in ADAPTER_MODES:
         assert parent_uri in ad['TransferInput'].split(',')
     assert 'source.tar' in ad['TransferInput'] and '.netrc' in ad['EncryptInputFiles']
     checkpoint_name = f'train-{job}-checkpoints.tar'

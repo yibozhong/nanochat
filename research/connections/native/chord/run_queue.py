@@ -9,7 +9,7 @@ import tempfile
 
 from .submit import POST_FW_SPECS, ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, CHORD_EXPIRY_RECIPES, MAX_PAIRED_STEP_TIME_RATIO, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
 from nanochat.experiment_logging import PROJECT, passes_quarter_gate
-from .submit import ADAPTER_ARCHIVE, ADAPTER_BASE, ADAPTER_RECIPE
+from .submit import ADAPTER_ARCHIVE, ADAPTER_BASE, ADAPTER_MODES
 
 ROOT = Path('..')
 RESULTS = Path('results')
@@ -37,7 +37,8 @@ def manifest_runs(manifest, run_id, recipe):
         assert s['recipe'] in (*RECIPES, *ABLATION_ARGS)
         assert s['schedule_steps'] == STEPS and s['steps'] in (0, STEPS)
         assert s['seed'] == 42 and s['formal_training'] == bool(s['steps'])
-        adapter = s['recipe'] == ADAPTER_RECIPE
+        adapter = s['recipe'] in ADAPTER_MODES
+        mode = ADAPTER_MODES.get(s['recipe'], 'online')
         if adapter:
             assert s['initialization'] == 'fresh_adapter_on_frozen_vanilla' and s['trainable'] == 'fw_only'
             assert s['post_fw_position'] == 'after_final_norm_before_frozen_head'
@@ -53,6 +54,13 @@ def manifest_runs(manifest, run_id, recipe):
         assert s['matched_backbone_init'] == (not adapter) and s['residual_projection_init'] == 'zero'
         args = dict(option[2:].split('=', 1) for option in s['model_args'] if '=' in option)
         assert args.get('fw-adapter-base') == ('../fw-base.pt' if adapter else None)
+        assert args.get('fw-adapter-mode', 'online') == s.get('fw_adapter_mode', 'online') == mode
+        if mode != 'online':
+            assert s['adapter_control_run'] == '483a37a4'
+            assert s['post_fw_updates_per_sequence'] == (0 if mode == 'static' else 7)
+            assert s['post_fw_meta_gradient'] == ('disabled' if mode == 'static' else 'full')
+        if mode == 'depth':
+            assert s['adapter_input_layers'] == 8 and s['adapter_depth_queries'] == 1
         assert args['residual-projection-init'] == 'zero' and args['variant'] == s['connection_variant']
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
         if s['recipe'] in ('swa_depth_fw_qo', *POST_FW_SPECS):
@@ -68,7 +76,7 @@ def manifest_runs(manifest, run_id, recipe):
                 assert int(args.get('fw-chunk', 256)) == s['post_fw_chunk'] == chunk
                 assert float(args.get('post-fw-write-scale', 1.)) == s.get('post_fw_write_scale', 1.) == scale
                 assert args.get('post-fw-inner-optimizer', 'muon') == s.get('post_fw_inner_optimizer', 'muon') == inner
-                assert s['post_fw_muon_steps'] == (0 if inner == 'sgd' else 5)
+                assert s['post_fw_muon_steps'] == (0 if inner == 'sgd' or mode == 'static' else 5)
                 if inner == 'sgd':
                     assert s['post_fw_sgd_base_lr'] == s['post_fw_inner_lr'] * scale
                 assert float(args.get('post-fw-aux-weight', 0.)) == s.get('post_fw_aux_weight', 0.) == aux
@@ -163,7 +171,8 @@ def preflight(s, directory):
         subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check',
                         '--compare-post' if post else '--compare-swa', str(s['attention_window']),
                         *[arg for arg in s['model_args'] if arg in ('--post-fw-no-qo', '--post-fw-identity-qo')],
-                        *[arg for arg in s['model_args'] if arg.startswith(('--fw-chunk=', '--fw-adapter-base=', '--post-fw-write-scale=',
+                        *[arg for arg in s['model_args'] if arg.startswith(('--fw-chunk=', '--fw-adapter-base=', '--fw-adapter-mode=',
+                                                                          '--post-fw-write-scale=',
                                                                           '--post-fw-inner-optimizer=',
                                                                           '--post-fw-online-weight=', '--post-fw-aux-weight='))],
                         '--microbatch', str(s['microbatch']),
@@ -348,8 +357,9 @@ def preflight(s, directory):
             assert config['protocol']['microbatch'] == 16 and config['protocol']['grad_accum'] == 1
             if s['recipe'] in POST_FW_SPECS:
                 assert config['model']['post_fw'] and not config['model']['depth_fw']
-                assert config['model']['post_fw_adapter'] == (s['recipe'] == ADAPTER_RECIPE)
-                if s['recipe'] == ADAPTER_RECIPE:
+                assert config['model']['post_fw_adapter'] == (s['recipe'] in ADAPTER_MODES)
+                assert config['model']['fw_adapter_mode'] == s.get('fw_adapter_mode', 'online')
+                if s['recipe'] in ADAPTER_MODES:
                     assert abs(summary['initial_dev_ce'] - s['base_dev_ce']) < .001
                     assert config['trainable_parameters'] == config['compute_estimate']['additional_parameters']
                     assert report['first_gradients']['frozen_gradients_absent']
@@ -414,7 +424,7 @@ def finished(s, out, ckpt):
 
 def main(run_id, recipe):
     runs = manifest_runs(read(ROOT/'source.json'), run_id, recipe)
-    if recipe == ADAPTER_RECIPE:
+    if recipe in ADAPTER_MODES:
         # Extract only vanilla, separately from this run's rolling checkpoints.
         with (ROOT/'fw-base.pt').open('wb') as base:
             subprocess.run(['tar', '-xOf', str(ROOT/ADAPTER_ARCHIVE), runs[0]['adapter_member']],

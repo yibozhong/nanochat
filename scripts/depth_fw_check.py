@@ -81,10 +81,11 @@ def check_local_attention(window):
 
 def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7,
           chunk=256, write_scale=1., aux_weight=0., online_weight=None, identity_qo=False, inner_optimizer='muon',
-          adapter_base=None):
+          adapter_base=None, adapter_mode='online'):
     seed_all()
     c = ConnectionConfig(post_fw=post, post_fw_no_qo=no_qo, serial_fw=serial, depth_fw=enabled and not (serial or post),
                          post_fw_adapter=bool(post and adapter_base),
+                         fw_adapter_mode=adapter_mode if post else 'online',
                          depth_fw_qo=qo, streams=1, depth_fw_chunk=chunk, post_fw_write_scale=write_scale,
                          post_fw_inner_optimizer=inner_optimizer, post_fw_online_weight=online_weight,
                          post_fw_aux_weight=aux_weight, post_fw_identity_qo=identity_qo,
@@ -167,8 +168,11 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
         print('POST_FW_NO_QO_OK' if no_qo else 'POST_FW_PRIVATE_QO_OK', flush=True)
         if identity_qo:
             print('POST_FW_IDENTITY_INIT_OK', flush=True)
-        for g in model.fw.controls.weight.grad.split((12, 4, 4)):
-            assert 0 < g.norm().item() < math.inf
+        for i, g in enumerate(model.fw.controls.weight.grad.split((12, 4, 4))):
+            if c.fw_adapter_mode == 'static' and i < 2:
+                assert g.count_nonzero().item() == 0
+            else:
+                assert 0 < g.norm().item() < math.inf
     if qo:
         assert model.fw.q_proj.weight.grad.norm().item() > 0
     torch.cuda.reset_peak_memory_stats()
@@ -191,9 +195,13 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
         model.train()
         torch.testing.assert_close(online[:, :chunk], frozen[:, :chunk])
         delta = (frozen[:, chunk:] - online[:, chunk:]).abs().mean().item()
-        assert 0 < delta < math.inf, delta
-        result[inner_optimizer+'_mean_abs_ce_change'] = delta
-        print(inner_optimizer.upper()+'_WRITE_OK', delta, flush=True)
+        if c.fw_adapter_mode == 'static':
+            assert torch.equal(online, frozen)
+            print('STATIC_NO_WRITES_OK', flush=True)
+        else:
+            assert 0 < delta < math.inf, delta
+            result[inner_optimizer+'_mean_abs_ce_change'] = delta
+            print(inner_optimizer.upper()+'_WRITE_OK', delta, flush=True)
     if enabled:
         result['fw_grad_norms'] = {k: p.grad.float().norm().item() for k, p in model.fw.named_parameters()}
         assert all(math.isfinite(x) and x > 0 for x in result['fw_grad_norms'].values()), result
@@ -233,6 +241,7 @@ def main():
     parser.add_argument('--post-fw-no-qo', action='store_true')
     parser.add_argument('--post-fw-identity-qo', action='store_true')
     parser.add_argument('--fw-adapter-base')
+    parser.add_argument('--fw-adapter-mode', choices=('online', 'static', 'depth'), default='online')
     parser.add_argument('--fw-chunk', type=int, default=256)
     parser.add_argument('--post-fw-write-scale', type=float, default=1.)
     parser.add_argument('--post-fw-inner-optimizer', choices=('muon', 'sgd'), default='muon')
@@ -272,7 +281,7 @@ def main():
                                 inner_optimizer=a.post_fw_inner_optimizer if name == 'post_fw' else 'muon',
                                 aux_weight=a.post_fw_aux_weight if name == 'post_fw' else 0.,
                                 online_weight=a.post_fw_online_weight if name == 'post_fw' else None,
-                                adapter_base=a.fw_adapter_base,
+                                adapter_base=a.fw_adapter_base, adapter_mode=a.fw_adapter_mode,
                                 window=window if local else 0, steps=steps)
         json_write(a.out, result)
         gc.collect()

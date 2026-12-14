@@ -56,27 +56,34 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         k = d // h
         f, rank = (4*k, min(k, 32)) if post else (8*k, min(k, 64))
         controls = (5 if post else 4)*h
-        muon_steps = 0 if getattr(c, 'post_fw_inner_optimizer', 'muon') == 'sgd' else 5
-        updates = (t-1) // chunk
+        mode = getattr(c, 'fw_adapter_mode', 'online')
+        layers = depth if mode == 'depth' else 1
+        muon_steps = 0 if mode == 'static' or getattr(c, 'post_fw_inner_optimizer', 'muon') == 'sgd' else 5
+        updates = 0 if mode == 'static' else (t-1) // chunk
         adapted = updates*chunk
         one = 2*batch*h*k*f
         use_qo = not getattr(c, 'post_fw_no_qo', False)
         projection = 2*batch*d*d if use_qo else 0
         parts = dict(backbone_projections=projections, vocab_head=head, attention=attention,
-                     fw_init=4*h*rank*k*f, fw_controls=2*batch*t*d*controls,
-                     fw_q=projection*t, fw_o=projection*t, fw_o_vjp=projection*adapted,
-                     fw_read=3*t*one, fw_vjp=4*adapted*one,
+                     fw_init=4*h*rank*k*f, fw_controls=2*batch*t*layers*d*controls,
+                     fw_q=projection*t*layers, fw_o=projection*t, fw_o_vjp=projection*adapted,
+                     fw_read=3*t*layers*one, fw_vjp=4*adapted*layers*one,
                      inner_head_vjp=2*batch*adapted*d*c.vocab_size,
                      inner_mlp_vjp=0 if post else 4*batch*adapted*d*c.ffn_width,
                      fw_muon=3*muon_steps*batch*h*updates*(4*k*k*f + 2*k**3))
+        if mode == 'depth':
+            # Score and weighted sum on reads, score VJP on writes.
+            parts['fw_depth_mix'] = batch*layers*d*(4*t + 2*adapted)
         if getattr(c, 'post_fw_aux_weight', 0.):
             parts['aux_vocab_head'] = head
         forward = sum(parts.values())
         params = h*(2*rank*(k+f) + k*f) + 3*d + k + controls*(d+1)
+        if mode == 'depth':
+            params += d
         if use_qo:
             params += 2*d*d
         training = 3*forward
-        accounting = (f'Matrix FLOPs including the inner VJPs and {muon_steps} Muon steps. '
+        accounting = (f'Matrix FLOPs with {updates} writes and {muon_steps} Muon steps per write. '
                       'Backward estimated at 2x. Excludes elementwise ops, recomputation and outer optimizer.')
         if getattr(c, 'post_fw_adapter', False):
             # Keep both input VJPs through the frozen head. Q and the controls

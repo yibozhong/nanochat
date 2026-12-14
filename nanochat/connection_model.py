@@ -98,6 +98,7 @@ class ConnectionConfig:
     source_channel: bool = False
     post_fw: bool = False
     post_fw_adapter: bool = False
+    fw_adapter_mode: str = 'online'
     post_fw_no_qo: bool = False
     post_fw_identity_qo: bool = False
     post_fw_inner_optimizer: str = 'muon'
@@ -119,6 +120,9 @@ class ConnectionConfig:
             raise ValueError('All-layer sliding windows require a plain vanilla backbone and valid width')
         if self.depth_fw_qo:
             self.depth_fw = True
+        if self.fw_adapter_mode not in ('online', 'static', 'depth') or (
+                self.fw_adapter_mode != 'online' and not self.post_fw_adapter):
+            raise ValueError('Static and depth adapter modes require a frozen vanilla parent')
         if self.post_fw_adapter and (not self.post_fw or not self.post_fw_identity_qo
                                      or self.post_fw_aux_weight or self.attention_window):
             raise ValueError('Frozen FW adapter needs full attention, private identity Q/O and no auxiliary loss')
@@ -969,6 +973,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
         if not c.post_fw_no_qo:
             matrices.extend([fw.q_proj.weight, fw.o_proj.weight])
         routing.extend([fw.in_gain, fw.scale, fw.shift, fw.out_gain, *fw.controls.parameters()])
+        if c.fw_adapter_mode == 'depth':
+            routing.append(fw.depth_query)
     if c.depth_fw:
         fw = model.fw
         matrices.extend([*fw.left, *fw.right, fw.down])
