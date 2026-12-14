@@ -15,6 +15,19 @@ from nanochat.depth_fw import _rms, _rms_vjp, _update, _wide
 from nanochat.gpt import Linear
 
 
+def load_adapter_base(model, path, data_manifest, source):
+    """Load the stage-one model only. Never inherit its optimizer, RNG or data cursor."""
+    parent = torch.load(path, weights_only=False, map_location='cpu', mmap=True)
+    assert parent['run_id'] == source['adapter_base'] and parent['step'] == source['adapter_base_step']
+    assert parent['data_manifest'] == data_manifest
+    for key in ('architecture', 'variant', 'width', 'depth', 'heads', 'vocab_size', 'sequence_length'):
+        assert parent['config'][key] == getattr(model.config, key), key
+    assert not parent['config'].get('attention_window', 0)
+    missing, extra = model.load_state_dict(parent['model'], strict=False)
+    expected = {'fw.'+k for k in model.fw.state_dict()} if model.config.post_fw_adapter else set()
+    assert not extra and set(missing) == expected, (missing, extra)
+
+
 class SerialFW(nn.Module):
     heads = 4
 
@@ -23,6 +36,7 @@ class SerialFW(nn.Module):
         width = config.width
         d = self.dim = width // self.heads
         self.post = config.post_fw
+        self.adapter = config.post_fw_adapter
         self.inner_optimizer = config.post_fw_inner_optimizer
         self.write_scale = config.post_fw_write_scale
         f = self.hidden = (4 if self.post else 8)*d
@@ -77,7 +91,7 @@ class SerialFW(nn.Module):
         return seed.to(dtype).expand_as(master), master, torch.zeros_like(seed).expand_as(master)
 
     def encode(self, x, start):
-        pre = (_rms(x)[0] * self.in_gain).to(x.dtype)
+        pre = ((_wide(x) if self.adapter else _rms(x)[0]) * self.in_gain).to(x.dtype)
         ctrl = F.linear(pre, self.controls.weight.to(x.dtype), self.controls.bias.to(x.dtype))
         rates = _wide(ctrl[..., :3*self.heads]).unflatten(-1, (self.heads, 3))
         rates = F.softplus(rates + self.base_lr_inv)
@@ -111,7 +125,9 @@ class SerialFW(nn.Module):
             # Vanilla's final RMSNorm has no affine parameters. Retain its
             # inverse RMS in the accumulation dtype for the exact inner VJP.
             z = last + (mem if proj is None else F.linear(mem, proj))
-            out, out_inv = _rms(z, torch.finfo(_wide(z).dtype).eps)
+            # For adapters W(h + delta) is the sum of the two logits before
+            # the shared softcap. An RMSNorm here would rescale the base logits.
+            out, out_inv = (z, None) if self.adapter else _rms(z, torch.finfo(_wide(z).dtype).eps)
             trace = (rows, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv)
             return out.to(last.dtype), trace
         mem = (unit * self.out_gain).view(b, heads, t, d).transpose(1, 2).reshape_as(last)
@@ -128,7 +144,7 @@ class SerialFW(nn.Module):
     def write(self, state, trace, dh, rates, beta):
         if self.post:
             q, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv = trace
-            dz = _rms_vjp(_wide(dh), out, out_inv).to(q.dtype)
+            dz = dh if self.adapter else _rms_vjp(_wide(dh), out, out_inv).to(q.dtype)
             dm = dz if proj is None else dz @ proj
         else:
             q, gate, up, hidden, unit, inv, pre, pre_inv, fc, proj, act, out, out_inv = trace

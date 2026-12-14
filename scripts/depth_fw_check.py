@@ -80,19 +80,41 @@ def check_local_attention(window):
 
 
 def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7,
-          chunk=256, write_scale=1., aux_weight=0., online_weight=None, identity_qo=False, inner_optimizer='muon'):
+          chunk=256, write_scale=1., aux_weight=0., online_weight=None, identity_qo=False, inner_optimizer='muon',
+          adapter_base=None):
     seed_all()
     c = ConnectionConfig(post_fw=post, post_fw_no_qo=no_qo, serial_fw=serial, depth_fw=enabled and not (serial or post),
+                         post_fw_adapter=bool(post and adapter_base),
                          depth_fw_qo=qo, streams=1, depth_fw_chunk=chunk, post_fw_write_scale=write_scale,
                          post_fw_inner_optimizer=inner_optimizer, post_fw_online_weight=online_weight,
                          post_fw_aux_weight=aux_weight, post_fw_identity_qo=identity_qo,
                          sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
     model = build_connection_model(c).prepare(compile_blocks=True)
+    initial_ce = {}
+    if adapter_base:
+        from nanochat.serial_fw import load_adapter_base
+        from nanochat.gpt import norm
+        parent = json.loads(Path('source.json').read_text())
+        load_adapter_base(model, adapter_base, data.manifest, parent)
+        if c.post_fw_adapter:
+            frozen_base = {k: p.detach().clone() for k, p in model.named_parameters() if not k.startswith('fw.')}
+            x, _ = data.batch('dev', 0, microbatch)
+            with torch.no_grad():
+                original = norm(model.backbone(norm(model.wte(x)), token_ids=x))
+                assert torch.equal(model.hidden(x), original)
+            print('ADAPTER_VANILLA_INIT_OK', flush=True)
+        else:
+            # Use the adapter's CE kernel for the initialization comparison.
+            # Vanilla training below still measures its native CCE path.
+            from nanochat.depth_fw_ce import ntp
+            with torch.no_grad():
+                x, y = data.batch('train', 0, microbatch)
+                losses = [ntp(model.lm_head(h), labels, None)[0]
+                          for h, labels in zip(model.hidden(x).split(chunk, 1), y.split(chunk, 1))]
+                initial_ce['same_kernel'] = torch.cat(losses, dim=1).mean().item()
     opt, wd = optimizer_for(model)
     print('Starting', 'Post-backbone FW' if post else 'Serial FW' if serial else 'Depth FW Q/O' if qo else 'Depth FW' if enabled else 'vanilla', flush=True)
-
-    initial_ce = {}
 
     def run(step):
         schedule(opt, step, STEPS, wd)
@@ -126,7 +148,8 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
             assert model.fw.controls.weight[-4:].count_nonzero().item() == 0
     warm = [run(0)[0]]
     if post:
-        assert 0 < attn.c_proj.weight.grad.norm().item() < math.inf
+        if not c.post_fw_adapter:
+            assert 0 < attn.c_proj.weight.grad.norm().item() < math.inf
         first_grad = model.fw.controls.weight.grad[-4:] if no_qo or identity_qo else model.fw.o_proj.weight.grad
         assert 0 < first_grad.norm().item() < math.inf
     if serial:
@@ -156,8 +179,9 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
     result = dict(losses=warm + list(losses), initial_ce=initial_ce, seconds=times, tokens_s=32768/statistics.median(times),
                   dev=dev, peak_gib=peak, params=sum(p.numel() for p in model.parameters()),
                   cost=model_cost(c, batch=32768//c.sequence_length))
-    if inner_optimizer == 'sgd':
-        assert result['cost']['components_forward']['fw_muon'] == 0
+    if inner_optimizer == 'sgd' or c.post_fw_adapter:
+        if inner_optimizer == 'sgd':
+            assert result['cost']['components_forward']['fw_muon'] == 0
         # Probe the actual low-precision path after the zero read gates have opened.
         x, y = data.batch('dev', 0, microbatch)
         model.eval()
@@ -168,8 +192,8 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
         torch.testing.assert_close(online[:, :chunk], frozen[:, :chunk])
         delta = (frozen[:, chunk:] - online[:, chunk:]).abs().mean().item()
         assert 0 < delta < math.inf, delta
-        result['sgd_mean_abs_ce_change'] = delta
-        print('SGD_WRITE_OK', delta, flush=True)
+        result[inner_optimizer+'_mean_abs_ce_change'] = delta
+        print(inner_optimizer.upper()+'_WRITE_OK', delta, flush=True)
     if enabled:
         result['fw_grad_norms'] = {k: p.grad.float().norm().item() for k, p in model.fw.named_parameters()}
         assert all(math.isfinite(x) and x > 0 for x in result['fw_grad_norms'].values()), result
@@ -185,6 +209,12 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
             replay = run(saved['step'])[0]
             assert abs(continuous-replay) < 1e-5, (continuous, replay)
             result.update(continuous=continuous, resumed=replay)
+    if c.post_fw_adapter:
+        for name, before in frozen_base.items():
+            weight = model.get_parameter(name)
+            assert not weight.requires_grad and weight.grad is None and torch.equal(weight, before), name
+        result['unchanged_parent'] = parent['adapter_base']
+        print('FROZEN_BACKBONE_AND_LM_HEAD_OK', flush=True)
     print('Result', result, flush=True)
     return result
 
@@ -202,6 +232,7 @@ def main():
     parser.add_argument('--compare-post', type=int, help='Post-backbone FW vs full-attention vanilla, window 0 for full')
     parser.add_argument('--post-fw-no-qo', action='store_true')
     parser.add_argument('--post-fw-identity-qo', action='store_true')
+    parser.add_argument('--fw-adapter-base')
     parser.add_argument('--fw-chunk', type=int, default=256)
     parser.add_argument('--post-fw-write-scale', type=float, default=1.)
     parser.add_argument('--post-fw-inner-optimizer', choices=('muon', 'sgd'), default='muon')
@@ -241,6 +272,7 @@ def main():
                                 inner_optimizer=a.post_fw_inner_optimizer if name == 'post_fw' else 'muon',
                                 aux_weight=a.post_fw_aux_weight if name == 'post_fw' else 0.,
                                 online_weight=a.post_fw_online_weight if name == 'post_fw' else None,
+                                adapter_base=a.fw_adapter_base,
                                 window=window if local else 0, steps=steps)
         json_write(a.out, result)
         gc.collect()
@@ -249,8 +281,9 @@ def main():
         post, vanilla = result[variants[0]], result['vanilla']
         assert post['params'] - vanilla['params'] == post['cost']['additional_parameters']
         # The two unscaled CEs each match vanilla at initialization, even if summed.
+        baseline = vanilla['initial_ce'].get('same_kernel', vanilla['losses'][0])
         for first in post['initial_ce'].values() or [post['losses'][0]]:
-            assert abs(first-vanilla['losses'][0]) < 2e-5
+            assert abs(first-baseline) < 2e-5
         report = {name: dict(dev=result[name]['dev'], tokens_s=result[name]['tokens_s']) for name in variants}
         print('POST_FW_DIAGNOSTIC', json.dumps(report), flush=True)
     if a.compare_swa:

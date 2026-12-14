@@ -58,6 +58,20 @@ def velocity_usage_metrics(model, data, microbatch, normal_ce):
 
 def record_zero_init_gradients(model, optimizer, path):
     """Capture the first real NTP backward before Muon changes the gradients."""
+    if model.config.post_fw_adapter:
+        # The parent has trained residual projections. Only the read gates start at zero.
+        assert model.fw.controls.weight[-model.fw.heads:].count_nonzero().item() == 0
+        def capture_adapter(opt, args, kwargs):
+            if path.exists():
+                return
+            assert all(not p.requires_grad and p.grad is None for name, p in model.named_parameters()
+                       if not name.startswith('fw.'))
+            gate = model.fw.controls.weight.grad[-model.fw.heads:].norm().item()
+            assert 0 < gate < math.inf
+            json_write(path, dict(read_gate_norm=gate, frozen_gradients_absent=True))
+            print('FIRST_ADAPTER_GRADIENT', gate, flush=True)
+        optimizer.register_step_pre_hook(capture_adapter)
+        return
     blocks = model.native.transformer.h if model.config.architecture == 'native' else model.blocks
     projections = [branch.c_proj.weight for block in blocks for branch in (block.attn, block.mlp)]
     if any(weight.count_nonzero().item() for weight in projections):
@@ -193,6 +207,7 @@ def main():
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
     p.add_argument('--post-fw', action='store_true', default=None,
                    help='LaCT-E2E read after the completed backbone, private Q/O initialized from the last attention')
+    p.add_argument('--fw-adapter-base', help='Frozen stage-one vanilla checkpoint for a post-norm FW adapter')
     p.add_argument('--post-fw-no-qo', action='store_true', default=None,
                    help='Remove both FW projections and zero-initialize its per-head read gates')
     p.add_argument('--post-fw-identity-qo', action='store_true', default=None,
@@ -312,6 +327,7 @@ def main():
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
     c=ConnectionConfig(**shape, post_fw=a.post_fw, post_fw_no_qo=a.post_fw_no_qo,
+                       post_fw_adapter=bool(a.fw_adapter_base or (a.resume and state['config'].get('post_fw_adapter'))),
                        depth_fw_chunk=a.fw_chunk, post_fw_write_scale=a.post_fw_write_scale,
                        post_fw_inner_optimizer=a.post_fw_inner_optimizer,
                        post_fw_online_weight=a.post_fw_online_weight,
@@ -381,6 +397,8 @@ def main():
         p.error('Sliding attention window differs from the submission manifest')
     if a.formal_training and c.post_fw != (source.get('model_variant') == 'post_fw'):
         p.error('Post-backbone FW differs from the submission manifest')
+    if c.post_fw_adapter != bool(source.get('adapter_base')) or (c.post_fw_adapter and a.matched_backbone_init):
+        p.error('A frozen adapter requires a stage-one parent and its pretrained initialization')
     if a.formal_training and c.post_fw and source.get('post_fw_qo') != ('none' if c.post_fw_no_qo else 'private'):
         p.error('Post-backbone FW projection setting differs from the submission manifest')
     if a.formal_training and c.post_fw_identity_qo != (source.get('post_fw_qo_init') == 'identity'):
@@ -435,7 +453,10 @@ def main():
             p.error('--chord-kernel requires positive split steps and layerwise learned beta')
         prepare_options['chord_kernel'] = a.chord_kernel
     model=build_connection_model(c).prepare(**prepare_options)
-    if a.matched_backbone_init:
+    if c.post_fw_adapter and not a.resume:
+        from nanochat.serial_fw import load_adapter_base
+        load_adapter_base(model, a.fw_adapter_base, data.manifest, source)
+    elif a.matched_backbone_init:
         match_vanilla_initialization(model,a.seed)
     if a.eval_zero_v0 and (c.residual_mode != 'ngpt_lookahead' or c.velocity_init != 'token'):
         p.error('--eval-zero-v0 requires token-only spherical lookahead')
@@ -448,6 +469,9 @@ def main():
                   microbatch=a.microbatch,grad_accum=rows_per_step//a.microbatch,seed=a.seed,
                   attention_backend=a.attention_backend,matched_backbone_init=a.matched_backbone_init,
                   evaluate_test=a.evaluate_test)
+    if c.post_fw_adapter:
+        protocol.update(stage='adapter_replay', frozen_parent=source['adapter_base'],
+                        parent_step=source['adapter_base_step'], replay_start_row=0)
     if a.velocity_embedding_lr is not None:
         protocol['velocity_embedding_peak_lr'] = a.velocity_embedding_lr
     if a.eval_zero_v0:
@@ -527,6 +551,10 @@ def main():
     from nanochat.connection_cost import model_cost
     cost=model_cost(c,batch=rows_per_step)
     config['compute_estimate']=cost
+    if c.post_fw_adapter:
+        config['trainable_parameters'] = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        assert config['trainable_parameters'] == cost['additional_parameters']
+        config['residual_mixing'] = 'post_norm_fw_adapter'
     nominal_flops = cost['estimated_training_flops'] if cost else None
     if nominal_flops is None and c.architecture == 'native':
         nominal_flops = model.native.estimate_flops() * protocol['batch_tokens']
@@ -551,8 +579,10 @@ def main():
             anchors['attention_value_gate'] = next(b.attn.ve_gate.weight for b in model.blocks if b.attn.ve_gate is not None)
         config['backbone_optimizer_groups'] = {
             name: initial_groups[next(i for i, group in enumerate(language_groups) if any(p is weight for p in group['params']))]
-            for name, weight in anchors.items()}
+            for name, weight in anchors.items() if weight.requires_grad}
         config['comparison_protocol'] = comparison_protocol(config)
+        if c.post_fw_adapter:
+            config['comparison_protocol'].update(stage='adapter_replay', frozen_parent=source['adapter_base'])
         config['arguments'] = vars(a).copy()
     baseline_ce = {}
     if a.formal_training and source.get('baseline_curve'):
@@ -719,6 +749,11 @@ def main():
 
     def dev_metrics(dev):
         metrics={'dev/ce':dev}
+        if c.post_fw_adapter:
+            gain = source['base_dev_ce'] - dev
+            metrics.update({'dev/frozen_base_ce': source['base_dev_ce'], 'dev/adapter_gain': gain})
+            print('ADAPTER_DEV', json.dumps(dict(step=step, online=dev, base=source['base_dev_ce'],
+                                                 gain=gain)), flush=True)
         if (c.post_fw or (c.depth_fw and c.attention_window)) and (
                 step in (0, 50, 250, 500, 750, 1000, a.steps) or step % 2500 == 0):
             frozen, _ = evaluate(model, data, microbatch=a.microbatch, adapt=False)
@@ -766,6 +801,8 @@ def main():
         dev,dev_tokens=evaluate_dev()
         if initial_dev is None:initial_dev=dev
         if step==0:
+            if c.post_fw_adapter and abs(dev-source['base_dev_ce']) >= .001:
+                raise ValueError('Adapter initialization changed the frozen vanilla dev CE')
             best=dev;save_best(dev);save()
         if resuming_parent:
             expected=source['continuation']['dev_ce']
@@ -861,6 +898,11 @@ def main():
                     save();run.summary.update(dict(complete=False,checkpoint_step=step))
                     run.finish();return 85
         save()
+        if c.post_fw_adapter and a.formal_training:
+            # Standalone final adapter, in addition to self-contained restart checkpoints.
+            atomic_save(dict(fw=model.fw.state_dict(), config=asdict(c), base=source['adapter_base'],
+                             base_step=source['adapter_base_step'], run_id=run_id, step=step),
+                        ckpt/'adapter.pt')
         test_result={}
         if a.evaluate_test:
             final_test,test_tokens=evaluate(model,data,'test',microbatch=a.microbatch)
@@ -872,8 +914,10 @@ def main():
             assert best_test_tokens==test_tokens
             test_result=dict(final_test_ce=final_test,best_selected_test_ce=best_test,
                 best_dev_step=selected['step'],test_tokens=test_tokens)
+            if c.post_fw_adapter:
+                test_result['adapter_test_gain'] = source['base_test_ce'] - final_test
         checkpoint_files={}
-        for name in ('latest.pt','best.pt'):
+        for name in (('latest.pt','best.pt','adapter.pt') if c.post_fw_adapter and a.formal_training else ('latest.pt','best.pt')):
             checkpoint_files[name]=dict(bytes=(ckpt/name).stat().st_size)
         result=dict(complete=True,variant=a.variant,run_id=run_id,steps=step,training_tokens=step*32768,
             initial_dev_ce=initial_dev,final_dev_ce=dev,best_dev_ce=best,dev_tokens=dev_tokens,

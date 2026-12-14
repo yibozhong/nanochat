@@ -174,6 +174,9 @@ class DepthFWModel(ConnectionModel):
         if config.serial_fw or config.post_fw:
             from nanochat.serial_fw import SerialFW
             self.fw = SerialFW(config, projection_source=self.blocks[-1].attn if config.post_fw else None)
+            if config.post_fw_adapter:
+                self.requires_grad_(False)
+                self.fw.requires_grad_(True)
         else:
             self.fw = DepthFW(config.width, config.depth_fw_hidden,
                               projection_source=self.blocks[-1].attn if config.depth_fw_qo else None)
@@ -223,7 +226,9 @@ class DepthFWModel(ConnectionModel):
         # Exactly one complete causal backbone pass, including the training case.
         from nanochat.gpt import norm
         if self.config.serial_fw or self.config.post_fw:
-            layers = self.backbone(norm(embeddings), kv_cache, token_ids=idx).unsqueeze(2)
+            last = self.backbone(norm(embeddings), kv_cache, token_ids=idx)
+            # A frozen adapter adds a correction to the original LM head input.
+            layers = (norm(last) if self.config.post_fw_adapter else last).unsqueeze(2)
         else:
             _, layers = self.backbone(norm(embeddings), kv_cache, return_layers=True, token_ids=idx)
         chunk = self.config.depth_fw_chunk

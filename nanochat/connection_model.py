@@ -97,6 +97,7 @@ class ConnectionConfig:
     frame_transport: bool = False
     source_channel: bool = False
     post_fw: bool = False
+    post_fw_adapter: bool = False
     post_fw_no_qo: bool = False
     post_fw_identity_qo: bool = False
     post_fw_inner_optimizer: str = 'muon'
@@ -118,6 +119,9 @@ class ConnectionConfig:
             raise ValueError('All-layer sliding windows require a plain vanilla backbone and valid width')
         if self.depth_fw_qo:
             self.depth_fw = True
+        if self.post_fw_adapter and (not self.post_fw or not self.post_fw_identity_qo
+                                     or self.post_fw_aux_weight or self.attention_window):
+            raise ValueError('Frozen FW adapter needs full attention, private identity Q/O and no auxiliary loss')
         if self.post_fw_inner_optimizer not in ('muon', 'sgd') or (
                 not self.post_fw and self.post_fw_inner_optimizer != 'muon'):
             raise ValueError('Inner optimizer must be muon or sgd. SGD requires post_fw')
@@ -986,6 +990,11 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
             lr=.02*batch_scale, momentum=.95, ns_steps=5, beta2=.9, weight_decay=wd))
     ids = [id(p) for g in groups for p in g['params']]
     assert len(ids) == len(set(ids)) and set(ids) == {id(p) for p in model.parameters()}
+    if c.post_fw_adapter:
+        for group in groups:
+            group['params'] = [p for p in group['params'] if p.requires_grad]
+        groups = [group for group in groups if group['params']]
+        assert {id(p) for g in groups for p in g['params']} == {id(p) for p in model.fw.parameters()}
     if c.depth_fw or c.serial_fw or c.post_fw or c.residual_mode != 'vanilla' or c.variant in ('mhc_channel_no_sinkhorn', 'scaled_hc', 'scaled_hc_all', 'attnres_scale'):
         # Like native.setup_optimizer: the unchanged compiled AdamW function
         # specializes once per routing shape/dtype. Local generators introduce

@@ -31,7 +31,10 @@ def reference(model, ids, labels):
     post = model.config.post_fw
     if post:
         x = x + final.mlp(norm(x))
-    pre = F.rms_norm(x, (16,), fw.in_gain, 1e-6)
+    adapter = model.config.post_fw_adapter
+    if adapter:
+        x = norm(x)
+    pre = x * fw.in_gain if adapter else F.rms_norm(x, (16,), fw.in_gain, 1e-6)
     controls = fw.controls(pre)
     rates = F.softplus(controls[..., :12].view(*ids.shape, 4, 3) + math.log(math.expm1(.001)))
     beta = controls[..., 12:16].sigmoid()
@@ -63,7 +66,10 @@ def reference(model, ids, labels):
             else:
                 z = x[row, s] + fw.o_proj(mem.flatten(1))
                 z = z + final.mlp(norm(z))
-            logits = 15 * torch.tanh(model.lm_head(norm(z)) / 15)
+            # Explicitly evaluate both logit branches in the adapter oracle.
+            raw_logits = (model.lm_head(x[row, s]) + model.lm_head(fw.o_proj(delta))
+                          if adapter else model.lm_head(norm(z)))
+            logits = 15 * torch.tanh(raw_logits / 15)
             losses.append(F.cross_entropy(logits, labels[row, s], reduction='none'))
             if i+2 >= ids.size(1):
                 break
@@ -126,6 +132,51 @@ def test_serial_meta_gradients(recompute, post, no_qo, scale, inner):
             assert g.abs().sum() > 0
 
 
+def test_frozen_adapter_matches_parallel_logits_and_future_gradients(tmp_path):
+    from dataclasses import asdict
+    from nanochat.serial_fw import load_adapter_base
+    c = ConnectionConfig(width=16, depth=3, heads=2, vocab_size=31, sequence_length=8,
+                         residual_projection_init='normal')
+    torch.manual_seed(11)
+    parent = build_connection_model(c).double().eval()
+    with torch.no_grad():
+        parent.lm_head.weight.normal_(std=.2)
+    path = tmp_path/'vanilla.pt'
+    torch.save(dict(config=asdict(c), model=parent.state_dict(), data_manifest={}, step=3, run_id='base'), path)
+    def attach():
+        model = small_model(post=True, attention_window=0, post_fw_identity_qo=True, post_fw_adapter=True)
+        load_adapter_base(model, path, {}, dict(adapter_base='base', adapter_base_step=3))
+        return model
+    model = attach()
+    opt, _ = optimizer_for(model)
+    assert {id(p) for g in opt.param_groups for p in g['params']} == {id(p) for p in model.fw.parameters()}
+    assert all(p.requires_grad == name.startswith('fw.') for name, p in model.named_parameters())
+    x = torch.randint(31, (2, 8))
+    labels = x.roll(-1, 1)
+    labels[:, :6] = -100
+    with torch.no_grad():
+        torch.testing.assert_close(model.hidden(x), parent.hidden(x), rtol=0, atol=0)
+        model.fw.controls.weight[-4:].normal_(std=.15)
+        model.fw.o_proj.weight.normal_(std=.2)
+    actual = model(x, labels, loss_reduction='none')
+    expected = reference(model, x, labels)
+    torch.testing.assert_close(actual, expected, atol=1e-9, rtol=1e-9)
+    params = list(model.fw.parameters())
+    ref = torch.autograd.grad(expected.sum(), params)
+    actual.sum().backward()
+    for p, grad in zip(params, ref):
+        torch.testing.assert_close(p.grad, grad, atol=1e-8, rtol=1e-7)
+    assert all(g.norm() > 0 for g in model.fw.controls.weight.grad.split((12, 4, 4)))
+    assert all(p.grad is None for p in model.parameters() if not p.requires_grad)
+    restored = attach()
+    restored.fw.load_state_dict(model.fw.state_dict())
+    with torch.no_grad():
+        torch.testing.assert_close(restored(x), model(x), atol=0, rtol=0)
+        assert not torch.equal(model.hidden(x), parent.hidden(x))
+    with pytest.raises(ValueError):
+        ConnectionConfig(post_fw=True, post_fw_adapter=True, post_fw_identity_qo=True, post_fw_aux_weight=.5)
+
+
 def test_serial_initialization_and_cost():
     model = small_model()
     optimizer_for(model)
@@ -149,14 +200,16 @@ def test_serial_initialization_and_cost():
         ConnectionConfig(serial_fw=True, depth_fw=True)
 
 
-@pytest.mark.parametrize('post,no_qo,inner', [(False, False, 'muon'), (True, False, 'muon'),
-                                            (True, True, 'muon'), (True, False, 'sgd')])
+@pytest.mark.parametrize('post,no_qo,inner,adapter', [(False, False, 'muon', False), (True, False, 'muon', False),
+                                                     (True, True, 'muon', False), (True, False, 'sgd', False),
+                                                     (True, False, 'muon', True)])
 @torch.inference_mode()
-def test_serial_causal_boundaries_and_cache(post, no_qo, inner):
-    model = small_model(post=post, post_fw_no_qo=no_qo, attention_window=3 if post and not no_qo else 0,
+def test_serial_causal_boundaries_and_cache(post, no_qo, inner, adapter):
+    model = small_model(post=post, post_fw_no_qo=no_qo, attention_window=3 if post and not no_qo and not adapter else 0,
+                        post_fw_adapter=adapter, post_fw_identity_qo=adapter,
                         post_fw_inner_optimizer=inner, post_fw_write_scale=1000. if inner == 'sgd' else 1.,
                         residual_projection_init='normal').eval()
-    if no_qo:
+    if no_qo or adapter:
         model.fw.controls.weight[-4:].normal_(std=.1)
     x = torch.randint(31, (2, 7))
     x[1, :3] = x[0, :3]

@@ -9,6 +9,7 @@ import tempfile
 
 from .submit import POST_FW_SPECS, ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, CHORD_EXPIRY_RECIPES, MAX_PAIRED_STEP_TIME_RATIO, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
 from nanochat.experiment_logging import PROJECT, passes_quarter_gate
+from .submit import ADAPTER_ARCHIVE, ADAPTER_BASE, ADAPTER_RECIPE
 
 ROOT = Path('..')
 RESULTS = Path('results')
@@ -35,13 +36,23 @@ def manifest_runs(manifest, run_id, recipe):
     for s in runs:
         assert s['recipe'] in (*RECIPES, *ABLATION_ARGS)
         assert s['schedule_steps'] == STEPS and s['steps'] in (0, STEPS)
-        assert s['seed'] == 42 and s['formal_training'] == bool(s['steps']) and s['initialization'] == 'fresh'
+        assert s['seed'] == 42 and s['formal_training'] == bool(s['steps'])
+        adapter = s['recipe'] == ADAPTER_RECIPE
+        if adapter:
+            assert s['initialization'] == 'fresh_adapter_on_frozen_vanilla' and s['trainable'] == 'fw_only'
+            assert s['post_fw_position'] == 'after_final_norm_before_frozen_head'
+            assert s['adapter_base'] == s['baseline_run'] == ADAPTER_BASE and s['adapter_base_step'] == STEPS
+            assert s['adapter_archive'] == ADAPTER_ARCHIVE and s['adapter_member'] == f'checkpoints/{ADAPTER_BASE}/latest.pt'
+            assert s['replay_training_rows'] == s['steps'] * BATCH_TOKENS // 2048 and 'baseline_curve' not in s
+        else:
+            assert s['initialization'] == 'fresh'
         if s['wandb_project'] != PROJECT:
             latest = ROOT/'checkpoints'/(s['run_id'] if recipe in SUITES else '')/'latest.pt'
             if s['wandb_project'] != 'nanochat' or not latest.is_file():
                 raise ValueError(f'New formal runs use {PROJECT}')
-        assert s['matched_backbone_init'] and s['residual_projection_init'] == 'zero'
+        assert s['matched_backbone_init'] == (not adapter) and s['residual_projection_init'] == 'zero'
         args = dict(option[2:].split('=', 1) for option in s['model_args'] if '=' in option)
+        assert args.get('fw-adapter-base') == ('../fw-base.pt' if adapter else None)
         assert args['residual-projection-init'] == 'zero' and args['variant'] == s['connection_variant']
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
         if s['recipe'] in ('swa_depth_fw_qo', *POST_FW_SPECS):
@@ -115,7 +126,9 @@ def train_args(s, *, smoke=False):
         for key, value in s['model_shape'].items():
             flags.extend(['--'+key, str(value)])
         flags.extend(['--residual-grad-every', str(s['residual_grad_every'])])
-    return [sys.executable, '-m', 'scripts.connection_train', *flags, *s['model_args'], '--matched-backbone-init',
+    if s['matched_backbone_init']:
+        flags.append('--matched-backbone-init')
+    return [sys.executable, '-m', 'scripts.connection_train', *flags, *s['model_args'],
             '--schedule-steps', str(s['schedule_steps']), '--seed', str(s['seed']),
             '--microbatch', str(s['microbatch']), '--data-dir', '../data']
 
@@ -150,7 +163,7 @@ def preflight(s, directory):
         subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check',
                         '--compare-post' if post else '--compare-swa', str(s['attention_window']),
                         *[arg for arg in s['model_args'] if arg in ('--post-fw-no-qo', '--post-fw-identity-qo')],
-                        *[arg for arg in s['model_args'] if arg.startswith(('--fw-chunk=', '--post-fw-write-scale=',
+                        *[arg for arg in s['model_args'] if arg.startswith(('--fw-chunk=', '--fw-adapter-base=', '--post-fw-write-scale=',
                                                                           '--post-fw-inner-optimizer=',
                                                                           '--post-fw-online-weight=', '--post-fw-aux-weight='))],
                         '--microbatch', str(s['microbatch']),
@@ -335,6 +348,11 @@ def preflight(s, directory):
             assert config['protocol']['microbatch'] == 16 and config['protocol']['grad_accum'] == 1
             if s['recipe'] in POST_FW_SPECS:
                 assert config['model']['post_fw'] and not config['model']['depth_fw']
+                assert config['model']['post_fw_adapter'] == (s['recipe'] == ADAPTER_RECIPE)
+                if s['recipe'] == ADAPTER_RECIPE:
+                    assert abs(summary['initial_dev_ce'] - s['base_dev_ce']) < .001
+                    assert config['trainable_parameters'] == config['compute_estimate']['additional_parameters']
+                    assert report['first_gradients']['frozen_gradients_absent']
                 assert config['model']['post_fw_no_qo'] == (s['post_fw_qo'] == 'none')
                 assert config['model']['post_fw_identity_qo'] == (s['post_fw_qo_init'] == 'identity')
                 assert not config['model']['serial_fw'] and config['model']['depth_fw_chunk'] == s['post_fw_chunk']
@@ -396,6 +414,11 @@ def finished(s, out, ckpt):
 
 def main(run_id, recipe):
     runs = manifest_runs(read(ROOT/'source.json'), run_id, recipe)
+    if recipe == ADAPTER_RECIPE:
+        # Extract only vanilla, separately from this run's rolling checkpoints.
+        with (ROOT/'fw-base.pt').open('wb') as base:
+            subprocess.run(['tar', '-xOf', str(ROOT/ADAPTER_ARCHIVE), runs[0]['adapter_member']],
+                           stdout=base, check=True, timeout=600)
     suite = recipe in SUITES
     folders = [RESULTS/s['run_id'] if suite else RESULTS for s in runs]
     reports = [preflight(s, folder) for s, folder in zip(runs, folders)]

@@ -75,11 +75,17 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         params = h*(2*rank*(k+f) + k*f) + 3*d + k + controls*(d+1)
         if use_qo:
             params += 2*d*d
-        return dict(estimated_forward_flops=forward, estimated_training_flops=3*forward,
+        training = 3*forward
+        accounting = (f'Matrix FLOPs including the inner VJPs and {muon_steps} Muon steps. '
+                      'Backward estimated at 2x. Excludes elementwise ops, recomputation and outer optimizer.')
+        if getattr(c, 'post_fw_adapter', False):
+            # Keep both input VJPs through the frozen head. Q and the controls
+            # also need input gradients for the trainable adapter input gain.
+            training -= 2*(projections+attention) + head + parts['inner_head_vjp']
+            accounting += ' Adapter estimate omits frozen backbone backward and frozen head weight gradients.'
+        return dict(estimated_forward_flops=forward, estimated_training_flops=training,
                     components_forward=parts, fast_state_elements_per_sequence=3*h*k*f,
-                    additional_parameters=params,
-                    accounting=f'Matrix FLOPs including the inner VJPs and {muon_steps} Muon steps. '
-                               'Backward estimated at 2x. Excludes elementwise ops, recomputation and outer optimizer.')
+                    additional_parameters=params, accounting=accounting)
     if getattr(c, 'depth_fw', False):
         f, chunk = c.depth_fw_hidden, c.depth_fw_chunk
         updates = (t - 1) // chunk
