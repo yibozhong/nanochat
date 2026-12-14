@@ -290,3 +290,43 @@ def test_post_fw_runs_full_backbone_once():
         torch.testing.assert_close(model.readout(model.hidden(ids)), online.float(), atol=1e-6, rtol=1e-5)
         torch.testing.assert_close(model.readout(model.hidden(ids), targets, dense=True),
                                    model(ids, targets).float(), atol=1e-6, rtol=1e-5)
+
+
+@pytest.mark.parametrize('reduction', ['mean', 'sum', 'none'])
+def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(reduction):
+    weight = .5
+    model = small_model(post=True, post_fw_no_qo=True, post_fw_aux_weight=weight,
+                        attention_window=0, residual_projection_init='normal')
+    with torch.no_grad():
+        model.fw.controls.weight[-4:].normal_(std=.2)
+    ids = torch.randint(31, (2, 8))
+    labels = ids.roll(-1, 1)
+    labels[:, :6] = -100
+    calls = []
+    handle = model.blocks[0].mlp.c_proj.register_forward_pre_hook(lambda _, a: calls.append(a[0].size(1)))
+    actual = model(ids, labels, dense=True, loss_reduction=reduction)
+    handle.remove()
+    assert calls == [8]
+    components = model_cost(model.config, batch=2)['components_forward']
+    assert components['aux_vocab_head'] == components['vocab_head']
+    hidden = norm(model.backbone(norm(model.wte(ids)), token_ids=ids))
+    base = model.readout(hidden, labels, dense=True, loss_reduction=reduction)
+    # The oracle differentiates the original online NTP updates, independently
+    # of the extra supervision on the completed backbone.
+    online = reference(model, ids, labels)
+    if reduction != 'none':
+        online = online.sum() / ((labels != -100).sum() if reduction == 'mean' else 1)
+    expected = (1.-weight)*online + weight*base
+    torch.testing.assert_close(actual, expected)
+    params = list(model.parameters())
+    grads = torch.autograd.grad(actual.sum(), params)
+    oracle = torch.autograd.grad(expected.sum(), params)
+    for g, ref in zip(grads, oracle):
+        torch.testing.assert_close(g, ref, atol=1e-8, rtol=1e-7)
+    model.eval()
+    with torch.no_grad():
+        torch.testing.assert_close(model(ids, labels, dense=True, loss_reduction=reduction), online)
+    with pytest.raises(ValueError):
+        ConnectionConfig(post_fw_aux_weight=weight)
+    with pytest.raises(ValueError):
+        ConnectionConfig(post_fw=True, post_fw_aux_weight=1.)

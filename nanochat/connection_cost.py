@@ -68,6 +68,8 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
                      inner_head_vjp=2*batch*adapted*d*c.vocab_size,
                      inner_mlp_vjp=0 if post else 4*batch*adapted*d*c.ffn_width,
                      fw_muon=3*5*batch*h*updates*(4*k*k*f + 2*k**3))
+        if getattr(c, 'post_fw_aux_weight', 0.):
+            parts['aux_vocab_head'] = head
         forward = sum(parts.values())
         params = h*(2*rank*(k+f) + k*f) + 3*d + k + controls*(d+1)
         if use_qo:

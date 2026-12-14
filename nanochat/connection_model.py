@@ -99,6 +99,7 @@ class ConnectionConfig:
     post_fw: bool = False
     post_fw_no_qo: bool = False
     post_fw_write_scale: float = 1.
+    post_fw_aux_weight: float = 0.
     serial_fw: bool = False
     depth_fw: bool = False
     depth_fw_qo: bool = False
@@ -117,6 +118,8 @@ class ConnectionConfig:
         if (not math.isfinite(self.post_fw_write_scale) or self.post_fw_write_scale <= 0
                 or (not self.post_fw and self.post_fw_write_scale != 1.)):
             raise ValueError('A custom write scale requires post_fw and must be finite and positive')
+        if not 0. <= self.post_fw_aux_weight < 1. or (self.post_fw_aux_weight and not self.post_fw):
+            raise ValueError('Auxiliary backbone NTP requires post_fw and weight in [0, 1)')
         if self.post_fw_no_qo and not self.post_fw:
             raise ValueError('Disabling FW projections requires post_fw')
         if self.post_fw and self.serial_fw:

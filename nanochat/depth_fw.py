@@ -213,7 +213,8 @@ class DepthFWModel(ConnectionModel):
                 state = self.fw.write(state, trace, grad @ head, rates, beta)
         return result, state
 
-    def _scan(self, embeddings, idx, targets=None, dense=False, kv_cache=None, hidden_only=False, adapt=True):
+    def _scan(self, embeddings, idx, targets=None, dense=False, kv_cache=None, hidden_only=False, adapt=True,
+              return_backbone=False):
         if not adapt and (self.training or kv_cache is not None):
             raise ValueError('Frozen FW is for stateless evaluation only')
         if kv_cache is not None and (targets is not None or torch.is_grad_enabled()):
@@ -261,7 +262,8 @@ class DepthFWModel(ConnectionModel):
         if kv_cache is not None:
             tail = (bank.size(1)-1) // chunk * chunk
             kv_cache.depth_fw = state, bank[:, tail:].clone(), tokens[:, tail:].clone()
-        return torch.cat(results, dim=1)[:, skip:]
+        output = torch.cat(results, dim=1)[:, skip:]
+        return (output, layers.squeeze(2)) if return_backbone else output
 
     def hidden_from_embeddings(self, embeddings, idx, kv_cache=None):
         return self._scan(embeddings, idx, kv_cache=kv_cache, hidden_only=True)
@@ -270,9 +272,20 @@ class DepthFWModel(ConnectionModel):
         if targets is not None and (targets.shape != idx.shape or loss_reduction not in ('none', 'sum', 'mean')):
             raise ValueError('Expected pre-shifted [batch, time] targets and none/sum/mean reduction')
         embeddings = self.wte(idx) if input_embeddings is None else input_embeddings
-        result = self._scan(embeddings, idx, targets, dense, kv_cache, adapt=adapt)
-        if targets is None or loss_reduction == 'none':
+        aux = self.config.post_fw_aux_weight if self.training and targets is not None else 0.
+        result = self._scan(embeddings, idx, targets, dense, kv_cache, adapt=adapt, return_backbone=bool(aux))
+        if aux:
+            result, backbone = result
+        if targets is not None and loss_reduction != 'none':
+            result = result.sum()
+            if loss_reduction == 'mean':
+                result = result / (targets != -100).sum()
+        if not aux:
             return result
-        if loss_reduction == 'sum':
-            return result.sum()
-        return result.sum() / (targets != -100).sum()
+        # Only the outer training objective changes. All FW writes still use
+        # the exact online NTP gradient. The second read reuses the one trunk pass.
+        from nanochat.gpt import norm
+        base = self.readout(norm(backbone), targets, dense=dense, loss_reduction=loss_reduction)
+        if loss_reduction == 'mean':
+            self.training_ce = (result.detach(), base.detach())
+        return (1. - aux) * result + aux * base

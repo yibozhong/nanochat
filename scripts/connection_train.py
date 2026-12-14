@@ -197,6 +197,8 @@ def main():
                    help='Remove both FW projections and zero-initialize its per-head read gates')
     p.add_argument('--fw-chunk', type=int, default=None)
     p.add_argument('--post-fw-write-scale', type=float, default=None)
+    p.add_argument('--post-fw-aux-weight', type=float, default=None,
+                   help='Outer training loss fraction on the same backbone and head without the FW read')
     p.add_argument('--serial-fw', action='store_true', default=None,
                    help='Four-head E2E memory between final attention and final MLP')
     p.add_argument('--depth-fw', action='store_true', default=None,
@@ -275,6 +277,8 @@ def main():
         a.fw_chunk = state['config'].get('depth_fw_chunk', 256) if a.resume else 256
     if a.post_fw_write_scale is None:
         a.post_fw_write_scale = state['config'].get('post_fw_write_scale', 1.) if a.resume else 1.
+    if a.post_fw_aux_weight is None:
+        a.post_fw_aux_weight = state['config'].get('post_fw_aux_weight', 0.) if a.resume else 0.
     if a.serial_fw is None:
         a.serial_fw = bool(a.resume and state['config'].get('serial_fw'))
     if a.depth_fw_qo is None:
@@ -297,6 +301,7 @@ def main():
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
     c=ConnectionConfig(**shape, post_fw=a.post_fw, post_fw_no_qo=a.post_fw_no_qo,
                        depth_fw_chunk=a.fw_chunk, post_fw_write_scale=a.post_fw_write_scale,
+                       post_fw_aux_weight=a.post_fw_aux_weight,
                        serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
                        frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
@@ -367,6 +372,8 @@ def main():
     if a.formal_training and c.post_fw and (c.depth_fw_chunk != source['post_fw_chunk']
             or c.post_fw_write_scale != source.get('post_fw_write_scale', 1.)):
         p.error('Post-backbone FW update timing or size differs from the submission manifest')
+    if a.formal_training and c.post_fw_aux_weight != source.get('post_fw_aux_weight', 0.):
+        p.error('Auxiliary backbone loss differs from the submission manifest')
     if a.formal_training and c.serial_fw != (source.get('model_variant') == 'serial_fw'):
         p.error('Serial FW differs from the submission manifest')
     if a.formal_training and c.depth_fw != (source.get('model_variant') == 'depth_fw'):
@@ -755,7 +762,8 @@ def main():
                 sample_depth = a.residual_grad_every and (step == 0 or (step+1) % a.residual_grad_every == 0)
                 residual_grads = {} if sample_depth else None
                 gradient_stats = {} if sample_depth else None
-                loss=train_step(model,opt,data,step,microbatch=a.microbatch,seed=a.seed,
+                branch_losses = {} if c.post_fw_aux_weight else None
+                loss=train_step(model,opt,data,step,microbatch=a.microbatch,seed=a.seed,branch_losses=branch_losses,
                                 gradient_stats=gradient_stats,residual_grads=residual_grads)
                 torch.cuda.synchronize();duration=time.perf_counter()-start
                 durations.append(duration);training_seconds+=duration;step+=1
@@ -768,6 +776,9 @@ def main():
                         seconds_to_gate=max(0, gate_step-step)*per_step,
                         seconds_to_end=(a.steps-step)*per_step)), flush=True)
                 row=dict(step=step,tokens=step*32768,loss=loss,seconds=duration,lr_multiplier=lr)
+                if c.post_fw_aux_weight:
+                    online_ce, backbone_ce = (branch_losses[k].item() for k in ('online', 'backbone'))
+                    row.update(loss=online_ce, objective=loss, backbone_ce=backbone_ce)
                 if gradient_stats:
                     row.update(gradient_stats)
                 if sample_depth:
@@ -789,6 +800,8 @@ def main():
                           'perf/training_seconds':training_seconds,
                           'perf/mean_tokens_per_second':row['tokens']/training_seconds,
                           'perf/peak_reserved_bytes':torch.cuda.max_memory_reserved()}
+                    if c.post_fw_aux_weight:
+                        perf.update({'train/ce':online_ce, 'train/objective':loss, 'train/backbone_ce':backbone_ce})
                     if gradient_stats:
                         perf['train/gradient_norm'] = gradient_stats['gradient_norm']
                     if sample_depth:

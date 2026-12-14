@@ -43,9 +43,9 @@ VANILLA_TRIALS = {**VE_TRIALS,
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-# Window, chunk length and multiplier on the normalized update.
-POST_FW_SPECS = {'swa_post_fw': (256, 256, 1.), 'full_post_fw': (0, 256, 1.),
-                 'full_post_fw_c64': (0, 64, .5)}
+# Window, chunk length, normalized write multiplier and outer backbone loss fraction.
+POST_FW_SPECS = {'swa_post_fw': (256, 256, 1., 0.), 'full_post_fw': (0, 256, 1., 0.),
+                 'full_post_fw_c64': (0, 64, .5, 0.), 'full_post_fw_aux': (0, 256, 1., .5)}
 RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, *POST_FW_SPECS, 'swa_depth_fw_qo', 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', 'serial_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
@@ -167,7 +167,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     streams = 4 if variant == 'mhc' else 1
     arch, backend, window = ('native', 'fa3', 'SSSL') if native else ('vanilla', 'fa2', 'L')
     if recipe in POST_FW_SPECS:
-        attention_window, chunk, write_scale = POST_FW_SPECS[recipe]
+        attention_window, chunk, write_scale, aux_weight = POST_FW_SPECS[recipe]
         if attention_window:
             backend, window = 'fa3', 'S'
         source.update(attention_window=attention_window, sequence_length=2048)
@@ -221,12 +221,13 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         source.update(model_args=flags, model_variant='channel_normalized' if channel_normalized else variant)
         if recipe in POST_FW_SPECS:
             flags.extend(['--post-fw', f'--attention-window={attention_window}',
-                          f'--fw-chunk={chunk}', f'--post-fw-write-scale={write_scale}'])
+                          f'--fw-chunk={chunk}', f'--post-fw-write-scale={write_scale}',
+                          f'--post-fw-aux-weight={aux_weight}'])
             source.update(model_variant='post_fw', post_fw_reference='b9903f95',
                           post_fw_reference_commit='04f4e85723ac4ac073a080310abc714b1087cf4d',
                           post_fw_position='after_backbone_before_final_norm',
                           post_fw_heads=4, post_fw_head_width=128, post_fw_hidden_per_head=512,
-                          post_fw_chunk=chunk, post_fw_write_scale=write_scale,
+                          post_fw_chunk=chunk, post_fw_write_scale=write_scale, post_fw_aux_weight=aux_weight,
                           post_fw_init_rank=32, post_fw_inner_lr=.001,
                           post_fw_muon_steps=5, post_fw_meta_gradient='full', post_fw_loss='softcapped_ntp',
                           post_fw_softcap=15., post_fw_final_norm='vanilla_rmsnorm',

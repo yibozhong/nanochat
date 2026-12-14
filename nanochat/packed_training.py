@@ -73,7 +73,7 @@ def evaluate(model,data,split='dev',microbatch=16,max_rows=None,**forward_option
 
 
 def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,
-               gradient_stats=None,residual_grads=None):
+               gradient_stats=None,residual_grads=None, branch_losses=None):
     rows=batch_tokens//model.config.sequence_length
     assert rows % microbatch == 0
     opt.zero_grad(set_to_none=True)
@@ -96,6 +96,9 @@ def train_step(model,opt,data,step,microbatch=16,batch_tokens=32768,seed=42,
                     model.residual_grad_hooks = {}
             else:
                 output = model(x, y, **options)
+            if branch_losses is not None:
+                for name,ce in zip(('online', 'backbone'), model.training_ce):
+                    branch_losses[name] = branch_losses.get(name, 0.) + ce/(rows//microbatch)
             loss=output/(rows//microbatch)
             loss.backward()
             total += loss.detach()

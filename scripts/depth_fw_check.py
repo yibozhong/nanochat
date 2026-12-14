@@ -80,10 +80,11 @@ def check_local_attention(window):
 
 
 def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7,
-          chunk=256, write_scale=1.):
+          chunk=256, write_scale=1., aux_weight=0.):
     seed_all()
     c = ConnectionConfig(post_fw=post, post_fw_no_qo=no_qo, serial_fw=serial, depth_fw=enabled and not (serial or post),
                          depth_fw_qo=qo, streams=1, depth_fw_chunk=chunk, post_fw_write_scale=write_scale,
+                         post_fw_aux_weight=aux_weight,
                          sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
     model = build_connection_model(c).prepare(compile_blocks=True)
@@ -94,7 +95,11 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
         schedule(opt, step, STEPS, wd)
         torch.cuda.synchronize()
         start = time.perf_counter()
-        loss = train_step(model, opt, data, step, microbatch=microbatch)
+        branch_losses = {} if aux_weight else None
+        loss = train_step(model, opt, data, step, microbatch=microbatch, branch_losses=branch_losses)
+        if aux_weight:
+            expected = (1.-aux_weight)*branch_losses['online'] + aux_weight*branch_losses['backbone']
+            assert abs(expected.item()-loss) < 1e-5
         torch.cuda.synchronize()
         seconds = time.perf_counter() - start
         print(f'{step=} {loss=:.7f} {seconds=:.4f}', flush=True)
@@ -172,6 +177,7 @@ def main():
     parser.add_argument('--post-fw-no-qo', action='store_true')
     parser.add_argument('--fw-chunk', type=int, default=256)
     parser.add_argument('--post-fw-write-scale', type=float, default=1.)
+    parser.add_argument('--post-fw-aux-weight', type=float, default=0.)
     a = parser.parse_args()
     if a.post_fw_no_qo and a.compare_post is None:
         parser.error('--post-fw-no-qo requires --compare-post')
@@ -202,6 +208,7 @@ def main():
                                 no_qo=a.post_fw_no_qo and name == 'post_fw',
                                 chunk=a.fw_chunk if name == 'post_fw' else 256,
                                 write_scale=a.post_fw_write_scale if name == 'post_fw' else 1.,
+                                aux_weight=a.post_fw_aux_weight if name == 'post_fw' else 0.,
                                 window=window if local else 0, steps=steps)
         json_write(a.out, result)
         gc.collect()
