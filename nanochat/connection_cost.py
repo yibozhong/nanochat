@@ -58,10 +58,16 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
                      fw_read=3*t*one, fw_vjp=4*chunk*updates*one,
                      inner_head_vjp=2*batch*updates*chunk*d*c.vocab_size,
                      fw_muon=3*5*batch*updates*(4*d*d*f + 2*d**3))
+        extra_params = 0
+        if c.depth_fw_qo:
+            projection = 2*batch*d*d
+            parts.update(fw_q=projection*t*depth, fw_o=projection*t,
+                         fw_o_vjp=projection*updates*chunk)
+            extra_params = 2*d*d
         forward = sum(parts.values())
         return dict(estimated_forward_flops=forward, estimated_training_flops=3*forward,
                     components_forward=parts, fast_state_elements_per_sequence=3*d*f,
-                    additional_parameters=2*rank*(d+f) + d*f + 9*d + 4,
+                    additional_parameters=2*rank*(d+f) + d*f + 9*d + 4 + extra_params,
                     accounting='Matrix FLOPs including the online VJP and five Muon steps per write. '
                                'Backward estimated at 2x. Excludes elementwise ops, recomputation and outer optimizer.')
     if c.residual_mode != 'vanilla':

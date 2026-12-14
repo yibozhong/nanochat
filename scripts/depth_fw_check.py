@@ -17,12 +17,12 @@ from nanochat.connection_model import ConnectionConfig, build_connection_model, 
 from nanochat.packed_training import PackedData, seed_all, evaluate, train_step, snapshot, restore_rng, json_write
 
 
-def check(data, enabled, microbatch):
+def check(data, enabled, microbatch, *, qo=False):
     seed_all()
-    c = ConnectionConfig(depth_fw=enabled, streams=1, window_pattern='L')
+    c = ConnectionConfig(depth_fw=enabled, depth_fw_qo=qo, streams=1, window_pattern='L')
     model = build_connection_model(c).prepare(compile_blocks=True)
     opt, wd = optimizer_for(model)
-    print('Starting', 'Depth FW' if enabled else 'vanilla', flush=True)
+    print('Starting', 'Depth FW Q/O' if qo else 'Depth FW' if enabled else 'vanilla', flush=True)
 
     def run(step):
         schedule(opt, step, STEPS, wd)
@@ -34,7 +34,12 @@ def check(data, enabled, microbatch):
         print(f'{step=} {loss=:.7f} {seconds=:.4f}', flush=True)
         return loss, seconds
 
-    warm = [run(i)[0] for i in range(2)]
+    warm = [run(0)[0]]
+    if qo:
+        assert model.fw.o_proj.weight.grad.norm().item() > 0
+    warm.append(run(1)[0])
+    if qo:
+        assert model.fw.q_proj.weight.grad.norm().item() > 0
     torch.cuda.reset_peak_memory_stats()
     losses, times = zip(*(run(i) for i in range(2, 7)))
     peak = torch.cuda.max_memory_allocated() / 2**30
@@ -67,13 +72,16 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--data-dir', default='../data')
     parser.add_argument('--microbatch', type=int, default=16)
+    parser.add_argument('--compare-qo', action='store_true',
+                        help='Compare private Q/O with the original depth FW')
     a = parser.parse_args()
     configure_attention('fa2')
     torch.backends.cuda.matmul.allow_tf32 = False
     data = PackedData(a.data_dir)
     result = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, microbatch=a.microbatch)
-    for enabled in (True, False):
-        result['depth_fw' if enabled else 'vanilla'] = check(data, enabled, a.microbatch)
+    variants = ('depth_fw_qo', 'depth_fw') if a.compare_qo else ('depth_fw', 'vanilla')
+    for variant in variants:
+        result[variant] = check(data, variant != 'vanilla', a.microbatch, qo=variant == 'depth_fw_qo')
         json_write(a.out, result)
         gc.collect()
         torch.cuda.empty_cache()

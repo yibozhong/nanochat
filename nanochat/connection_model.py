@@ -96,10 +96,13 @@ class ConnectionConfig:
     frame_transport: bool = False
     source_channel: bool = False
     depth_fw: bool = False
+    depth_fw_qo: bool = False
     depth_fw_chunk: int = 256
     depth_fw_hidden: int = 1344
 
     def __post_init__(self):
+        if self.depth_fw_qo:
+            self.depth_fw = True
         if self.depth_fw and (self.depth_fw_chunk <= 0 or self.depth_fw_hidden < self.width
                 or self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
@@ -913,6 +916,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if c.depth_fw:
         fw = model.fw
         matrices.extend([*fw.left, *fw.right, fw.down])
+        if c.depth_fw_qo:
+            matrices.extend([fw.q_proj.weight, fw.o_proj.weight])
         routing.extend([fw.in_gain, fw.scale, fw.shift, fw.out_gain, fw.query, *fw.controls.parameters()])
     if routing:
         groups.append(dict(kind='adamw', params=routing, lr=.008*batch_scale*width_scale,

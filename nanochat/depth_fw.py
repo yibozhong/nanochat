@@ -4,6 +4,7 @@ Each batch row owns one fast state. Only the write from chunk i to i+1
 is recurrent. The inner VJP is expressed as differentiable tensor operations
 so ordinary backward also differentiates the online learning process.
 """
+from copy import deepcopy
 import math
 
 import torch
@@ -63,7 +64,7 @@ def _match_rows(master, old, dim):
 
 
 class DepthFW(nn.Module):
-    def __init__(self, width, hidden):
+    def __init__(self, width, hidden, *, projection_source=None):
         super().__init__()
         rank = min(64, width)
         self.width = width
@@ -85,6 +86,11 @@ class DepthFW(nn.Module):
         self.down = nn.Parameter(torch.randn(width, hidden) / math.sqrt(hidden))
         self.register_buffer('eye', .5 * torch.eye(hidden, width), persistent=False)
 
+        # Follow the 700M private Q/O initialization. Independent slow weights
+        # share only the initial values of the final attention projections.
+        self.q_proj = deepcopy(projection_source.c_q) if projection_source is not None else None
+        self.o_proj = deepcopy(projection_source.c_proj) if projection_source is not None else None
+
     def initial(self, batch, dtype):
         # [B,3,F,D] in the order gate, up, down.T.
         inputs = [l @ r + self.eye for l, r in zip(self.left, self.right)]
@@ -99,7 +105,9 @@ class DepthFW(nn.Module):
                               self.controls.bias.to(layers.dtype)))
         rates = F.softplus(ctrl[..., :3] + self.base_lr_inv)
         beta = ctrl[..., 3].sigmoid()
-        q = F.silu(pre * self.scale + self.shift)
+        # Project all depths and tokens at once. Controllers still see pre.
+        query = self.q_proj(pre.to(layers.dtype)) if self.q_proj is not None else pre
+        q = F.silu(query * self.scale + self.shift)
         q = q / (q.norm(dim=-1, keepdim=True) + 1e-5) * math.sqrt(self.width / 192.)
         q = q.to(layers.dtype).reshape(*layers.shape[:2], -1, 2*cos.size(-1))
         q = apply_rotary_emb(q, cos, sin).view_as(layers)
@@ -117,7 +125,10 @@ class DepthFW(nn.Module):
         keys, key_inv = _rms(values)
         attn = (keys * self.query).sum(-1, keepdim=True).softmax(dim=2)
         mix = (attn * values).sum(2)
-        out, out_inv = _rms(last + mix, torch.finfo(mix.dtype).eps)
+        # The depth scores use FW-space keys. A shared linear O on the
+        # weighted values costs one projection per token after the reduction.
+        delta = _wide(self.o_proj(mix.to(last.dtype))) if self.o_proj is not None else mix
+        out, out_inv = _rms(last + delta, torch.finfo(mix.dtype).eps)
         trace = (rows, gate, up, hidden, unit, inv, values, keys, key_inv, attn, mix, out, out_inv)
         return out.to(last.dtype), trace
 
@@ -125,7 +136,11 @@ class DepthFW(nn.Module):
         weights, master, momentum = state
         q, gate, up, hidden, unit, inv, values, keys, key_inv, attn, mix, out, out_inv = trace
         # Differentiate both the values and their contribution to the depth scores.
-        dm = _rms_vjp(_wide(dh), out, out_inv).unsqueeze(2)
+        dm = _rms_vjp(_wide(dh), out, out_inv)
+        if self.o_proj is not None:
+            # VJP of mix @ O.T. Keep O live for the outer meta-gradient.
+            dm = _wide(dm.to(q.dtype) @ self.o_proj.weight.to(q.dtype))
+        dm = dm.unsqueeze(2)
         ds = attn * ((values - mix.unsqueeze(2)) * dm).sum(-1, keepdim=True)
         dv = attn * dm + _rms_vjp(ds * self.query, keys, key_inv)
         dy = _rms_vjp(dv * self.out_gain, unit, inv).to(q.dtype).flatten(1, 2)
@@ -148,7 +163,8 @@ class DepthFW(nn.Module):
 class DepthFWModel(ConnectionModel):
     def __init__(self, config):
         super().__init__(config)
-        self.fw = DepthFW(config.width, config.depth_fw_hidden)
+        self.fw = DepthFW(config.width, config.depth_fw_hidden,
+                          projection_source=self.blocks[-1].attn if config.depth_fw_qo else None)
 
     def prepare(self, device='cuda', dtype=torch.bfloat16, compile_blocks=False):
         super().prepare(device, dtype, compile_blocks)

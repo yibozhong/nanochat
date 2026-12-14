@@ -111,9 +111,14 @@ def preflight(s, directory):
     channel_normalized = bool(s.get('channel_normalized_attention'))
     chord_expiry = s['recipe'] in CHORD_EXPIRY_RECIPES
     bypass = s['recipe'] == 'chord_expiry_bypass'
-    if chord_expiry or s['recipe'] == 'depth_fw':
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', f"tests/test_{s['recipe']}.py"],
+    if chord_expiry or s['recipe'] in ('depth_fw', 'depth_fw_qo'):
+        test = s['recipe'] if chord_expiry else 'depth_fw'
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', f'tests/test_{test}.py'],
                        env=env, check=True, timeout=900)
+    if s['recipe'] == 'depth_fw_qo':
+        subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check', '--compare-qo',
+                        '--microbatch', str(s['microbatch']), '--out', str(directory/'qo-comparison.json')],
+                       env=env, check=True, timeout=1800)
     vanilla_trial = VANILLA_TRIALS.get(s['recipe'])
     if vanilla_trial:
         subprocess.run([sys.executable, '-m', 'pytest', '-q', f'tests/test_{vanilla_trial}.py'],

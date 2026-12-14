@@ -191,6 +191,8 @@ def main():
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
     p.add_argument('--depth-fw', action='store_true', default=None,
                    help='Post-backbone single-head SwiGLU fast weights, chunk 256')
+    p.add_argument('--depth-fw-qo', action='store_true', default=None,
+                   help='Enable depth FW with independent input Q and post-mixing O projections')
     p.add_argument('--source-channel', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
@@ -253,6 +255,10 @@ def main():
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
+    if a.depth_fw_qo is None:
+        a.depth_fw_qo = bool(a.resume and state['config'].get('depth_fw_qo'))
+    if a.depth_fw_qo:
+        a.depth_fw = True
     if a.depth_fw is None:
         a.depth_fw = bool(a.resume and state['config'].get('depth_fw'))
     if a.source_channel is None:
@@ -267,7 +273,7 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
-    c=ConnectionConfig(**shape, depth_fw=a.depth_fw, source_channel=a.source_channel,
+    c=ConnectionConfig(**shape, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
                        frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
@@ -330,6 +336,8 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.depth_fw != (source.get('model_variant') == 'depth_fw'):
         p.error('Depth FW differs from the submission manifest')
+    if a.formal_training and c.depth_fw_qo != bool(source.get('depth_fw_qo')):
+        p.error('Depth FW Q/O setting differs from the submission manifest')
     if a.formal_training and c.source_channel != (source.get('model_variant') == 'source_channel'):
         p.error('Source channel differs from the submission manifest')
     if c.source_channel and source.get('channel') != dict(outputs=16, rounds=4, clip=6., rms_floor=0.05, read="sender_posterior"):
@@ -430,7 +438,8 @@ def main():
         parameters=sum(p.numel() for p in model.parameters()),
         attention_rule='original' if c.source_channel else c.attention_kernel,
         ffn_rule='original',
-        residual_mixing=('depth_fw' if c.depth_fw else
+        residual_mixing=('depth_fw_qo' if c.depth_fw_qo else
+                         'depth_fw' if c.depth_fw else
                          'source_channel' if c.source_channel else
                          c.residual_mode if c.residual_mode != 'vanilla' else
                          'sinkhorn' if a.variant=='mhc' else

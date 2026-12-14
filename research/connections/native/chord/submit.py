@@ -43,7 +43,7 @@ VANILLA_TRIALS = {**VE_TRIALS,
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', 'depth_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
+RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -202,11 +202,15 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if recipe == 'mhc':
             flags = (HERE/'mhc.args').read_text().splitlines()
         source.update(model_args=flags, model_variant='channel_normalized' if channel_normalized else variant)
-        if recipe == 'depth_fw':
+        if recipe in ('depth_fw', 'depth_fw_qo'):
             flags.append('--depth-fw')
             source.update(model_variant='depth_fw', depth_fw_chunk=256, depth_fw_hidden=1344,
                           depth_fw_heads=1, depth_fw_init_rank=64, depth_fw_inner_lr=.001,
                           depth_fw_muon_steps=5, depth_fw_meta_gradient='full')
+            if recipe == 'depth_fw_qo':
+                flags.append('--depth-fw-qo')
+                source.update(depth_fw_qo=True, depth_fw_qo_init='copy_final_attention',
+                              depth_fw_o_position='after_depth_mix')
         if recipe in VANILLA_TRIALS:
             source['model_variant'] = VANILLA_TRIALS[recipe]
     return source
@@ -280,7 +284,7 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe == 'vanilla_source_channel'
+    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe in ('vanilla_source_channel', 'depth_fw_qo')
                              or depth_study_layers or vanilla_value_embeddings)
     collection = 'nanochat-checkpoints'
     if vanilla_value_embeddings:
