@@ -288,4 +288,4 @@ class DepthFWModel(ConnectionModel):
         base = self.readout(norm(backbone), targets, dense=dense, loss_reduction=loss_reduction)
         if loss_reduction == 'mean':
             self.training_ce = (result.detach(), base.detach())
-        return (1. - aux) * result + aux * base
+        return self.config.post_fw_online_weight * result + aux * base

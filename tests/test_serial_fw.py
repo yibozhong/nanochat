@@ -298,12 +298,14 @@ def test_post_fw_runs_full_backbone_once():
 
 
 @pytest.mark.parametrize('reduction', ['mean', 'sum', 'none'])
-@pytest.mark.parametrize('window,identity_qo,inner', [(0, False, 'muon'), (2, True, 'muon'), (2, True, 'sgd')])
-def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(reduction, window, identity_qo, inner):
-    weight = .5
+@pytest.mark.parametrize('window,identity_qo,inner,coeffs', [
+    (0, False, 'muon', (None, .5)), (2, True, 'muon', (.5, .5)),
+    (2, True, 'sgd', (.5, .5)), (2, True, 'muon', (1., 1.))])
+def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(reduction, window, identity_qo, inner, coeffs):
+    online_weight, weight = coeffs
     model = small_model(post=True, post_fw_no_qo=not identity_qo, post_fw_identity_qo=identity_qo,
                         post_fw_inner_optimizer=inner, post_fw_write_scale=1000. if inner == 'sgd' else 1.,
-                        post_fw_aux_weight=weight, attention_window=window,
+                        post_fw_online_weight=online_weight, post_fw_aux_weight=weight, attention_window=window,
                         window_pattern='S' if window else 'L', residual_projection_init='normal')
     with torch.no_grad():
         model.fw.controls.weight[-4:].normal_(std=.2)
@@ -325,8 +327,10 @@ def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(redu
     online = reference(model, ids, labels)
     if reduction != 'none':
         online = online.sum() / ((labels != -100).sum() if reduction == 'mean' else 1)
-    expected = (1.-weight)*online + weight*base
+    expected = (.5 if online_weight is None else online_weight)*online + weight*base
     torch.testing.assert_close(actual, expected)
+    if reduction == 'mean':
+        torch.testing.assert_close(model.training_ce, (online.detach(), base.detach()))
     params = list(model.parameters())
     grads = torch.autograd.grad(actual.sum(), params)
     oracle = torch.autograd.grad(expected.sum(), params)
@@ -335,10 +339,20 @@ def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(redu
     model.eval()
     with torch.no_grad():
         torch.testing.assert_close(model(ids, labels, dense=True, loss_reduction=reduction), online)
+
+
+def test_outer_fw_loss_coefficients_and_legacy_checkpoints():
+    old = ConnectionConfig.from_checkpoint(dict(post_fw=True, post_fw_aux_weight=.5))
+    assert old.post_fw_online_weight == old.post_fw_aux_weight == .5
+    summed = ConnectionConfig.from_checkpoint(dict(post_fw=True, post_fw_aux_weight=1., post_fw_online_weight=1.))
+    assert summed.post_fw_online_weight == summed.post_fw_aux_weight == 1.
     with pytest.raises(ValueError):
-        ConnectionConfig(post_fw_aux_weight=weight)
+        ConnectionConfig(post_fw_aux_weight=.5)
     with pytest.raises(ValueError):
         ConnectionConfig(post_fw=True, post_fw_aux_weight=1.)
+    for invalid in (0., -1., math.inf, math.nan):
+        with pytest.raises(ValueError):
+            ConnectionConfig(post_fw=True, post_fw_aux_weight=1., post_fw_online_weight=invalid)
 
 
 def test_sgd_skips_orthogonalization_and_keeps_momentum(monkeypatch):

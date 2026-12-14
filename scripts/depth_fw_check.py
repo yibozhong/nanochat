@@ -80,17 +80,19 @@ def check_local_attention(window):
 
 
 def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7,
-          chunk=256, write_scale=1., aux_weight=0., identity_qo=False, inner_optimizer='muon'):
+          chunk=256, write_scale=1., aux_weight=0., online_weight=None, identity_qo=False, inner_optimizer='muon'):
     seed_all()
     c = ConnectionConfig(post_fw=post, post_fw_no_qo=no_qo, serial_fw=serial, depth_fw=enabled and not (serial or post),
                          depth_fw_qo=qo, streams=1, depth_fw_chunk=chunk, post_fw_write_scale=write_scale,
-                         post_fw_inner_optimizer=inner_optimizer,
+                         post_fw_inner_optimizer=inner_optimizer, post_fw_online_weight=online_weight,
                          post_fw_aux_weight=aux_weight, post_fw_identity_qo=identity_qo,
                          sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
     model = build_connection_model(c).prepare(compile_blocks=True)
     opt, wd = optimizer_for(model)
     print('Starting', 'Post-backbone FW' if post else 'Serial FW' if serial else 'Depth FW Q/O' if qo else 'Depth FW' if enabled else 'vanilla', flush=True)
+
+    initial_ce = {}
 
     def run(step):
         schedule(opt, step, STEPS, wd)
@@ -99,8 +101,10 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
         branch_losses = {} if aux_weight else None
         loss = train_step(model, opt, data, step, microbatch=microbatch, branch_losses=branch_losses)
         if aux_weight:
-            expected = (1.-aux_weight)*branch_losses['online'] + aux_weight*branch_losses['backbone']
+            expected = c.post_fw_online_weight*branch_losses['online'] + aux_weight*branch_losses['backbone']
             assert abs(expected.item()-loss) < 1e-5
+            if step == 0:
+                initial_ce.update({name: value.item() for name, value in branch_losses.items()})
         torch.cuda.synchronize()
         seconds = time.perf_counter() - start
         print(f'{step=} {loss=:.7f} {seconds=:.4f}', flush=True)
@@ -149,7 +153,7 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
     peak = torch.cuda.max_memory_allocated() / 2**30
     dev, _ = evaluate(model, data, microbatch=microbatch, max_rows=None if steps > 7 else microbatch)
     assert math.isfinite(dev)
-    result = dict(losses=warm + list(losses), seconds=times, tokens_s=32768/statistics.median(times),
+    result = dict(losses=warm + list(losses), initial_ce=initial_ce, seconds=times, tokens_s=32768/statistics.median(times),
                   dev=dev, peak_gib=peak, params=sum(p.numel() for p in model.parameters()),
                   cost=model_cost(c, batch=32768//c.sequence_length))
     if inner_optimizer == 'sgd':
@@ -202,6 +206,7 @@ def main():
     parser.add_argument('--post-fw-write-scale', type=float, default=1.)
     parser.add_argument('--post-fw-inner-optimizer', choices=('muon', 'sgd'), default='muon')
     parser.add_argument('--post-fw-aux-weight', type=float, default=0.)
+    parser.add_argument('--post-fw-online-weight', type=float)
     a = parser.parse_args()
     if (a.post_fw_no_qo or a.post_fw_identity_qo) and a.compare_post is None:
         parser.error('Post-FW projection options require --compare-post')
@@ -235,6 +240,7 @@ def main():
                                 write_scale=a.post_fw_write_scale if name == 'post_fw' else 1.,
                                 inner_optimizer=a.post_fw_inner_optimizer if name == 'post_fw' else 'muon',
                                 aux_weight=a.post_fw_aux_weight if name == 'post_fw' else 0.,
+                                online_weight=a.post_fw_online_weight if name == 'post_fw' else None,
                                 window=window if local else 0, steps=steps)
         json_write(a.out, result)
         gc.collect()
@@ -242,7 +248,9 @@ def main():
     if compare_post:
         post, vanilla = result[variants[0]], result['vanilla']
         assert post['params'] - vanilla['params'] == post['cost']['additional_parameters']
-        assert abs(post['losses'][0]-vanilla['losses'][0]) < 2e-5
+        # The two unscaled CEs each match vanilla at initialization, even if summed.
+        for first in post['initial_ce'].values() or [post['losses'][0]]:
+            assert abs(first-vanilla['losses'][0]) < 2e-5
         report = {name: dict(dev=result[name]['dev'], tokens_s=result[name]['tokens_s']) for name in variants}
         print('POST_FW_DIAGNOSTIC', json.dumps(report), flush=True)
     if a.compare_swa:

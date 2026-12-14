@@ -201,8 +201,10 @@ def main():
     p.add_argument('--post-fw-write-scale', type=float, default=None)
     p.add_argument('--post-fw-inner-optimizer', choices=('muon', 'sgd'), default=None,
                    help='Both FW optimizers use learned momentum. SGD skips orthogonalization.')
+    p.add_argument('--post-fw-online-weight', type=float, default=None,
+                   help='Outer online CE coefficient, defaults to 1 minus the backbone coefficient')
     p.add_argument('--post-fw-aux-weight', type=float, default=None,
-                   help='Outer training loss fraction on the same backbone and head without the FW read')
+                   help='Outer CE coefficient on the same backbone and head without the FW read')
     p.add_argument('--serial-fw', action='store_true', default=None,
                    help='Four-head E2E memory between final attention and final MLP')
     p.add_argument('--depth-fw', action='store_true', default=None,
@@ -287,6 +289,8 @@ def main():
         a.post_fw_inner_optimizer = state['config'].get('post_fw_inner_optimizer', 'muon') if a.resume else 'muon'
     if a.post_fw_aux_weight is None:
         a.post_fw_aux_weight = state['config'].get('post_fw_aux_weight', 0.) if a.resume else 0.
+    if a.post_fw_online_weight is None:
+        a.post_fw_online_weight = state['config'].get('post_fw_online_weight') if a.resume else None
     if a.serial_fw is None:
         a.serial_fw = bool(a.resume and state['config'].get('serial_fw'))
     if a.depth_fw_qo is None:
@@ -310,6 +314,7 @@ def main():
     c=ConnectionConfig(**shape, post_fw=a.post_fw, post_fw_no_qo=a.post_fw_no_qo,
                        depth_fw_chunk=a.fw_chunk, post_fw_write_scale=a.post_fw_write_scale,
                        post_fw_inner_optimizer=a.post_fw_inner_optimizer,
+                       post_fw_online_weight=a.post_fw_online_weight,
                        post_fw_aux_weight=a.post_fw_aux_weight, post_fw_identity_qo=a.post_fw_identity_qo,
                        serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
                        frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
@@ -386,6 +391,8 @@ def main():
         p.error('Post-backbone FW update settings differ from the submission manifest')
     if a.formal_training and c.post_fw_aux_weight != source.get('post_fw_aux_weight', 0.):
         p.error('Auxiliary backbone loss differs from the submission manifest')
+    if a.formal_training and c.post_fw_online_weight != source.get('post_fw_online_weight', 1. - c.post_fw_aux_weight):
+        p.error('Online FW loss differs from the submission manifest')
     if a.formal_training and c.serial_fw != (source.get('model_variant') == 'serial_fw'):
         p.error('Serial FW differs from the submission manifest')
     if a.formal_training and c.depth_fw != (source.get('model_variant') == 'depth_fw'):

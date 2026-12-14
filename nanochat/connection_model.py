@@ -101,6 +101,7 @@ class ConnectionConfig:
     post_fw_identity_qo: bool = False
     post_fw_inner_optimizer: str = 'muon'
     post_fw_write_scale: float = 1.
+    post_fw_online_weight: float | None = None
     post_fw_aux_weight: float = 0.
     serial_fw: bool = False
     depth_fw: bool = False
@@ -123,8 +124,15 @@ class ConnectionConfig:
         if (not math.isfinite(self.post_fw_write_scale) or self.post_fw_write_scale <= 0
                 or (not self.post_fw and self.post_fw_write_scale != 1.)):
             raise ValueError('A custom write scale requires post_fw and must be finite and positive')
-        if not 0. <= self.post_fw_aux_weight < 1. or (self.post_fw_aux_weight and not self.post_fw):
-            raise ValueError('Auxiliary backbone NTP requires post_fw and weight in [0, 1)')
+        if self.post_fw_online_weight is None:
+            # Legacy checkpoints only stored the auxiliary fraction.
+            self.post_fw_online_weight = 1. - self.post_fw_aux_weight
+        if not math.isfinite(self.post_fw_aux_weight) or self.post_fw_aux_weight < 0. or (
+                self.post_fw_aux_weight and not self.post_fw):
+            raise ValueError('Auxiliary backbone NTP requires post_fw and a finite nonnegative coefficient')
+        if not math.isfinite(self.post_fw_online_weight) or self.post_fw_online_weight <= 0. or (
+                not self.post_fw_aux_weight and self.post_fw_online_weight != 1.):
+            raise ValueError('Online CE requires a positive finite coefficient, fixed at 1 without auxiliary CE')
         if self.post_fw_identity_qo and (self.post_fw_no_qo or not self.post_fw):
             raise ValueError('Identity FW projections require post_fw with independent Q/O')
         if self.post_fw_no_qo and not self.post_fw:
