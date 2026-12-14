@@ -1,0 +1,4 @@
+split,rows,bos_count,first_span_median,body_targets_after_chunk1,previous_docs_only,previous_and_current,first_doc_only
+train,2048,6735,1122.5,3665329,482170,1434977,1748182
+dev,64,150,1772.5,114602,6864,8937,98801
+test,1024,2901,1184.5,1833131,190089,691481,951561
