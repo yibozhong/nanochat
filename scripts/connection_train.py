@@ -195,6 +195,8 @@ def main():
                    help='LaCT-E2E read after the completed backbone, private Q/O initialized from the last attention')
     p.add_argument('--post-fw-no-qo', action='store_true', default=None,
                    help='Remove both FW projections and zero-initialize its per-head read gates')
+    p.add_argument('--post-fw-identity-qo', action='store_true', default=None,
+                   help='Use trainable identity FW projections with the same initial function as no Q/O')
     p.add_argument('--fw-chunk', type=int, default=None)
     p.add_argument('--post-fw-write-scale', type=float, default=None)
     p.add_argument('--post-fw-aux-weight', type=float, default=None,
@@ -273,6 +275,8 @@ def main():
         a.post_fw = bool(a.resume and state['config'].get('post_fw'))
     if a.post_fw_no_qo is None:
         a.post_fw_no_qo = bool(a.resume and state['config'].get('post_fw_no_qo'))
+    if a.post_fw_identity_qo is None:
+        a.post_fw_identity_qo = bool(a.resume and state['config'].get('post_fw_identity_qo'))
     if a.fw_chunk is None:
         a.fw_chunk = state['config'].get('depth_fw_chunk', 256) if a.resume else 256
     if a.post_fw_write_scale is None:
@@ -301,7 +305,7 @@ def main():
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
     c=ConnectionConfig(**shape, post_fw=a.post_fw, post_fw_no_qo=a.post_fw_no_qo,
                        depth_fw_chunk=a.fw_chunk, post_fw_write_scale=a.post_fw_write_scale,
-                       post_fw_aux_weight=a.post_fw_aux_weight,
+                       post_fw_aux_weight=a.post_fw_aux_weight, post_fw_identity_qo=a.post_fw_identity_qo,
                        serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
                        frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
@@ -369,6 +373,8 @@ def main():
         p.error('Post-backbone FW differs from the submission manifest')
     if a.formal_training and c.post_fw and source.get('post_fw_qo') != ('none' if c.post_fw_no_qo else 'private'):
         p.error('Post-backbone FW projection setting differs from the submission manifest')
+    if a.formal_training and c.post_fw_identity_qo != (source.get('post_fw_qo_init') == 'identity'):
+        p.error('Post-backbone FW initialization differs from the submission manifest')
     if a.formal_training and c.post_fw and (c.depth_fw_chunk != source['post_fw_chunk']
             or c.post_fw_write_scale != source.get('post_fw_write_scale', 1.)):
         p.error('Post-backbone FW update timing or size differs from the submission manifest')

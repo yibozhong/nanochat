@@ -80,11 +80,11 @@ def check_local_attention(window):
 
 
 def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7,
-          chunk=256, write_scale=1., aux_weight=0.):
+          chunk=256, write_scale=1., aux_weight=0., identity_qo=False):
     seed_all()
     c = ConnectionConfig(post_fw=post, post_fw_no_qo=no_qo, serial_fw=serial, depth_fw=enabled and not (serial or post),
                          depth_fw_qo=qo, streams=1, depth_fw_chunk=chunk, post_fw_write_scale=write_scale,
-                         post_fw_aux_weight=aux_weight,
+                         post_fw_aux_weight=aux_weight, post_fw_identity_qo=identity_qo,
                          sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
     model = build_connection_model(c).prepare(compile_blocks=True)
@@ -115,11 +115,14 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
             pairs = ((model.fw.q_proj.weight, attn.c_q.weight), (model.fw.o_proj.weight, attn.c_proj.weight))
         for private, original in pairs:
             assert private.data_ptr() != original.data_ptr()
-            assert torch.equal(private, original)
+            expected = torch.eye(c.width, device=private.device, dtype=private.dtype) if identity_qo else original
+            assert torch.equal(private, expected)
+        if identity_qo:
+            assert model.fw.controls.weight[-4:].count_nonzero().item() == 0
     warm = [run(0)[0]]
     if post:
         assert 0 < attn.c_proj.weight.grad.norm().item() < math.inf
-        first_grad = model.fw.controls.weight.grad[-4:] if no_qo else model.fw.o_proj.weight.grad
+        first_grad = model.fw.controls.weight.grad[-4:] if no_qo or identity_qo else model.fw.o_proj.weight.grad
         assert 0 < first_grad.norm().item() < math.inf
     if serial:
         for param in (model.fw.q_proj.weight, model.fw.o_proj.weight, model.fw.controls.weight):
@@ -131,7 +134,11 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
         for private, original in pairs:
             assert 0 < private.grad.norm().item() < math.inf
             assert not torch.equal(private, original)
+            if identity_qo:
+                assert not torch.equal(private, torch.eye(c.width, device=private.device, dtype=private.dtype))
         print('POST_FW_NO_QO_OK' if no_qo else 'POST_FW_PRIVATE_QO_OK', flush=True)
+        if identity_qo:
+            print('POST_FW_IDENTITY_INIT_OK', flush=True)
         for g in model.fw.controls.weight.grad.split((12, 4, 4)):
             assert 0 < g.norm().item() < math.inf
     if qo:
@@ -175,12 +182,13 @@ def main():
     parser.add_argument('--compare-swa', type=int, default=0, help='All layers use this many keys, including self')
     parser.add_argument('--compare-post', type=int, help='Post-backbone FW vs full-attention vanilla, window 0 for full')
     parser.add_argument('--post-fw-no-qo', action='store_true')
+    parser.add_argument('--post-fw-identity-qo', action='store_true')
     parser.add_argument('--fw-chunk', type=int, default=256)
     parser.add_argument('--post-fw-write-scale', type=float, default=1.)
     parser.add_argument('--post-fw-aux-weight', type=float, default=0.)
     a = parser.parse_args()
-    if a.post_fw_no_qo and a.compare_post is None:
-        parser.error('--post-fw-no-qo requires --compare-post')
+    if (a.post_fw_no_qo or a.post_fw_identity_qo) and a.compare_post is None:
+        parser.error('Post-FW projection options require --compare-post')
     compare_post = a.compare_post is not None
     window = a.compare_post if compare_post else a.compare_swa
     configure_attention('fa3' if window else 'fa2')
@@ -206,6 +214,7 @@ def main():
         result[variant] = check(data, name != 'vanilla', a.microbatch, qo=name == 'depth_fw_qo',
                                 serial=name == 'serial_fw', post=name == 'post_fw',
                                 no_qo=a.post_fw_no_qo and name == 'post_fw',
+                                identity_qo=a.post_fw_identity_qo and name == 'post_fw',
                                 chunk=a.fw_chunk if name == 'post_fw' else 256,
                                 write_scale=a.post_fw_write_scale if name == 'post_fw' else 1.,
                                 aux_weight=a.post_fw_aux_weight if name == 'post_fw' else 0.,

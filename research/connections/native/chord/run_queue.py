@@ -52,17 +52,16 @@ def manifest_runs(manifest, run_id, recipe):
             assert s['sequence_length'] == 2048 and s['microbatch'] == 16
             if s['recipe'] in POST_FW_SPECS:
                 assert '--post-fw' in s['model_args'] and '--depth-fw' not in s['model_args']
-                _, chunk, scale, aux = POST_FW_SPECS[s['recipe']]
+                _, chunk, scale, aux, qo_init = POST_FW_SPECS[s['recipe']]
                 assert s['post_fw_reference'] == 'b9903f95'
                 assert int(args.get('fw-chunk', 256)) == s['post_fw_chunk'] == chunk
                 assert float(args.get('post-fw-write-scale', 1.)) == s.get('post_fw_write_scale', 1.) == scale
                 assert float(args.get('post-fw-aux-weight', 0.)) == s.get('post_fw_aux_weight', 0.) == aux
-                assert ('--post-fw-no-qo' in s['model_args']) == full
+                assert ('--post-fw-no-qo' in s['model_args']) == (qo_init is None)
+                assert ('--post-fw-identity-qo' in s['model_args']) == (qo_init == 'identity')
+                assert s['post_fw_qo_init'] == qo_init and s['post_fw_qo'] == ('private' if qo_init else 'none')
                 if full:
-                    assert s['post_fw_qo'] == 'none' and s['post_fw_qo_init'] is None
                     assert s['post_fw_read_gate_init'] == 'zero' and s['baseline_run'] == 'a2793a7e'
-                else:
-                    assert s['post_fw_qo'] == 'private' and s['post_fw_qo_init'] == 'copy_final_attention'
                 assert s['post_fw_loss'] == 'softcapped_ntp' and s['post_fw_softcap'] == 15.
                 assert s['post_fw_final_norm'] == 'vanilla_rmsnorm'
             else:
@@ -145,7 +144,7 @@ def preflight(s, directory):
         output = 'swa-comparison.json' if s['attention_window'] else 'full-comparison.json'
         subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check',
                         '--compare-post' if post else '--compare-swa', str(s['attention_window']),
-                        *(['--post-fw-no-qo'] if s.get('post_fw_qo') == 'none' else []),
+                        *[arg for arg in s['model_args'] if arg in ('--post-fw-no-qo', '--post-fw-identity-qo')],
                         *[arg for arg in s['model_args'] if arg.startswith(('--fw-chunk=', '--post-fw-write-scale=', '--post-fw-aux-weight='))],
                         '--microbatch', str(s['microbatch']),
                         '--out', str(directory/output)], env=env, check=True, timeout=1800)
@@ -330,6 +329,7 @@ def preflight(s, directory):
             if s['recipe'] in POST_FW_SPECS:
                 assert config['model']['post_fw'] and not config['model']['depth_fw']
                 assert config['model']['post_fw_no_qo'] == (s['post_fw_qo'] == 'none')
+                assert config['model']['post_fw_identity_qo'] == (s['post_fw_qo_init'] == 'identity')
                 assert not config['model']['serial_fw'] and config['model']['depth_fw_chunk'] == s['post_fw_chunk']
                 assert config['model']['post_fw_write_scale'] == s.get('post_fw_write_scale', 1.)
                 assert config['model']['post_fw_aux_weight'] == s.get('post_fw_aux_weight', 0.)

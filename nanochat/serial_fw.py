@@ -31,14 +31,17 @@ class SerialFW(nn.Module):
         self.scale = nn.Parameter(torch.ones(width))
         self.shift = nn.Parameter(torch.zeros(width))
         if self.post:
-            # Match the last attention's initial values without tying parameters
-            # or advancing the RNG stream used for the controls and FW seed.
+            # Copy modules without sharing weights or consuming any RNG.
+            # Identity Q/O preserves the initial function of the unprojected arm.
             self.q_proj = None if config.post_fw_no_qo else deepcopy(projection_source.c_q)
             self.o_proj = None if config.post_fw_no_qo else deepcopy(projection_source.c_proj)
             self.controls = nn.Linear(width, 5*self.heads)
             nn.init.normal_(self.controls.weight, std=.02)
-            if config.post_fw_no_qo:
-                # With O removed, start at the vanilla function via the existing
+            if config.post_fw_identity_qo:
+                nn.init.eye_(self.q_proj.weight)
+                nn.init.eye_(self.o_proj.weight)
+            if config.post_fw_no_qo or config.post_fw_identity_qo:
+                # When O is not zero, start at the vanilla function via existing
                 # SiLU read gates. Their derivative at zero is 1/2.
                 nn.init.zeros_(self.controls.weight[-self.heads:])
         else:

@@ -43,9 +43,15 @@ VANILLA_TRIALS = {**VE_TRIALS,
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-# Window, chunk length, normalized write multiplier and outer backbone loss fraction.
-POST_FW_SPECS = {'swa_post_fw': (256, 256, 1., 0.), 'full_post_fw': (0, 256, 1., 0.),
-                 'full_post_fw_c64': (0, 64, .5, 0.), 'full_post_fw_aux': (0, 256, 1., .5)}
+# Window, chunk, normalized write multiplier, outer backbone loss fraction, Q/O initialization.
+POST_FW_SPECS = {
+    'swa_post_fw': (256, 256, 1., 0., 'copy_final_attention'),
+    'full_post_fw': (0, 256, 1., 0., None),
+    'full_post_fw_c64': (0, 64, .5, 0., None),
+    'full_post_fw_aux': (0, 256, 1., .5, None),
+    'full_post_fw_identity': (0, 256, 1., 0., 'identity'),
+    'full_post_fw_identity_aux': (0, 256, 1., .5, 'identity'),
+}
 RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, *POST_FW_SPECS, 'swa_depth_fw_qo', 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', 'serial_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
@@ -167,7 +173,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     streams = 4 if variant == 'mhc' else 1
     arch, backend, window = ('native', 'fa3', 'SSSL') if native else ('vanilla', 'fa2', 'L')
     if recipe in POST_FW_SPECS:
-        attention_window, chunk, write_scale, aux_weight = POST_FW_SPECS[recipe]
+        attention_window, chunk, write_scale, aux_weight, qo_init = POST_FW_SPECS[recipe]
         if attention_window:
             backend, window = 'fa3', 'S'
         source.update(attention_window=attention_window, sequence_length=2048)
@@ -231,14 +237,14 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
                           post_fw_init_rank=32, post_fw_inner_lr=.001,
                           post_fw_muon_steps=5, post_fw_meta_gradient='full', post_fw_loss='softcapped_ntp',
                           post_fw_softcap=15., post_fw_final_norm='vanilla_rmsnorm',
-                          post_fw_qo='private', post_fw_qo_init='copy_final_attention',
+                          post_fw_qo='private' if qo_init else 'none', post_fw_qo_init=qo_init,
                           post_fw_read_scale='per_head_silu',
                           post_fw_query_norm='unit_l2', post_fw_rope_dim=64, post_fw_rope_theta=1000000)
             if not attention_window:
                 if baseline != 'a2793a7e':
                     raise ValueError('Full attention post-FW compares against vanilla a2793a7e')
-                flags.append('--post-fw-no-qo')
-                source.update(post_fw_qo='none', post_fw_qo_init=None, post_fw_read_gate_init='zero')
+                flags.append('--post-fw-identity-qo' if qo_init == 'identity' else '--post-fw-no-qo')
+                source.update(post_fw_read_gate_init='zero')
         if recipe == 'serial_fw':
             flags.append('--serial-fw')
             source.update(model_variant='serial_fw', serial_fw_reference='795ca7bc',

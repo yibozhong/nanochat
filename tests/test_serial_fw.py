@@ -330,3 +330,34 @@ def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(redu
         ConnectionConfig(post_fw_aux_weight=weight)
     with pytest.raises(ValueError):
         ConnectionConfig(post_fw=True, post_fw_aux_weight=1.)
+
+
+@pytest.mark.parametrize('aux', [0., .5])
+def test_identity_qo_is_a_matched_trainable_control(aux):
+    shared = dict(post=True, attention_window=0, post_fw_aux_weight=aux,
+                  residual_projection_init='normal')
+    plain = small_model(**shared, post_fw_no_qo=True)
+    projected = small_model(**shared, post_fw_identity_qo=True)
+    optimizer_for(projected)
+    a, b = plain.fw, projected.fw
+    for name, p in plain.named_parameters():
+        torch.testing.assert_close(p, projected.get_parameter(name), atol=0, rtol=0)
+    for layer in (b.q_proj, b.o_proj):
+        torch.testing.assert_close(layer.weight, torch.eye(16, dtype=torch.float64), atol=0, rtol=0)
+    ids = torch.randint(31, (2, 8))
+    labels = ids.roll(-1, 1)
+    torch.testing.assert_close(plain(ids), projected(ids), atol=0, rtol=0)
+    # Exercise nonzero reads and several online writes with the same gates.
+    with torch.no_grad():
+        a.controls.weight[-4:].normal_(std=.1)
+        b.controls.weight.copy_(a.controls.weight)
+    first = plain(ids, labels, dense=True)
+    second = projected(ids, labels, dense=True)
+    torch.testing.assert_close(first, second, atol=1e-12, rtol=1e-12)
+    first.backward()
+    second.backward()
+    for name, p in plain.named_parameters():
+        torch.testing.assert_close(p.grad, projected.get_parameter(name).grad, atol=1e-9, rtol=1e-8)
+    assert b.q_proj.weight.grad.norm() > 0 and b.o_proj.weight.grad.norm() > 0
+    with pytest.raises(ValueError):
+        ConnectionConfig(post_fw=True, post_fw_identity_qo=True, post_fw_no_qo=True)
