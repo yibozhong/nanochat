@@ -47,6 +47,17 @@ def _eager_ntp(logits, targets, observed):
     return ce.view_as(targets), grad
 
 
+def _plain_ntp(logits, targets, observed):
+    """Uncapped final CE and its differentiable per-sequence mean gradient."""
+    logp = _wide(logits).log_softmax(-1)
+    loss = F.nll_loss(logp.flatten(0, 1), targets.flatten(), reduction='none')
+    grad = None
+    if observed is not None:
+        delta = logp.exp().scatter_add(-1, observed.long().unsqueeze(-1), -torch.ones_like(logp[..., :1]))
+        grad = (delta / observed.size(1)).to(logits.dtype)
+    return loss.view_as(targets), grad
+
+
 def _muon(momentum, dtype):
     # Pack all three matrices and all sequences together. In this orientation
     # the five polynomials only build D x D Gram matrices (D <= F).
@@ -168,7 +179,7 @@ def _update(state, q, gate, up, hidden, dy, rates, decay):
 class DepthFWModel(ConnectionModel):
     def __init__(self, config):
         super().__init__(config)
-        if config.serial_fw:
+        if config.serial_fw or config.post_fw:
             from nanochat.serial_fw import SerialFW
             self.fw = SerialFW(config)
         else:
@@ -186,7 +197,11 @@ class DepthFWModel(ConnectionModel):
         return self
 
     def _chunk(self, state, last, q, rates, beta, head, targets, observed, dense, hidden_only):
-        if self.config.serial_fw:
+        if self.config.post_fw:
+            beta, amplitude = beta.unbind(-1)
+            h, trace = self.fw.read(q, last, state[0], proj=self.blocks[-1].attn.c_proj.weight,
+                                    amplitude=amplitude)
+        elif self.config.serial_fw:
             mlp = self.blocks[-1].mlp
             h, trace = self.fw.read(q, last, state[0], mlp.c_fc.weight, mlp.c_proj.weight)
         else:
@@ -195,10 +210,12 @@ class DepthFWModel(ConnectionModel):
             return h, state
         logits = F.linear(h, head)
         if targets is None:
-            result = h if hidden_only else 15. * (_wide(logits) / 15.).tanh()
+            result = h if hidden_only else self._output_logits(logits)
         if observed is not None or targets is not None:
             ntp = _eager_ntp
-            if not dense and logits.is_cuda and logits.dtype != torch.float64 and logits.size(-1) <= 32768:
+            if self.config.post_fw:
+                ntp = _plain_ntp
+            elif not dense and logits.is_cuda and logits.dtype != torch.float64 and logits.size(-1) <= 32768:
                 from nanochat.depth_fw_ce import ntp
             loss, grad = ntp(logits, targets if targets is not None else observed, observed)
             if targets is not None:
@@ -215,7 +232,7 @@ class DepthFWModel(ConnectionModel):
         start = kv_cache.get_pos() if kv_cache is not None else 0
         # Exactly one complete causal backbone pass, including the training case.
         from nanochat.gpt import norm
-        if self.config.serial_fw:
+        if self.config.serial_fw or self.config.post_fw:
             layers = self.backbone(norm(embeddings), kv_cache, token_ids=idx).unsqueeze(2)
         else:
             _, layers = self.backbone(norm(embeddings), kv_cache, return_layers=True, token_ids=idx)
@@ -233,7 +250,9 @@ class DepthFWModel(ConnectionModel):
             state = self.fw.initial(idx.size(0), layers.dtype)
             bank, tokens = layers, idx
         length = idx.size(1)
-        if self.config.serial_fw:
+        if self.config.post_fw:
+            q, rates, beta = self.fw.encode(layers.squeeze(2), start, self.blocks[-1].attn.c_q.weight)
+        elif self.config.serial_fw:
             q, rates, beta = self.fw.encode(layers.squeeze(2), start)
         else:
             cos, sin = self.cos[:, start:start+length], self.sin[:, start:start+length]
@@ -256,6 +275,18 @@ class DepthFWModel(ConnectionModel):
             tail = (bank.size(1)-1) // chunk * chunk
             kv_cache.depth_fw = state, bank[:, tail:].clone(), tokens[:, tail:].clone()
         return torch.cat(results, dim=1)[:, skip:]
+
+    def _output_logits(self, logits):
+        return _wide(logits) if self.config.post_fw else 15. * (_wide(logits) / 15.).tanh()
+
+    def readout(self, h, targets=None, dense=False, loss_reduction='mean'):
+        if not self.config.post_fw:
+            return super().readout(h, targets, dense, loss_reduction)
+        logits = self._output_logits(F.linear(h, self.lm_head.weight.to(h.dtype)))
+        if targets is None:
+            return logits
+        loss = F.cross_entropy(logits.flatten(0, 1), targets.flatten(), reduction=loss_reduction)
+        return loss.view_as(targets) if loss_reduction == 'none' else loss
 
     def hidden_from_embeddings(self, embeddings, idx, kv_cache=None):
         return self._scan(embeddings, idx, kv_cache=kv_cache, hidden_only=True)

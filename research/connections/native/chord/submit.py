@@ -43,7 +43,7 @@ VANILLA_TRIALS = {**VE_TRIALS,
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'swa_depth_fw_qo', 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', 'serial_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
+RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'swa_post_fw', 'swa_depth_fw_qo', 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', 'serial_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -163,6 +163,9 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     variant = {'vanilla_attnres': 'attnres', 'vanilla_mhc': 'mhc', 'mhc': 'mhc'}.get(recipe, 'baseline')
     streams = 4 if variant == 'mhc' else 1
     arch, backend, window = ('native', 'fa3', 'SSSL') if native else ('vanilla', 'fa2', 'L')
+    if recipe == 'swa_post_fw':
+        backend, window = 'fa3', 'S'
+        source.update(attention_window=256, sequence_length=2048)
     if recipe == 'swa_depth_fw_qo':
         if baseline != '12b7d6bd':
             raise ValueError('SWA Depth FW uses the matched packed 2K full-KV run 12b7d6bd')
@@ -209,6 +212,16 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if recipe == 'mhc':
             flags = (HERE/'mhc.args').read_text().splitlines()
         source.update(model_args=flags, model_variant='channel_normalized' if channel_normalized else variant)
+        if recipe == 'swa_post_fw':
+            flags.extend(['--post-fw', f"--attention-window={source['attention_window']}"])
+            source.update(model_variant='post_fw', post_fw_reference='b9903f95',
+                          post_fw_reference_commit='04f4e85723ac4ac073a080310abc714b1087cf4d',
+                          post_fw_position='after_backbone_before_final_norm',
+                          post_fw_heads=4, post_fw_head_width=128, post_fw_hidden_per_head=512,
+                          post_fw_chunk=256, post_fw_init_rank=32, post_fw_inner_lr=.001,
+                          post_fw_muon_steps=5, post_fw_meta_gradient='full', post_fw_loss='plain_ntp',
+                          post_fw_qo='tied_final_attention', post_fw_read_scale='per_head_silu',
+                          post_fw_query_norm='unit_l2', post_fw_rope_dim=64, post_fw_rope_theta=1000000)
         if recipe == 'serial_fw':
             flags.append('--serial-fw')
             source.update(model_variant='serial_fw', serial_fw_reference='795ca7bc',
@@ -303,7 +316,7 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
     large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe in
-                             ('vanilla_source_channel', 'depth_fw_qo', 'serial_fw', 'swa_depth_fw_qo')
+                             ('vanilla_source_channel', 'depth_fw_qo', 'serial_fw', 'swa_depth_fw_qo', 'swa_post_fw')
                              or depth_study_layers or vanilla_value_embeddings)
     collection = 'nanochat-checkpoints'
     if vanilla_value_embeddings:

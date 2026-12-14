@@ -12,10 +12,10 @@ from nanochat.engine import KVCache
 from nanochat.gpt import norm
 
 
-def small_model(**kwargs):
+def small_model(*, post=False, **kwargs):
     torch.manual_seed(42)
     c = ConnectionConfig(width=16, depth=3, heads=2, vocab_size=31, sequence_length=8,
-                         serial_fw=True, depth_fw_chunk=2, **kwargs)
+                         post_fw=post, serial_fw=not post, depth_fw_chunk=2, attention_window=3 if post else 0, **kwargs)
     return build_connection_model(c).double()
 
 
@@ -27,16 +27,22 @@ def reference(model, ids, labels):
         x = block(x, cos, sin)
     final = model.blocks[-1]
     x = x + final.attention_branch(x, cos, sin)
+    post = model.config.post_fw
+    if post:
+        x = x + final.mlp(norm(x))
     pre = F.rms_norm(x, (16,), fw.in_gain, 1e-6)
     controls = fw.controls(pre)
     rates = F.softplus(controls[..., :12].view(*ids.shape, 4, 3) + math.log(math.expm1(.001)))
-    beta = controls[..., 12:].sigmoid()
-    q = F.silu(fw.q_proj(pre)*fw.scale + fw.shift).view(*ids.shape, 4, 4)
-    q = q / (q.norm(dim=-1, keepdim=True)+1e-5) * math.sqrt(4/192)
+    beta = controls[..., 12:16].sigmoid()
+    query = final.attn.c_q(pre) if post else fw.q_proj(pre)
+    q = F.silu(query*fw.scale + fw.shift).view(*ids.shape, 4, 4)
+    q = q / (q.norm(dim=-1, keepdim=True)+1e-5)
+    if not post:
+        q = q * math.sqrt(4/192)
     angle = torch.outer(torch.arange(ids.size(1)).float(), 1/(1e6**(torch.arange(0, 16, 2).float()/16)))
     a, b = q.flatten(-2).chunk(2, -1)
     q = torch.cat((a*angle.cos()-b*angle.sin(), b*angle.cos()+a*angle.sin()), -1).view_as(q)
-    seeds = [l@r + .5*torch.eye(32, 4, dtype=x.dtype) for l, r in zip(fw.left, fw.right)]
+    seeds = [l@r + .5*torch.eye(16 if post else 32, 4, dtype=x.dtype) for l, r in zip(fw.left, fw.right)]
     result = []
     for row in range(len(ids)):
         w = master = [[seeds[2*h], fw.down[h], seeds[2*h+1]] for h in range(4)]
@@ -49,9 +55,14 @@ def reference(model, ids, labels):
                 z = q[row, s, h]
                 raw.append(F.linear(F.silu(F.linear(z, gate)) * F.linear(z, up), down))
             mem = F.rms_norm(torch.stack(raw, 1), (4,), fw.out_gain, 1e-5)
-            z = x[row, s] + fw.o_proj(mem.flatten(1))
-            z = z + final.mlp(norm(z))
-            logits = 15 * torch.tanh(model.lm_head(norm(z)) / 15)
+            if post:
+                gated = mem * F.silu(controls[row, s, 16:]).unsqueeze(-1)
+                z = x[row, s] + final.attn.c_proj(gated.flatten(1))
+                logits = model.lm_head(F.rms_norm(z, (16,), fw.final_gain, 1e-6))
+            else:
+                z = x[row, s] + fw.o_proj(mem.flatten(1))
+                z = z + final.mlp(norm(z))
+                logits = 15 * torch.tanh(model.lm_head(norm(z)) / 15)
             losses.append(F.cross_entropy(logits, labels[row, s], reduction='none'))
             if i+2 >= ids.size(1):
                 break
@@ -79,11 +90,15 @@ def reference(model, ids, labels):
 
 
 @pytest.mark.parametrize('recompute', [False, True])
-def test_serial_meta_gradients(recompute):
-    model = small_model(activation_checkpoint=recompute, residual_projection_init='normal')
+@pytest.mark.parametrize('post', [False, True])
+def test_serial_meta_gradients(recompute, post):
+    model = small_model(post=post, activation_checkpoint=recompute, residual_projection_init='normal')
     with torch.no_grad():
         model.lm_head.weight.normal_(std=.2)
         model.blocks[-1].mlp.c_proj.weight.normal_(std=.1)
+        if post:
+            model.fw.final_gain.uniform_(.8, 1.2)
+            model.fw.controls.bias.normal_(std=.2)
     x = torch.randint(31, (2, 5))
     y = torch.randint(31, x.shape)
     y[:, :4] = -100  # Supervision only after both differentiable writes.
@@ -123,9 +138,10 @@ def test_serial_initialization_and_cost():
         ConnectionConfig(serial_fw=True, depth_fw=True)
 
 
+@pytest.mark.parametrize('post', [False, True])
 @torch.inference_mode()
-def test_serial_causal_boundaries_and_cache():
-    model = small_model(residual_projection_init='normal').eval()
+def test_serial_causal_boundaries_and_cache(post):
+    model = small_model(post=post, residual_projection_init='normal').eval()
     x = torch.randint(31, (2, 7))
     x[1, :3] = x[0, :3]
     z = model(x)
@@ -143,3 +159,39 @@ def test_serial_causal_boundaries_and_cache():
         torch.testing.assert_close(z[:, i:j], model(x[:, i:j], kv_cache=kv))
     kv.reset()
     torch.testing.assert_close(z, model(x, kv_cache=kv))
+
+
+def test_post_fw_shares_projections_runs_full_backbone_once():
+    model = small_model(post=True)
+    optimizer_for(model)
+    fw = model.fw
+    assert fw.hidden == 16 and not hasattr(fw, 'q_proj') and not hasattr(fw, 'o_proj')
+    cost = model_cost(model.config, batch=2)
+    assert cost['additional_parameters'] == sum(p.numel() for p in fw.parameters())
+    assert cost['components_forward']['inner_mlp_vjp'] == 0
+    assert cost['fast_state_elements_per_sequence'] == 4*3*4*16
+    lengths = []
+    for block in model.blocks:
+        block.mlp.c_proj.register_forward_pre_hook(lambda _, a: lengths.append(a[0].size(1)))
+    ids = torch.randint(31, (2, 8))
+    model(ids, ids.roll(-1, 1)).backward()
+    assert lengths == [8, 8, 8]
+    attn = model.blocks[-1].attn
+    assert attn.c_proj.weight.grad.norm() > 0
+    assert fw.controls.weight.grad.count_nonzero() == 0
+    with torch.no_grad():
+        attn.c_proj.weight.normal_(std=.1)
+    model.zero_grad(set_to_none=True)
+    targets = torch.randint(31, ids.shape)
+    targets[:, :-2] = -100
+    model(ids, targets).backward()
+    g = fw.controls.weight.grad
+    assert all(p.norm() > 0 for p in g.split((12, 4, 4)))
+    assert attn.c_q.weight.grad.norm() > 0
+    model.eval()
+    with torch.no_grad():
+        online, frozen = model(ids), model(ids, adapt=False)
+        torch.testing.assert_close(online[:, :2], frozen[:, :2])
+        assert not torch.equal(online[:, 2:], frozen[:, 2:])
+        torch.testing.assert_close(model.readout(model.hidden(ids)), online)
+        torch.testing.assert_close(model.readout(model.hidden(ids), targets), model(ids, targets))

@@ -44,11 +44,15 @@ def manifest_runs(manifest, run_id, recipe):
         args = dict(option[2:].split('=', 1) for option in s['model_args'] if '=' in option)
         assert args['residual-projection-init'] == 'zero' and args['variant'] == s['connection_variant']
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
-        if s['recipe'] == 'swa_depth_fw_qo':
+        if s['recipe'] in ('swa_depth_fw_qo', 'swa_post_fw'):
             assert s['attention_backend'] == 'fa3' and s['window_pattern'] == 'S'
             assert int(args['attention-window']) == s['attention_window'] == 256
             assert s['sequence_length'] == 2048 and s['microbatch'] == 16
-            assert '--depth-fw-qo' in s['model_args'] and s['baseline_run'] == '12b7d6bd'
+            if s['recipe'] == 'swa_post_fw':
+                assert '--post-fw' in s['model_args'] and '--depth-fw' not in s['model_args']
+                assert s['post_fw_reference'] == 'b9903f95' and s['post_fw_chunk'] == 256
+            else:
+                assert '--depth-fw-qo' in s['model_args'] and s['baseline_run'] == '12b7d6bd'
         if s['recipe'] in ABLATION_ARGS or s['recipe'] in TOKEN_COMPONENTS:
             assert s['model_args'] == chord_args(s['recipe'])
         if s['recipe'] in CHORD_EXPIRY_RECIPES:
@@ -116,13 +120,17 @@ def preflight(s, directory):
     channel_normalized = bool(s.get('channel_normalized_attention'))
     chord_expiry = s['recipe'] in CHORD_EXPIRY_RECIPES
     bypass = s['recipe'] == 'chord_expiry_bypass'
-    if s['recipe'] == 'swa_depth_fw_qo':
+    if s['recipe'] in ('swa_depth_fw_qo', 'swa_post_fw'):
         # CPU float64 reference tests must not dispatch to the GPU-only FA3 kernel.
-        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_depth_fw.py',
-                        'tests/test_depth_fw_swa.py'], env=dict(env, NANOCHAT_DISABLE_FA3='1'),
-                       check=True, timeout=900)
+        tests = ['tests/test_depth_fw.py', 'tests/test_depth_fw_swa.py']
+        post = s['recipe'] == 'swa_post_fw'
+        if post:
+            tests.append('tests/test_serial_fw.py')
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', *tests],
+                       env=dict(env, NANOCHAT_DISABLE_FA3='1'), check=True, timeout=900)
         subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check',
-                        '--compare-swa', str(s['attention_window']), '--microbatch', str(s['microbatch']),
+                        '--compare-post' if post else '--compare-swa', str(s['attention_window']),
+                        '--microbatch', str(s['microbatch']),
                         '--out', str(directory/'swa-comparison.json')], env=env, check=True, timeout=1800)
     if chord_expiry or s['recipe'] in ('depth_fw', 'depth_fw_qo'):
         test = s['recipe'] if chord_expiry else 'depth_fw'
@@ -298,11 +306,15 @@ def preflight(s, directory):
                     raise ValueError(f'Invalid paired timing for {label}')
                 if ratio > s['max_paired_step_time_ratio'] and not report_only:
                     raise RuntimeError(f'{label} paired step time exceeds budget: {ratio:.3f}x')
-        if s['recipe'] == 'swa_depth_fw_qo':
+        if s['recipe'] in ('swa_depth_fw_qo', 'swa_post_fw'):
             assert config['model']['attention_window'] == s['attention_window']
             assert config['model']['sequence_length'] == s['sequence_length']
             assert config['protocol']['microbatch'] == 16 and config['protocol']['grad_accum'] == 1
-            assert config['model']['depth_fw_qo']
+            if s['recipe'] == 'swa_post_fw':
+                assert config['model']['post_fw'] and not config['model']['depth_fw']
+                assert not config['model']['serial_fw'] and config['model']['depth_fw_chunk'] == 256
+            else:
+                assert config['model']['depth_fw_qo']
         if s.get('vanilla_value_embeddings'):
             m = config['model']
             assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'

@@ -79,14 +79,15 @@ def check_local_attention(window):
     print('SWA_MASK_OK', window, flush=True)
 
 
-def check(data, enabled, microbatch, *, qo=False, serial=False, window=0, steps=7):
+def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, window=0, steps=7):
     seed_all()
-    c = ConnectionConfig(serial_fw=serial, depth_fw=enabled and not serial, depth_fw_qo=qo, streams=1,
+    c = ConnectionConfig(post_fw=post, serial_fw=serial, depth_fw=enabled and not (serial or post),
+                         depth_fw_qo=qo, streams=1,
                          sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
     model = build_connection_model(c).prepare(compile_blocks=True)
     opt, wd = optimizer_for(model)
-    print('Starting', 'Serial FW' if serial else 'Depth FW Q/O' if qo else 'Depth FW' if enabled else 'vanilla', flush=True)
+    print('Starting', 'Post-backbone FW' if post else 'Serial FW' if serial else 'Depth FW Q/O' if qo else 'Depth FW' if enabled else 'vanilla', flush=True)
 
     def run(step):
         schedule(opt, step, STEPS, wd)
@@ -99,12 +100,17 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, window=0, steps=
         return loss, seconds
 
     warm = [run(0)[0]]
+    if post:
+        assert model.blocks[-1].attn.c_proj.weight.grad.norm().item() > 0
     if serial:
         for param in (model.fw.q_proj.weight, model.fw.o_proj.weight, model.fw.controls.weight):
             assert 0 < param.grad.norm().item() < math.inf
     if qo:
         assert model.fw.o_proj.weight.grad.norm().item() > 0
     warm.append(run(1)[0])
+    if post:
+        for g in model.fw.controls.weight.grad.split((12, 4, 4)):
+            assert 0 < g.norm().item() < math.inf
     if qo:
         assert model.fw.q_proj.weight.grad.norm().item() > 0
     torch.cuda.reset_peak_memory_stats()
@@ -144,8 +150,10 @@ def main():
     parser.add_argument('--compare-serial', action='store_true',
                         help='Probe initialization and compare serial FW with depth FW Q/O')
     parser.add_argument('--compare-swa', type=int, default=0, help='All layers use this many keys, including self')
+    parser.add_argument('--compare-post', type=int, default=0, help='Compare two all-SWA FW readouts')
     a = parser.parse_args()
-    configure_attention('fa3' if a.compare_swa else 'fa2')
+    window = a.compare_swa or a.compare_post
+    configure_attention('fa3' if window else 'fa2')
     torch.backends.cuda.matmul.allow_tf32 = False
     data = PackedData(a.data_dir)
     result = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, microbatch=a.microbatch)
@@ -154,20 +162,23 @@ def main():
         result['initialization'] = initialization_probe(data, a.microbatch)
         json_write(a.out, result)
         variants = ('serial_fw', 'depth_fw_qo')
-    if a.compare_swa:
-        check_local_attention(a.compare_swa)
-        variants = ('swa_depth_fw_qo', 'depth_fw_qo')
-        result.update(window=a.compare_swa, context=data.manifest['sequence_length'], steps=40)
+    if window:
+        check_local_attention(window)
+        variants = ('swa_post_fw', 'swa_depth_fw_qo') if a.compare_post else ('swa_depth_fw_qo', 'depth_fw_qo')
+        result.update(window=window, context=data.manifest['sequence_length'], steps=40)
     for variant in variants:
         local = variant.startswith('swa_')
         name = variant.removeprefix('swa_')
         print('Checking', variant, flush=True)
         result[variant] = check(data, name != 'vanilla', a.microbatch, qo=name == 'depth_fw_qo',
-                                serial=name == 'serial_fw', window=a.compare_swa if local else 0,
-                                steps=40 if a.compare_swa else 7)
+                                serial=name == 'serial_fw', post=name == 'post_fw',
+                                window=window if local else 0, steps=40 if window else 7)
         json_write(a.out, result)
         gc.collect()
         torch.cuda.empty_cache()
+    if a.compare_post:
+        report = {name: dict(dev=result[name]['dev'], tokens_s=result[name]['tokens_s']) for name in variants}
+        print('POST_FW_DIAGNOSTIC', json.dumps(report), flush=True)
     if a.compare_swa:
         local, full = result['swa_depth_fw_qo'], result['depth_fw_qo']
         assert local['params'] == full['params']

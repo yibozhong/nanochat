@@ -1,8 +1,8 @@
-"""LaCT-E2E final-block memory for a vanilla NanoChat backbone.
+"""LaCT-E2E memory inside or immediately after the final NanoChat block.
 
 The attention prefix runs once. Each chunk reads four independent memories,
-then runs the original final MLP and prediction head. All terms of the
-inner VJP remain in the outer autograd graph, including the slow MLP.
+then runs the prediction head. Only the in-block variant also runs the
+slow MLP per chunk. Both keep the full VJP in the outer autograd graph.
 """
 import math
 
@@ -21,19 +21,25 @@ class SerialFW(nn.Module):
         super().__init__()
         width = config.width
         d = self.dim = width // self.heads
-        f = self.hidden = 8*d
-        rank = min(64, d)
+        self.post = config.post_fw
+        f = self.hidden = (4 if self.post else 8)*d
+        rank = min(32 if self.post else 64, d)
         self.in_gain = nn.Parameter(torch.ones(width))
         self.out_gain = nn.Parameter(torch.ones(d))
         self.scale = nn.Parameter(torch.ones(width))
         self.shift = nn.Parameter(torch.zeros(width))
-        self.q_proj = Linear(width, width, bias=False)
-        self.o_proj = Linear(width, width, bias=False)
-        self.controls = nn.Linear(width, 4*self.heads)
-        # The 700M private projections copy nonzero N(0,.02) attention weights.
-        # Draw directly here to leave NanoChat's zero attention O unchanged.
-        for proj in (self.q_proj, self.o_proj, self.controls):
-            nn.init.normal_(proj.weight, std=.02)
+        if self.post:
+            # b9903f95 (04f4e857) shares the last attention Q/O. The fifth
+            # output per head is the SiLU gate on its normalized FW read.
+            self.final_gain = nn.Parameter(torch.ones(width))
+            self.controls = nn.Linear(width, 5*self.heads)
+            nn.init.normal_(self.controls.weight, std=.02)
+        else:
+            self.q_proj = Linear(width, width, bias=False)
+            self.o_proj = Linear(width, width, bias=False)
+            self.controls = nn.Linear(width, 4*self.heads)
+            for proj in (self.q_proj, self.o_proj, self.controls):
+                nn.init.normal_(proj.weight, std=.02)
         nn.init.zeros_(self.controls.bias)
         self.base_lr_inv = math.log(math.expm1(.001))
         # Keep each head as a separate matrix for the outer Muon optimizer.
@@ -59,21 +65,28 @@ class SerialFW(nn.Module):
         master = seed.unsqueeze(0).expand(batch, -1, -1, -1, -1)
         return seed.to(dtype).expand_as(master), master, torch.zeros_like(seed).expand_as(master)
 
-    def encode(self, x, start):
+    def encode(self, x, start, q_weight=None):
         pre = (_rms(x)[0] * self.in_gain).to(x.dtype)
         ctrl = F.linear(pre, self.controls.weight.to(x.dtype), self.controls.bias.to(x.dtype))
         rates = _wide(ctrl[..., :3*self.heads]).unflatten(-1, (self.heads, 3))
         rates = F.softplus(rates + self.base_lr_inv)
-        beta = ctrl[..., 3*self.heads:].sigmoid()
-        q = F.silu(self.q_proj(pre) * self.scale + self.shift)
+        beta = ctrl[..., 3*self.heads:4*self.heads].sigmoid()
+        if self.post:
+            beta = torch.stack((beta, F.silu(ctrl[..., 4*self.heads:])), dim=-1)
+            query = F.linear(pre, q_weight.to(pre.dtype))
+        else:
+            query = self.q_proj(pre)
+        q = F.silu(query * self.scale + self.shift)
         q = q.view(*x.shape[:2], self.heads, self.dim)
-        q = q / (q.norm(dim=-1, keepdim=True) + 1e-5) * math.sqrt(self.dim / 192.)
+        q = q / (q.norm(dim=-1, keepdim=True) + 1e-5)
+        if not self.post:
+            q = q * math.sqrt(self.dim / 192.)
         a, b = q.to(x.dtype).reshape(*x.shape[:2], -1, self.rope_dim).chunk(2, -1)
         cos = self.cos[:, start:start+x.size(1)].to(x.dtype)
         sin = self.sin[:, start:start+x.size(1)].to(x.dtype)
         return torch.cat((a*cos - b*sin, b*cos + a*sin), -1).view_as(q), rates, beta
 
-    def read(self, q, last, weights, fc, proj):
+    def read(self, q, last, weights, fc=None, proj=None, *, amplitude=None):
         b, t, heads, d = q.shape
         rows = q.transpose(1, 2).reshape(b*heads, t, d)
         pair, down = weights.flatten(0, 1).split((2, 1), dim=1)
@@ -81,6 +94,14 @@ class SerialFW(nn.Module):
         hidden = F.silu(gate) * up
         raw = hidden.bmm(down.squeeze(1))
         unit, inv = _rms(raw, 1e-5)
+        if self.post:
+            amplitude = amplitude.transpose(1, 2).reshape(b*heads, t, 1)
+            mem = (unit * self.out_gain).to(last.dtype) * amplitude
+            mem = mem.view(b, heads, t, d).transpose(1, 2).reshape_as(last)
+            proj = proj.to(last.dtype)
+            out, out_inv = _rms(last + F.linear(mem, proj))
+            trace = (rows, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv)
+            return (out * self.final_gain).to(last.dtype), trace
         mem = (unit * self.out_gain).view(b, heads, t, d).transpose(1, 2).reshape_as(last)
         z = last + self.o_proj(mem.to(last.dtype))
         # Same ReLU^2 MLP and RMSNorm epsilon as the ordinary final NanoChat block.
@@ -93,12 +114,19 @@ class SerialFW(nn.Module):
         return out.to(z.dtype), trace
 
     def write(self, state, trace, dh, rates, beta):
-        q, gate, up, hidden, unit, inv, pre, pre_inv, fc, proj, act, out, out_inv = trace
-        dout = _rms_vjp(_wide(dh), out, out_inv).to(q.dtype)
-        dpre = ((dout @ proj) * (2 * act)) @ fc
-        dz = dout + _rms_vjp(_wide(dpre), pre, pre_inv).to(q.dtype)
-        dm = dz @ self.o_proj.weight.to(q.dtype)
+        if self.post:
+            q, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv = trace
+            dz = _rms_vjp(_wide(dh) * self.final_gain, out, out_inv).to(q.dtype)
+            dm = dz @ proj
+        else:
+            q, gate, up, hidden, unit, inv, pre, pre_inv, fc, proj, act, out, out_inv = trace
+            dout = _rms_vjp(_wide(dh), out, out_inv).to(q.dtype)
+            dpre = ((dout @ proj) * (2 * act)) @ fc
+            dz = dout + _rms_vjp(_wide(dpre), pre, pre_inv).to(q.dtype)
+            dm = dz @ self.o_proj.weight.to(q.dtype)
         dm = dm.unflatten(-1, (self.heads, self.dim)).transpose(1, 2).reshape_as(unit)
+        if self.post:
+            dm = dm * amplitude
         dy = _rms_vjp(_wide(dm) * self.out_gain, unit, inv).to(q.dtype)
         flat = tuple(x.flatten(0, 1) for x in state)
         rates = rates.transpose(1, 2).flatten(0, 1)

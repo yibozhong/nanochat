@@ -191,6 +191,8 @@ def main():
     p.add_argument('--attention-backend', choices=('auto','sdpa_cudnn','fa3','fa2','hardware_auto'), default='auto')
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
+    p.add_argument('--post-fw', action='store_true', default=None,
+                   help='Pure SWA LaCT-E2E read after the completed backbone, tied last Q/O')
     p.add_argument('--serial-fw', action='store_true', default=None,
                    help='Four-head E2E memory between final attention and final MLP')
     p.add_argument('--depth-fw', action='store_true', default=None,
@@ -261,6 +263,8 @@ def main():
         a.frame_transport = a.expiry_horizon_read = a.writer_expiry = True
     if a.expiry_horizon_read is None:
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
+    if a.post_fw is None:
+        a.post_fw = bool(a.resume and state['config'].get('post_fw'))
     if a.serial_fw is None:
         a.serial_fw = bool(a.resume and state['config'].get('serial_fw'))
     if a.depth_fw_qo is None:
@@ -281,7 +285,7 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
-    c=ConnectionConfig(**shape, serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
+    c=ConnectionConfig(**shape, post_fw=a.post_fw, serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
                        frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
@@ -344,6 +348,8 @@ def main():
         p.error('Channel-normalized attention setting differs from the submission manifest')
     if a.formal_training and c.attention_window != source.get('attention_window', 0):
         p.error('Sliding attention window differs from the submission manifest')
+    if a.formal_training and c.post_fw != (source.get('model_variant') == 'post_fw'):
+        p.error('Post-backbone FW differs from the submission manifest')
     if a.formal_training and c.serial_fw != (source.get('model_variant') == 'serial_fw'):
         p.error('Serial FW differs from the submission manifest')
     if a.formal_training and c.depth_fw != (source.get('model_variant') == 'depth_fw'):
@@ -450,7 +456,8 @@ def main():
         parameters=sum(p.numel() for p in model.parameters()),
         attention_rule='sliding_window' if c.attention_window else 'original' if c.source_channel else c.attention_kernel,
         ffn_rule='original',
-        residual_mixing=('serial_fw' if c.serial_fw else
+        residual_mixing=('post_fw' if c.post_fw else
+                         'serial_fw' if c.serial_fw else
                          'depth_fw_qo' if c.depth_fw_qo else
                          'depth_fw' if c.depth_fw else
                          'source_channel' if c.source_channel else
@@ -469,7 +476,8 @@ def main():
                    'Arc matrix updates + native AdamW' if a.matrix_optimizer == 'arc' else
                    'native MuonAdamW; connector AdamW at native unembedding LR, no decay'),
         optimizer_groups=initial_groups,
-        loss=('full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw else
+        loss=('uncapped NTP with full E2E chunk updates' if c.post_fw else
+              'full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw else
               'full-token full-vocabulary CCE; no gradient filtering'),
         references='research/connections/references.json')
     if a.chord_kernel != 'current':
@@ -659,7 +667,7 @@ def main():
 
     def dev_metrics(dev):
         metrics={'dev/ce':dev}
-        if c.depth_fw and c.attention_window and (step in (0, 50, 250, 1000, a.steps) or step % 2500 == 0):
+        if (c.depth_fw or c.post_fw) and c.attention_window and (step in (0, 50, 250, 1000, a.steps) or step % 2500 == 0):
             frozen, _ = evaluate(model, data, microbatch=a.microbatch, adapt=False)
             if not math.isfinite(frozen):
                 raise FloatingPointError('Non-finite frozen FW validation CE')
