@@ -23,6 +23,7 @@ class SerialFW(nn.Module):
         width = config.width
         d = self.dim = width // self.heads
         self.post = config.post_fw
+        self.write_scale = config.post_fw_write_scale
         f = self.hidden = (4 if self.post else 8)*d
         rank = min(32 if self.post else 64, d)
         self.in_gain = nn.Parameter(torch.ones(width))
@@ -138,5 +139,5 @@ class SerialFW(nn.Module):
         flat = tuple(x.flatten(0, 1) for x in state)
         rates = rates.transpose(1, 2).flatten(0, 1)
         decay = beta.mean(1).flatten()
-        new = _update(flat, q, gate, up, hidden, dy, rates, decay)
+        new = _update(flat, q, gate, up, hidden, dy, rates, decay, self.write_scale)
         return tuple(x.view_as(state[0]) for x in new)

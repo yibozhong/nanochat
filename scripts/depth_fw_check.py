@@ -79,10 +79,11 @@ def check_local_attention(window):
     print('SWA_MASK_OK', window, flush=True)
 
 
-def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7):
+def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7,
+          chunk=256, write_scale=1.):
     seed_all()
     c = ConnectionConfig(post_fw=post, post_fw_no_qo=no_qo, serial_fw=serial, depth_fw=enabled and not (serial or post),
-                         depth_fw_qo=qo, streams=1,
+                         depth_fw_qo=qo, streams=1, depth_fw_chunk=chunk, post_fw_write_scale=write_scale,
                          sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
     model = build_connection_model(c).prepare(compile_blocks=True)
@@ -169,6 +170,8 @@ def main():
     parser.add_argument('--compare-swa', type=int, default=0, help='All layers use this many keys, including self')
     parser.add_argument('--compare-post', type=int, help='Post-backbone FW vs full-attention vanilla, window 0 for full')
     parser.add_argument('--post-fw-no-qo', action='store_true')
+    parser.add_argument('--fw-chunk', type=int, default=256)
+    parser.add_argument('--post-fw-write-scale', type=float, default=1.)
     a = parser.parse_args()
     if a.post_fw_no_qo and a.compare_post is None:
         parser.error('--post-fw-no-qo requires --compare-post')
@@ -197,6 +200,8 @@ def main():
         result[variant] = check(data, name != 'vanilla', a.microbatch, qo=name == 'depth_fw_qo',
                                 serial=name == 'serial_fw', post=name == 'post_fw',
                                 no_qo=a.post_fw_no_qo and name == 'post_fw',
+                                chunk=a.fw_chunk if name == 'post_fw' else 256,
+                                write_scale=a.post_fw_write_scale if name == 'post_fw' else 1.,
                                 window=window if local else 0, steps=steps)
         json_write(a.out, result)
         gc.collect()

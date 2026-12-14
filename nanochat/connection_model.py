@@ -98,6 +98,7 @@ class ConnectionConfig:
     source_channel: bool = False
     post_fw: bool = False
     post_fw_no_qo: bool = False
+    post_fw_write_scale: float = 1.
     serial_fw: bool = False
     depth_fw: bool = False
     depth_fw_qo: bool = False
@@ -113,6 +114,9 @@ class ConnectionConfig:
             raise ValueError('All-layer sliding windows require a plain vanilla backbone and valid width')
         if self.depth_fw_qo:
             self.depth_fw = True
+        if (not math.isfinite(self.post_fw_write_scale) or self.post_fw_write_scale <= 0
+                or (not self.post_fw and self.post_fw_write_scale != 1.)):
+            raise ValueError('A custom write scale requires post_fw and must be finite and positive')
         if self.post_fw_no_qo and not self.post_fw:
             raise ValueError('Disabling FW projections requires post_fw')
         if self.post_fw and self.serial_fw:

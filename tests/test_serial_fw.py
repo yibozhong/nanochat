@@ -82,7 +82,7 @@ def reference(model, ids, labels):
                     for ca, cb, cc in _NS:
                         p = u @ u.T
                         u = ca*u + (cb*p + cc*p@p)@u
-                    m = master[h][j] + (u if j == 1 else u.T)
+                    m = master[h][j] + model.config.post_fw_write_scale * (u if j == 1 else u.T)
                     new_master[h].append(m)
                     new_w[h].append(m/(m.norm(dim=1, keepdim=True)+1e-5)*w[h][j].norm(dim=1, keepdim=True))
             master, w = new_master, new_w
@@ -91,9 +91,11 @@ def reference(model, ids, labels):
 
 
 @pytest.mark.parametrize('recompute', [False, True])
-@pytest.mark.parametrize('post,no_qo', [(False, False), (True, False), (True, True)])
-def test_serial_meta_gradients(recompute, post, no_qo):
-    model = small_model(post=post, post_fw_no_qo=no_qo, attention_window=3 if post and not no_qo else 0,
+@pytest.mark.parametrize('post,no_qo,scale', [(False, False, 1.), (True, False, 1.),
+                                            (True, True, 1.), (True, True, .5)])
+def test_serial_meta_gradients(recompute, post, no_qo, scale):
+    model = small_model(post=post, post_fw_no_qo=no_qo, post_fw_write_scale=scale,
+                        attention_window=3 if post and not no_qo else 0,
                         activation_checkpoint=recompute, residual_projection_init='normal')
     with torch.no_grad():
         model.lm_head.weight.normal_(std=.2)
@@ -230,6 +232,9 @@ def test_full_post_fw_no_qo_matches_vanilla_and_learns():
         assert not torch.equal(online[:, 2:], frozen[:, 2:])
     with pytest.raises(ValueError):
         ConnectionConfig(post_fw_no_qo=True)
+    for invalid in (0., -1., math.nan, math.inf):
+        with pytest.raises(ValueError):
+            ConnectionConfig(post_fw=True, post_fw_write_scale=invalid)
 
 
 def test_post_fw_private_projections():
