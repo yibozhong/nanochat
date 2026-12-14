@@ -52,10 +52,14 @@ def manifest_runs(manifest, run_id, recipe):
             assert s['sequence_length'] == 2048 and s['microbatch'] == 16
             if s['recipe'] in POST_FW_SPECS:
                 assert '--post-fw' in s['model_args'] and '--depth-fw' not in s['model_args']
-                _, chunk, scale, aux, qo_init = POST_FW_SPECS[s['recipe']]
+                _, chunk, scale, aux, qo_init, inner = POST_FW_SPECS[s['recipe']]
                 assert s['post_fw_reference'] == 'b9903f95'
                 assert int(args.get('fw-chunk', 256)) == s['post_fw_chunk'] == chunk
                 assert float(args.get('post-fw-write-scale', 1.)) == s.get('post_fw_write_scale', 1.) == scale
+                assert args.get('post-fw-inner-optimizer', 'muon') == s.get('post_fw_inner_optimizer', 'muon') == inner
+                assert s['post_fw_muon_steps'] == (0 if inner == 'sgd' else 5)
+                if inner == 'sgd':
+                    assert s['post_fw_sgd_base_lr'] == s['post_fw_inner_lr'] * scale
                 assert float(args.get('post-fw-aux-weight', 0.)) == s.get('post_fw_aux_weight', 0.) == aux
                 assert ('--post-fw-no-qo' in s['model_args']) == (qo_init is None)
                 assert ('--post-fw-identity-qo' in s['model_args']) == (qo_init == 'identity')
@@ -145,7 +149,8 @@ def preflight(s, directory):
         subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check',
                         '--compare-post' if post else '--compare-swa', str(s['attention_window']),
                         *[arg for arg in s['model_args'] if arg in ('--post-fw-no-qo', '--post-fw-identity-qo')],
-                        *[arg for arg in s['model_args'] if arg.startswith(('--fw-chunk=', '--post-fw-write-scale=', '--post-fw-aux-weight='))],
+                        *[arg for arg in s['model_args'] if arg.startswith(('--fw-chunk=', '--post-fw-write-scale=',
+                                                                          '--post-fw-inner-optimizer=', '--post-fw-aux-weight='))],
                         '--microbatch', str(s['microbatch']),
                         '--out', str(directory/output)], env=env, check=True, timeout=1800)
     if chord_expiry or s['recipe'] in ('depth_fw', 'depth_fw_qo'):
@@ -332,6 +337,7 @@ def preflight(s, directory):
                 assert config['model']['post_fw_identity_qo'] == (s['post_fw_qo_init'] == 'identity')
                 assert not config['model']['serial_fw'] and config['model']['depth_fw_chunk'] == s['post_fw_chunk']
                 assert config['model']['post_fw_write_scale'] == s.get('post_fw_write_scale', 1.)
+                assert config['model']['post_fw_inner_optimizer'] == s.get('post_fw_inner_optimizer', 'muon')
                 assert config['model']['post_fw_aux_weight'] == s.get('post_fw_aux_weight', 0.)
             else:
                 assert config['model']['depth_fw_qo']

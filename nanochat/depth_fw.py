@@ -146,7 +146,7 @@ class DepthFW(nn.Module):
         return _update(state, q, gate, up, hidden, dy, rates.flatten(1, 2), beta.mean((1, 2)))
 
 
-def _update(state, q, gate, up, hidden, dy, rates, decay, write_scale=1.):
+def _update(state, q, gate, up, hidden, dy, rates, decay, write_scale=1., inner_optimizer='muon'):
     # Independent state per sequence (depth FW) or sequence and head (serial FW).
     weights, master, momentum = state
     dz = dy.bmm(weights[:, 2].mT)
@@ -159,9 +159,9 @@ def _update(state, q, gate, up, hidden, dy, rates, decay, write_scale=1.):
                            du.mT.bmm((q * lu).to(q.dtype)),
                            (hidden * ld).to(q.dtype).mT.bmm(dy)), dim=1)
     momentum = signed + momentum * decay[:, None, None, None]
-    # Scaling the per-token rates cannot control the norm of a Muon step.
-    # Set its amplitude after orthogonalization, before restoring row norms.
-    update = _muon(momentum, q.dtype)
+    # The buffer already includes the signed learning-rate-weighted gradient.
+    # SGD uses it directly. Both paths keep the same row norms for reads.
+    update = momentum if inner_optimizer == 'sgd' else _muon(momentum, q.dtype)
     master = master + (update if write_scale == 1. else _wide(update) * write_scale)
     read = torch.cat((_match_rows(master[:, :2], weights[:, :2], -1),
                       _match_rows(master[:, 2:], weights[:, 2:], -2)), dim=1)

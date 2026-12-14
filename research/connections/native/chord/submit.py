@@ -43,15 +43,18 @@ VANILLA_TRIALS = {**VE_TRIALS,
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-# Window, chunk, normalized write multiplier, outer backbone loss fraction, Q/O initialization.
+# Window, chunk, write multiplier, outer backbone loss fraction, Q/O initialization, inner optimizer.
 POST_FW_SPECS = {
-    'swa_post_fw': (256, 256, 1., 0., 'copy_final_attention'),
-    'swa_post_fw_identity_aux': (256, 256, 1., .5, 'identity'),
-    'full_post_fw': (0, 256, 1., 0., None),
-    'full_post_fw_c64': (0, 64, .5, 0., None),
-    'full_post_fw_aux': (0, 256, 1., .5, None),
-    'full_post_fw_identity': (0, 256, 1., 0., 'identity'),
-    'full_post_fw_identity_aux': (0, 256, 1., .5, 'identity'),
+    'swa_post_fw': (256, 256, 1., 0., 'copy_final_attention', 'muon'),
+    'swa_post_fw_identity_aux': (256, 256, 1., .5, 'identity', 'muon'),
+    # With no orthogonalization, convert the .001 controller baseline to a unit
+    # SGD step on the chunk-mean loss while retaining relative token rates.
+    'swa_post_fw_identity_aux_sgd': (256, 256, 1000., .5, 'identity', 'sgd'),
+    'full_post_fw': (0, 256, 1., 0., None, 'muon'),
+    'full_post_fw_c64': (0, 64, .5, 0., None, 'muon'),
+    'full_post_fw_aux': (0, 256, 1., .5, None, 'muon'),
+    'full_post_fw_identity': (0, 256, 1., 0., 'identity', 'muon'),
+    'full_post_fw_identity_aux': (0, 256, 1., .5, 'identity', 'muon'),
 }
 RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, *POST_FW_SPECS, 'swa_depth_fw_qo', 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', 'serial_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
@@ -174,7 +177,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     streams = 4 if variant == 'mhc' else 1
     arch, backend, window = ('native', 'fa3', 'SSSL') if native else ('vanilla', 'fa2', 'L')
     if recipe in POST_FW_SPECS:
-        attention_window, chunk, write_scale, aux_weight, qo_init = POST_FW_SPECS[recipe]
+        attention_window, chunk, write_scale, aux_weight, qo_init, inner = POST_FW_SPECS[recipe]
         if attention_window:
             backend, window = 'fa3', 'S'
         source.update(attention_window=attention_window, sequence_length=2048)
@@ -230,13 +233,18 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
             flags.extend(['--post-fw', f'--attention-window={attention_window}',
                           f'--fw-chunk={chunk}', f'--post-fw-write-scale={write_scale}',
                           f'--post-fw-aux-weight={aux_weight}'])
+            if inner == 'sgd':
+                flags.append('--post-fw-inner-optimizer=sgd')
+                source.update(post_fw_sgd_base_lr=.001*write_scale)
             source.update(model_variant='post_fw', post_fw_reference='b9903f95',
                           post_fw_reference_commit='04f4e85723ac4ac073a080310abc714b1087cf4d',
                           post_fw_position='after_backbone_before_final_norm',
                           post_fw_heads=4, post_fw_head_width=128, post_fw_hidden_per_head=512,
                           post_fw_chunk=chunk, post_fw_write_scale=write_scale, post_fw_aux_weight=aux_weight,
                           post_fw_init_rank=32, post_fw_inner_lr=.001,
-                          post_fw_muon_steps=5, post_fw_meta_gradient='full', post_fw_loss='softcapped_ntp',
+                          post_fw_inner_optimizer=inner, post_fw_momentum='learned_per_head',
+                          post_fw_muon_steps=0 if inner == 'sgd' else 5,
+                          post_fw_meta_gradient='full', post_fw_loss='softcapped_ntp',
                           post_fw_softcap=15., post_fw_final_norm='vanilla_rmsnorm',
                           post_fw_qo='private' if qo_init else 'none', post_fw_qo_init=qo_init,
                           post_fw_read_scale='per_head_silu',

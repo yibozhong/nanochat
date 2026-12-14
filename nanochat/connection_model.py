@@ -99,6 +99,7 @@ class ConnectionConfig:
     post_fw: bool = False
     post_fw_no_qo: bool = False
     post_fw_identity_qo: bool = False
+    post_fw_inner_optimizer: str = 'muon'
     post_fw_write_scale: float = 1.
     post_fw_aux_weight: float = 0.
     serial_fw: bool = False
@@ -116,6 +117,9 @@ class ConnectionConfig:
             raise ValueError('All-layer sliding windows require a plain vanilla backbone and valid width')
         if self.depth_fw_qo:
             self.depth_fw = True
+        if self.post_fw_inner_optimizer not in ('muon', 'sgd') or (
+                not self.post_fw and self.post_fw_inner_optimizer != 'muon'):
+            raise ValueError('Inner optimizer must be muon or sgd. SGD requires post_fw')
         if (not math.isfinite(self.post_fw_write_scale) or self.post_fw_write_scale <= 0
                 or (not self.post_fw and self.post_fw_write_scale != 1.)):
             raise ValueError('A custom write scale requires post_fw and must be finite and positive')

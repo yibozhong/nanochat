@@ -78,10 +78,11 @@ def reference(model, ids, labels):
                                              create_graph=True)
                     momentum[h][j] = beta[row, s, h].mean()*momentum[h][j] - g
                     u = momentum[h][j] if j == 1 else momentum[h][j].T
-                    u = u / (u.norm()+1e-7)
-                    for ca, cb, cc in _NS:
-                        p = u @ u.T
-                        u = ca*u + (cb*p + cc*p@p)@u
+                    if model.config.post_fw_inner_optimizer == 'muon':
+                        u = u / (u.norm()+1e-7)
+                        for ca, cb, cc in _NS:
+                            p = u @ u.T
+                            u = ca*u + (cb*p + cc*p@p)@u
                     m = master[h][j] + model.config.post_fw_write_scale * (u if j == 1 else u.T)
                     new_master[h].append(m)
                     new_w[h].append(m/(m.norm(dim=1, keepdim=True)+1e-5)*w[h][j].norm(dim=1, keepdim=True))
@@ -91,10 +92,12 @@ def reference(model, ids, labels):
 
 
 @pytest.mark.parametrize('recompute', [False, True])
-@pytest.mark.parametrize('post,no_qo,scale', [(False, False, 1.), (True, False, 1.),
-                                            (True, True, 1.), (True, True, .5)])
-def test_serial_meta_gradients(recompute, post, no_qo, scale):
+@pytest.mark.parametrize('post,no_qo,scale,inner', [(False, False, 1., 'muon'), (True, False, 1., 'muon'),
+                                                 (True, True, 1., 'muon'), (True, True, .5, 'muon'),
+                                                 (True, False, 1000., 'sgd')])
+def test_serial_meta_gradients(recompute, post, no_qo, scale, inner):
     model = small_model(post=post, post_fw_no_qo=no_qo, post_fw_write_scale=scale,
+                        post_fw_inner_optimizer=inner,
                         attention_window=3 if post and not no_qo else 0,
                         activation_checkpoint=recompute, residual_projection_init='normal')
     with torch.no_grad():
@@ -146,10 +149,12 @@ def test_serial_initialization_and_cost():
         ConnectionConfig(serial_fw=True, depth_fw=True)
 
 
-@pytest.mark.parametrize('post,no_qo', [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize('post,no_qo,inner', [(False, False, 'muon'), (True, False, 'muon'),
+                                            (True, True, 'muon'), (True, False, 'sgd')])
 @torch.inference_mode()
-def test_serial_causal_boundaries_and_cache(post, no_qo):
+def test_serial_causal_boundaries_and_cache(post, no_qo, inner):
     model = small_model(post=post, post_fw_no_qo=no_qo, attention_window=3 if post and not no_qo else 0,
+                        post_fw_inner_optimizer=inner, post_fw_write_scale=1000. if inner == 'sgd' else 1.,
                         residual_projection_init='normal').eval()
     if no_qo:
         model.fw.controls.weight[-4:].normal_(std=.1)
@@ -293,10 +298,11 @@ def test_post_fw_runs_full_backbone_once():
 
 
 @pytest.mark.parametrize('reduction', ['mean', 'sum', 'none'])
-@pytest.mark.parametrize('window,identity_qo', [(0, False), (2, True)])
-def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(reduction, window, identity_qo):
+@pytest.mark.parametrize('window,identity_qo,inner', [(0, False, 'muon'), (2, True, 'muon'), (2, True, 'sgd')])
+def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(reduction, window, identity_qo, inner):
     weight = .5
     model = small_model(post=True, post_fw_no_qo=not identity_qo, post_fw_identity_qo=identity_qo,
+                        post_fw_inner_optimizer=inner, post_fw_write_scale=1000. if inner == 'sgd' else 1.,
                         post_fw_aux_weight=weight, attention_window=window,
                         window_pattern='S' if window else 'L', residual_projection_init='normal')
     with torch.no_grad():
@@ -311,6 +317,7 @@ def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(redu
     assert calls == [8]
     components = model_cost(model.config, batch=2)['components_forward']
     assert components['aux_vocab_head'] == components['vocab_head']
+    assert (components['fw_muon'] == 0) == (inner == 'sgd')
     hidden = norm(model.backbone(norm(model.wte(ids)), token_ids=ids))
     base = model.readout(hidden, labels, dense=True, loss_reduction=reduction)
     # The oracle differentiates the original online NTP updates, independently
@@ -332,6 +339,26 @@ def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(redu
         ConnectionConfig(post_fw_aux_weight=weight)
     with pytest.raises(ValueError):
         ConnectionConfig(post_fw=True, post_fw_aux_weight=1.)
+
+
+def test_sgd_skips_orthogonalization_and_keeps_momentum(monkeypatch):
+    with pytest.raises(ValueError):
+        ConnectionConfig(post_fw_inner_optimizer='sgd')
+    with pytest.raises(ValueError):
+        ConnectionConfig(post_fw=True, post_fw_inner_optimizer='unknown')
+    assert ConnectionConfig.from_checkpoint(dict(post_fw=True)).post_fw_inner_optimizer == 'muon'
+    monkeypatch.setattr('nanochat.depth_fw._muon', lambda *_: pytest.fail('SGD called Muon'))
+    model = small_model(post=True, post_fw_identity_qo=True, post_fw_inner_optimizer='sgd',
+                        post_fw_write_scale=1000., residual_projection_init='normal')
+    with torch.no_grad():
+        model.fw.controls.weight[-4:].normal_(std=.1)
+    ids = torch.randint(31, (2, 8))
+    labels = ids.roll(-1, 1)
+    labels[:, :-2] = -100
+    model(ids, labels).backward()
+    # Later chunks must train both the rate and the momentum controls.
+    for g in model.fw.controls.weight.grad.split((12, 4, 4)):
+        assert 0 < g.norm().item() < math.inf
 
 
 @pytest.mark.parametrize('aux', [0., .5])

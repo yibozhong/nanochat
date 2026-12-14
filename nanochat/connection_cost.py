@@ -56,6 +56,7 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         k = d // h
         f, rank = (4*k, min(k, 32)) if post else (8*k, min(k, 64))
         controls = (5 if post else 4)*h
+        muon_steps = 0 if getattr(c, 'post_fw_inner_optimizer', 'muon') == 'sgd' else 5
         updates = (t-1) // chunk
         adapted = updates*chunk
         one = 2*batch*h*k*f
@@ -67,7 +68,7 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
                      fw_read=3*t*one, fw_vjp=4*adapted*one,
                      inner_head_vjp=2*batch*adapted*d*c.vocab_size,
                      inner_mlp_vjp=0 if post else 4*batch*adapted*d*c.ffn_width,
-                     fw_muon=3*5*batch*h*updates*(4*k*k*f + 2*k**3))
+                     fw_muon=3*muon_steps*batch*h*updates*(4*k*k*f + 2*k**3))
         if getattr(c, 'post_fw_aux_weight', 0.):
             parts['aux_vocab_head'] = head
         forward = sum(parts.values())
@@ -77,7 +78,7 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         return dict(estimated_forward_flops=forward, estimated_training_flops=3*forward,
                     components_forward=parts, fast_state_elements_per_sequence=3*h*k*f,
                     additional_parameters=params,
-                    accounting='Matrix FLOPs including the inner VJPs and five Muon steps. '
+                    accounting=f'Matrix FLOPs including the inner VJPs and {muon_steps} Muon steps. '
                                'Backward estimated at 2x. Excludes elementwise ops, recomputation and outer optimizer.')
     if getattr(c, 'depth_fw', False):
         f, chunk = c.depth_fw_hidden, c.depth_fw_chunk

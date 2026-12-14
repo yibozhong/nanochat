@@ -80,10 +80,11 @@ def check_local_attention(window):
 
 
 def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7,
-          chunk=256, write_scale=1., aux_weight=0., identity_qo=False):
+          chunk=256, write_scale=1., aux_weight=0., identity_qo=False, inner_optimizer='muon'):
     seed_all()
     c = ConnectionConfig(post_fw=post, post_fw_no_qo=no_qo, serial_fw=serial, depth_fw=enabled and not (serial or post),
                          depth_fw_qo=qo, streams=1, depth_fw_chunk=chunk, post_fw_write_scale=write_scale,
+                         post_fw_inner_optimizer=inner_optimizer,
                          post_fw_aux_weight=aux_weight, post_fw_identity_qo=identity_qo,
                          sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
@@ -151,6 +152,20 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_q
     result = dict(losses=warm + list(losses), seconds=times, tokens_s=32768/statistics.median(times),
                   dev=dev, peak_gib=peak, params=sum(p.numel() for p in model.parameters()),
                   cost=model_cost(c, batch=32768//c.sequence_length))
+    if inner_optimizer == 'sgd':
+        assert result['cost']['components_forward']['fw_muon'] == 0
+        # Probe the actual low-precision path after the zero read gates have opened.
+        x, y = data.batch('dev', 0, microbatch)
+        model.eval()
+        with torch.no_grad():
+            online = model(x, y, loss_reduction='none')
+            frozen = model(x, y, loss_reduction='none', adapt=False)
+        model.train()
+        torch.testing.assert_close(online[:, :chunk], frozen[:, :chunk])
+        delta = (frozen[:, chunk:] - online[:, chunk:]).abs().mean().item()
+        assert 0 < delta < math.inf, delta
+        result['sgd_mean_abs_ce_change'] = delta
+        print('SGD_WRITE_OK', delta, flush=True)
     if enabled:
         result['fw_grad_norms'] = {k: p.grad.float().norm().item() for k, p in model.fw.named_parameters()}
         assert all(math.isfinite(x) and x > 0 for x in result['fw_grad_norms'].values()), result
@@ -185,6 +200,7 @@ def main():
     parser.add_argument('--post-fw-identity-qo', action='store_true')
     parser.add_argument('--fw-chunk', type=int, default=256)
     parser.add_argument('--post-fw-write-scale', type=float, default=1.)
+    parser.add_argument('--post-fw-inner-optimizer', choices=('muon', 'sgd'), default='muon')
     parser.add_argument('--post-fw-aux-weight', type=float, default=0.)
     a = parser.parse_args()
     if (a.post_fw_no_qo or a.post_fw_identity_qo) and a.compare_post is None:
@@ -217,6 +233,7 @@ def main():
                                 identity_qo=a.post_fw_identity_qo and name == 'post_fw',
                                 chunk=a.fw_chunk if name == 'post_fw' else 256,
                                 write_scale=a.post_fw_write_scale if name == 'post_fw' else 1.,
+                                inner_optimizer=a.post_fw_inner_optimizer if name == 'post_fw' else 'muon',
                                 aux_weight=a.post_fw_aux_weight if name == 'post_fw' else 0.,
                                 window=window if local else 0, steps=steps)
         json_write(a.out, result)
