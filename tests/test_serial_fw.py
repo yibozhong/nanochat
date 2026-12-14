@@ -34,7 +34,7 @@ def reference(model, ids, labels):
     controls = fw.controls(pre)
     rates = F.softplus(controls[..., :12].view(*ids.shape, 4, 3) + math.log(math.expm1(.001)))
     beta = controls[..., 12:16].sigmoid()
-    query = final.attn.c_q(pre) if post else fw.q_proj(pre)
+    query = fw.q_proj(pre)
     q = F.silu(query*fw.scale + fw.shift).view(*ids.shape, 4, 4)
     q = q / (q.norm(dim=-1, keepdim=True)+1e-5)
     if not post:
@@ -57,12 +57,11 @@ def reference(model, ids, labels):
             mem = F.rms_norm(torch.stack(raw, 1), (4,), fw.out_gain, 1e-5)
             if post:
                 gated = mem * F.silu(controls[row, s, 16:]).unsqueeze(-1)
-                z = x[row, s] + final.attn.c_proj(gated.flatten(1))
-                logits = model.lm_head(F.rms_norm(z, (16,), fw.final_gain, 1e-6))
+                z = x[row, s] + fw.o_proj(gated.flatten(1))
             else:
                 z = x[row, s] + fw.o_proj(mem.flatten(1))
                 z = z + final.mlp(norm(z))
-                logits = 15 * torch.tanh(model.lm_head(norm(z)) / 15)
+            logits = 15 * torch.tanh(model.lm_head(norm(z)) / 15)
             losses.append(F.cross_entropy(logits, labels[row, s], reduction='none'))
             if i+2 >= ids.size(1):
                 break
@@ -97,7 +96,9 @@ def test_serial_meta_gradients(recompute, post):
         model.lm_head.weight.normal_(std=.2)
         model.blocks[-1].mlp.c_proj.weight.normal_(std=.1)
         if post:
-            model.fw.final_gain.uniform_(.8, 1.2)
+            # Give the projections distinct values before checking the VJP.
+            model.fw.q_proj.weight.normal_(std=.2)
+            model.fw.o_proj.weight.normal_(std=.1)
             model.fw.controls.bias.normal_(std=.2)
     x = torch.randint(31, (2, 5))
     y = torch.randint(31, x.shape)
@@ -161,11 +162,48 @@ def test_serial_causal_boundaries_and_cache(post):
     torch.testing.assert_close(z, model(x, kv_cache=kv))
 
 
-def test_post_fw_shares_projections_runs_full_backbone_once():
+@torch.inference_mode()
+def test_post_fw_matches_vanilla_at_initialization():
+    model = small_model(post=True).eval()
+    torch.manual_seed(42)
+    vanilla = build_connection_model(ConnectionConfig(width=16, depth=3, heads=2, vocab_size=31,
+                                                      sequence_length=8)).double().eval()
+    for name, param in vanilla.named_parameters():
+        torch.testing.assert_close(param, model.get_parameter(name), atol=0, rtol=0)
+    assert not hasattr(model.fw, 'final_gain')
+    ids = torch.randint(31, (2, 8))
+    # Zero residual outputs make full and sliding attention identical here.
+    torch.testing.assert_close(model.hidden(ids), vanilla.hidden(ids), atol=1e-12, rtol=1e-12)
+    # Exercise the saturated region of vanilla's softcap.
+    model.lm_head.weight.normal_(std=8.)
+    vanilla.lm_head.weight.copy_(model.lm_head.weight)
+    raw = vanilla.lm_head(vanilla.hidden(ids))
+    assert raw.abs().max() > 30
+    torch.testing.assert_close(model(ids), 15 * (raw / 15).tanh(), atol=1e-10, rtol=1e-10)
+    torch.testing.assert_close(model(ids).float(), vanilla(ids), atol=2e-6, rtol=1e-5)
+
+
+def test_post_fw_private_projections():
     model = small_model(post=True)
-    optimizer_for(model)
+    optimizer, _ = optimizer_for(model)
+    fw, attn = model.fw, model.blocks[-1].attn
+    for private, original in ((fw.q_proj.weight, attn.c_q.weight),
+                              (fw.o_proj.weight, attn.c_proj.weight)):
+        assert private.data_ptr() != original.data_ptr()
+        torch.testing.assert_close(private, original, atol=0, rtol=0)
+        for w in (private, original):
+            groups = [g['kind'] for g in optimizer.param_groups for p in g['params'] if p is w]
+            assert groups == ['muon']
+        before = original.detach().clone()
+        with torch.no_grad():
+            private.add_(1.)
+        assert torch.equal(before, original)
+
+
+def test_post_fw_runs_full_backbone_once():
+    model = small_model(post=True)
     fw = model.fw
-    assert fw.hidden == 16 and not hasattr(fw, 'q_proj') and not hasattr(fw, 'o_proj')
+    assert fw.hidden == 16
     cost = model_cost(model.config, batch=2)
     assert cost['additional_parameters'] == sum(p.numel() for p in fw.parameters())
     assert cost['components_forward']['inner_mlp_vjp'] == 0
@@ -177,21 +215,24 @@ def test_post_fw_shares_projections_runs_full_backbone_once():
     model(ids, ids.roll(-1, 1)).backward()
     assert lengths == [8, 8, 8]
     attn = model.blocks[-1].attn
-    assert attn.c_proj.weight.grad.norm() > 0
+    assert attn.c_proj.weight.grad.norm() > 0 and fw.o_proj.weight.grad.norm() > 0
+    assert not torch.equal(attn.c_proj.weight.grad, fw.o_proj.weight.grad)
     assert fw.controls.weight.grad.count_nonzero() == 0
     with torch.no_grad():
         attn.c_proj.weight.normal_(std=.1)
+        fw.o_proj.weight.normal_(std=.1)
     model.zero_grad(set_to_none=True)
     targets = torch.randint(31, ids.shape)
     targets[:, :-2] = -100
     model(ids, targets).backward()
     g = fw.controls.weight.grad
     assert all(p.norm() > 0 for p in g.split((12, 4, 4)))
-    assert attn.c_q.weight.grad.norm() > 0
+    assert attn.c_q.weight.grad.norm() > 0 and fw.q_proj.weight.grad.norm() > 0
     model.eval()
     with torch.no_grad():
         online, frozen = model(ids), model(ids, adapt=False)
         torch.testing.assert_close(online[:, :2], frozen[:, :2])
         assert not torch.equal(online[:, 2:], frozen[:, 2:])
-        torch.testing.assert_close(model.readout(model.hidden(ids)), online)
-        torch.testing.assert_close(model.readout(model.hidden(ids), targets), model(ids, targets))
+        torch.testing.assert_close(model.readout(model.hidden(ids)), online.float(), atol=1e-6, rtol=1e-5)
+        torch.testing.assert_close(model.readout(model.hidden(ids), targets, dense=True),
+                                   model(ids, targets).float(), atol=1e-6, rtol=1e-5)

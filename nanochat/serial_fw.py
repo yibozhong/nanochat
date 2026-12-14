@@ -4,6 +4,7 @@ The attention prefix runs once. Each chunk reads four independent memories,
 then runs the prediction head. Only the in-block variant also runs the
 slow MLP per chunk. Both keep the full VJP in the outer autograd graph.
 """
+from copy import deepcopy
 import math
 
 import torch
@@ -17,7 +18,7 @@ from nanochat.gpt import Linear
 class SerialFW(nn.Module):
     heads = 4
 
-    def __init__(self, config):
+    def __init__(self, config, *, projection_source=None):
         super().__init__()
         width = config.width
         d = self.dim = width // self.heads
@@ -29,9 +30,10 @@ class SerialFW(nn.Module):
         self.scale = nn.Parameter(torch.ones(width))
         self.shift = nn.Parameter(torch.zeros(width))
         if self.post:
-            # b9903f95 (04f4e857) shares the last attention Q/O. The fifth
-            # output per head is the SiLU gate on its normalized FW read.
-            self.final_gain = nn.Parameter(torch.ones(width))
+            # Match the last attention's initial values without tying parameters
+            # or advancing the RNG stream used for the controls and FW seed.
+            self.q_proj = deepcopy(projection_source.c_q)
+            self.o_proj = deepcopy(projection_source.c_proj)
             self.controls = nn.Linear(width, 5*self.heads)
             nn.init.normal_(self.controls.weight, std=.02)
         else:
@@ -65,7 +67,7 @@ class SerialFW(nn.Module):
         master = seed.unsqueeze(0).expand(batch, -1, -1, -1, -1)
         return seed.to(dtype).expand_as(master), master, torch.zeros_like(seed).expand_as(master)
 
-    def encode(self, x, start, q_weight=None):
+    def encode(self, x, start):
         pre = (_rms(x)[0] * self.in_gain).to(x.dtype)
         ctrl = F.linear(pre, self.controls.weight.to(x.dtype), self.controls.bias.to(x.dtype))
         rates = _wide(ctrl[..., :3*self.heads]).unflatten(-1, (self.heads, 3))
@@ -73,9 +75,7 @@ class SerialFW(nn.Module):
         beta = ctrl[..., 3*self.heads:4*self.heads].sigmoid()
         if self.post:
             beta = torch.stack((beta, F.silu(ctrl[..., 4*self.heads:])), dim=-1)
-            query = F.linear(pre, q_weight.to(pre.dtype))
-        else:
-            query = self.q_proj(pre)
+        query = self.q_proj(pre)
         q = F.silu(query * self.scale + self.shift)
         q = q.view(*x.shape[:2], self.heads, self.dim)
         q = q / (q.norm(dim=-1, keepdim=True) + 1e-5)
@@ -98,10 +98,13 @@ class SerialFW(nn.Module):
             amplitude = amplitude.transpose(1, 2).reshape(b*heads, t, 1)
             mem = (unit * self.out_gain).to(last.dtype) * amplitude
             mem = mem.view(b, heads, t, d).transpose(1, 2).reshape_as(last)
-            proj = proj.to(last.dtype)
-            out, out_inv = _rms(last + F.linear(mem, proj))
+            proj = self.o_proj.weight.to(last.dtype)
+            # Vanilla's final RMSNorm has no affine parameters. Retain its
+            # inverse RMS in the accumulation dtype for the exact inner VJP.
+            z = last + F.linear(mem, proj)
+            out, out_inv = _rms(z, torch.finfo(_wide(z).dtype).eps)
             trace = (rows, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv)
-            return (out * self.final_gain).to(last.dtype), trace
+            return out.to(last.dtype), trace
         mem = (unit * self.out_gain).view(b, heads, t, d).transpose(1, 2).reshape_as(last)
         z = last + self.o_proj(mem.to(last.dtype))
         # Same ReLU^2 MLP and RMSNorm epsilon as the ordinary final NanoChat block.
@@ -116,7 +119,7 @@ class SerialFW(nn.Module):
     def write(self, state, trace, dh, rates, beta):
         if self.post:
             q, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv = trace
-            dz = _rms_vjp(_wide(dh) * self.final_gain, out, out_inv).to(q.dtype)
+            dz = _rms_vjp(_wide(dh), out, out_inv).to(q.dtype)
             dm = dz @ proj
         else:
             q, gate, up, hidden, unit, inv, pre, pre_inv, fc, proj, act, out, out_inv = trace

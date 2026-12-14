@@ -192,7 +192,7 @@ def main():
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
     p.add_argument('--post-fw', action='store_true', default=None,
-                   help='Pure SWA LaCT-E2E read after the completed backbone, tied last Q/O')
+                   help='Pure SWA LaCT-E2E read after the completed backbone, private Q/O initialized from the last attention')
     p.add_argument('--serial-fw', action='store_true', default=None,
                    help='Four-head E2E memory between final attention and final MLP')
     p.add_argument('--depth-fw', action='store_true', default=None,
@@ -350,6 +350,8 @@ def main():
         p.error('Sliding attention window differs from the submission manifest')
     if a.formal_training and c.post_fw != (source.get('model_variant') == 'post_fw'):
         p.error('Post-backbone FW differs from the submission manifest')
+    if a.formal_training and c.post_fw and source.get('post_fw_qo') != 'private':
+        p.error('Post-backbone FW requires private Q/O. Use the original revision for tied weights.')
     if a.formal_training and c.serial_fw != (source.get('model_variant') == 'serial_fw'):
         p.error('Serial FW differs from the submission manifest')
     if a.formal_training and c.depth_fw != (source.get('model_variant') == 'depth_fw'):
@@ -476,8 +478,7 @@ def main():
                    'Arc matrix updates + native AdamW' if a.matrix_optimizer == 'arc' else
                    'native MuonAdamW; connector AdamW at native unembedding LR, no decay'),
         optimizer_groups=initial_groups,
-        loss=('uncapped NTP with full E2E chunk updates' if c.post_fw else
-              'full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw else
+        loss=('full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw or c.post_fw else
               'full-token full-vocabulary CCE; no gradient filtering'),
         references='research/connections/references.json')
     if a.chord_kernel != 'current':
@@ -519,7 +520,15 @@ def main():
         from nanochat.research_protocol import validate_attention_baseline
         ref_protocol = reference['protocol']
         if c.attention_window:
-            assert c.depth_fw_qo and reference['run_id'] == '12b7d6bd'
+            if c.post_fw:
+                # Both objectives use softcap 15 over the entire vocabulary.
+                # FW uses the differentiable chunk kernel instead of fused CCE.
+                assert reference['run_id'] == 'a2793a7e' and source['post_fw_softcap'] == 15.
+                assert config['loss'] == 'full-vocabulary softcapped NTP with differentiable chunk updates'
+                assert ref_protocol['loss'] == 'full-token full-vocabulary CCE; no gradient filtering'
+                ref_protocol = dict(ref_protocol, loss=config['loss'])
+            else:
+                assert c.depth_fw_qo and reference['run_id'] == '12b7d6bd'
             assert ref_protocol['windows'] == 'full' and ref_protocol['attention'] == 'fa2'
             assert actual_attention_backend == 'fa3'
             ref_protocol = dict(ref_protocol, windows=f'all-local-{c.attention_window}')
@@ -675,7 +684,7 @@ def main():
             print('SWA_FW_DEV', json.dumps(dict(step=step, online=dev, frozen=frozen, gain=frozen-dev)), flush=True)
         if step*BATCH_TOKENS in baseline_ce:
             paired_ce = baseline_ce[step*BATCH_TOKENS]
-            label = 'full_kv_depth_fw' if c.attention_window else 'chord' if c.chord_expiry else 'vanilla'
+            label = 'full_kv_depth_fw' if c.depth_fw_qo and c.attention_window else 'chord' if c.chord_expiry else 'vanilla'
             metrics.update({f'dev/{label}_ce': paired_ce, f'dev/ce_minus_{label}': dev-paired_ce})
             print(f'PAIRED_DEV step={step} ce={dev:.8f} {label}={paired_ce:.8f} delta={dev-paired_ce:+.8f}', flush=True)
         if step*BATCH_TOKENS in vanilla_gate_curve:

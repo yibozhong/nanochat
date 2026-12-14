@@ -99,9 +99,16 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, wind
         print(f'{step=} {loss=:.7f} {seconds=:.4f}', flush=True)
         return loss, seconds
 
+    if post:
+        attn = model.blocks[-1].attn
+        pairs = ((model.fw.q_proj.weight, attn.c_q.weight), (model.fw.o_proj.weight, attn.c_proj.weight))
+        for private, original in pairs:
+            assert private.data_ptr() != original.data_ptr()
+            assert torch.equal(private, original)
     warm = [run(0)[0]]
     if post:
-        assert model.blocks[-1].attn.c_proj.weight.grad.norm().item() > 0
+        assert 0 < attn.c_proj.weight.grad.norm().item() < math.inf
+        assert 0 < model.fw.o_proj.weight.grad.norm().item() < math.inf
     if serial:
         for param in (model.fw.q_proj.weight, model.fw.o_proj.weight, model.fw.controls.weight):
             assert 0 < param.grad.norm().item() < math.inf
@@ -109,6 +116,10 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, wind
         assert model.fw.o_proj.weight.grad.norm().item() > 0
     warm.append(run(1)[0])
     if post:
+        for private, original in pairs:
+            assert 0 < private.grad.norm().item() < math.inf
+            assert not torch.equal(private, original)
+        print('POST_FW_PRIVATE_QO_OK', flush=True)
         for g in model.fw.controls.weight.grad.split((12, 4, 4)):
             assert 0 < g.norm().item() < math.inf
     if qo:
@@ -150,7 +161,7 @@ def main():
     parser.add_argument('--compare-serial', action='store_true',
                         help='Probe initialization and compare serial FW with depth FW Q/O')
     parser.add_argument('--compare-swa', type=int, default=0, help='All layers use this many keys, including self')
-    parser.add_argument('--compare-post', type=int, default=0, help='Compare two all-SWA FW readouts')
+    parser.add_argument('--compare-post', type=int, default=0, help='Compare private post-backbone SWA FW with full-attention vanilla')
     a = parser.parse_args()
     window = a.compare_swa or a.compare_post
     configure_attention('fa3' if window else 'fa2')
@@ -164,7 +175,7 @@ def main():
         variants = ('serial_fw', 'depth_fw_qo')
     if window:
         check_local_attention(window)
-        variants = ('swa_post_fw', 'swa_depth_fw_qo') if a.compare_post else ('swa_depth_fw_qo', 'depth_fw_qo')
+        variants = ('swa_post_fw', 'vanilla') if a.compare_post else ('swa_depth_fw_qo', 'depth_fw_qo')
         result.update(window=window, context=data.manifest['sequence_length'], steps=40)
     for variant in variants:
         local = variant.startswith('swa_')
@@ -177,6 +188,9 @@ def main():
         gc.collect()
         torch.cuda.empty_cache()
     if a.compare_post:
+        post, vanilla = result['swa_post_fw'], result['vanilla']
+        assert post['params'] - vanilla['params'] == post['cost']['additional_parameters']
+        assert abs(post['losses'][0]-vanilla['losses'][0]) < 2e-5
         report = {name: dict(dev=result[name]['dev'], tokens_s=result[name]['tokens_s']) for name in variants}
         print('POST_FW_DIAGNOSTIC', json.dumps(report), flush=True)
     if a.compare_swa:

@@ -69,7 +69,7 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
                      fw_muon=3*5*batch*h*updates*(4*k*k*f + 2*k**3))
         forward = sum(parts.values())
         params = h*(2*rank*(k+f) + k*f) + 3*d + k + controls*(d+1)
-        params += d if post else 2*d*d
+        params += 2*d*d
         return dict(estimated_forward_flops=forward, estimated_training_flops=3*forward,
                     components_forward=parts, fast_state_elements_per_sequence=3*h*k*f,
                     additional_parameters=params,

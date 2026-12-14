@@ -166,6 +166,8 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     if recipe == 'swa_post_fw':
         backend, window = 'fa3', 'S'
         source.update(attention_window=256, sequence_length=2048)
+        if baseline == 'a2793a7e':
+            source.update(baseline_project=PROJECT, baseline_curve=VANILLA_CURVE)
     if recipe == 'swa_depth_fw_qo':
         if baseline != '12b7d6bd':
             raise ValueError('SWA Depth FW uses the matched packed 2K full-KV run 12b7d6bd')
@@ -219,8 +221,10 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
                           post_fw_position='after_backbone_before_final_norm',
                           post_fw_heads=4, post_fw_head_width=128, post_fw_hidden_per_head=512,
                           post_fw_chunk=256, post_fw_init_rank=32, post_fw_inner_lr=.001,
-                          post_fw_muon_steps=5, post_fw_meta_gradient='full', post_fw_loss='plain_ntp',
-                          post_fw_qo='tied_final_attention', post_fw_read_scale='per_head_silu',
+                          post_fw_muon_steps=5, post_fw_meta_gradient='full', post_fw_loss='softcapped_ntp',
+                          post_fw_softcap=15., post_fw_final_norm='vanilla_rmsnorm',
+                          post_fw_qo='private', post_fw_qo_init='copy_final_attention',
+                          post_fw_read_scale='per_head_silu',
                           post_fw_query_norm='unit_l2', post_fw_rope_dim=64, post_fw_rope_theta=1000000)
         if recipe == 'serial_fw':
             flags.append('--serial-fw')

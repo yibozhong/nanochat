@@ -937,11 +937,7 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
     if c.serial_fw or c.post_fw:
         fw = model.fw
         matrices.extend([*fw.left, *fw.right, *fw.down])
-        if c.post_fw:
-            # Tied Q/O already belong to the final attention's matrix group.
-            routing.append(fw.final_gain)
-        else:
-            matrices.extend([fw.q_proj.weight, fw.o_proj.weight])
+        matrices.extend([fw.q_proj.weight, fw.o_proj.weight])
         routing.extend([fw.in_gain, fw.scale, fw.shift, fw.out_gain, *fw.controls.parameters()])
     if c.depth_fw:
         fw = model.fw

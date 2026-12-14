@@ -51,6 +51,9 @@ def manifest_runs(manifest, run_id, recipe):
             if s['recipe'] == 'swa_post_fw':
                 assert '--post-fw' in s['model_args'] and '--depth-fw' not in s['model_args']
                 assert s['post_fw_reference'] == 'b9903f95' and s['post_fw_chunk'] == 256
+                assert s['post_fw_qo'] == 'private' and s['post_fw_qo_init'] == 'copy_final_attention'
+                assert s['post_fw_loss'] == 'softcapped_ntp' and s['post_fw_softcap'] == 15.
+                assert s['post_fw_final_norm'] == 'vanilla_rmsnorm'
             else:
                 assert '--depth-fw-qo' in s['model_args'] and s['baseline_run'] == '12b7d6bd'
         if s['recipe'] in ABLATION_ARGS or s['recipe'] in TOKEN_COMPONENTS:
