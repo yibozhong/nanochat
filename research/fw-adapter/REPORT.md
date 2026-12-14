@@ -14,11 +14,13 @@
 
 | 配置 | 状态 | 验证 tokens | 最近 CE | ΔCE | 基线 |
 |---|---|---:|---:|---:|---|
-| [full-postnorm-fw4x-identity-qo-c256-depth-replay-2k-s42-1b](configs/f98f8e21.json) | 排队 | — | — | — | a2793a7e |
+| [full-postnorm-fw4x-identity-qo-c256-depth-replay-2k-s42-1b](configs/f98f8e21.json) | 准备中 | — | — | — | a2793a7e |
 | [full-postnorm-fw4x-identity-qo-c256-replay-2k-s42-1b](configs/483a37a4.json) | 已完成 | 1000013824 | 3.26895 | — | a2793a7e |
-| [full-postnorm-fw4x-identity-qo-c256-static-replay-2k-s42-1b](configs/5332513c.json) | 排队 | — | — | — | a2793a7e |
+| [full-postnorm-fw4x-identity-qo-c256-static-replay-2k-s42-1b](configs/5332513c.json) | 主动终止 | 81920000 | 3.28209 | — | a2793a7e |
 
 ![53f2a3e951f880d6 validation CE](curves-53f2a3e951f880d6.png)
+
+![8628b48e363b0077 validation CE](curves-8628b48e363b0077.png)
 
 [完整验证曲线数据](curves.csv)
 
@@ -42,7 +44,7 @@
 
 ### 独立对照
 
-- 5332513c 训练和评估全程不写入，检验同样的静态分支单独训练能达到什么水平。它和只在评估时关闭写入回答不同问题。
+- 5332513c 训练和评估全程不写入。用户在第 2,560 步停止了本次实验，最后一个验证点为第 2,500 步，dev CE 3.28209，比同期 483a37a4 高 0.00103。该对照没有 1B 终点。
 - f98f8e21 把八层归一化后的状态交给同一个 FW，用一个可学习 query 沿深度聚合输出。除 CE 外，还需比较额外计算量。
 
-这两组未计入上面的完整终点比较。文档连续性对写入的影响见[联合训练的分组诊断](../depth-fw/REPORT.md#文档边界和可复用历史)。
+这两组未计入上面的完整终点比较。483a37a4 在长单篇、短篇拼接、数学和源码上的写入收益见[分域和前文交换实验](../depth-fw/REPORT.md#分域和前文交换实验)。
