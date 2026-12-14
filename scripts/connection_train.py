@@ -89,7 +89,6 @@ def main():
     p.add_argument('--residual-grad-every', type=int, default=0,
                    help='Sample block-output NTP gradients on the first microbatch at this interval')
     p.add_argument('--sequence-length', type=int, default=2048)
-    p.add_argument('--pair-packed-rows', action='store_true', help='Join adjacent packed rows with a BOS at the seam')
     p.add_argument('--attention-kernel', choices=('original','fla_triton','channel_normalized'), default=None)
     p.add_argument('--architecture', choices=('vanilla', 'native'), default='vanilla')
     p.add_argument('--vanilla-value-embeddings', action='store_true', default=None)
@@ -314,12 +313,12 @@ def main():
                        feedback_source=a.feedback_source, feedback_attention_backend=a.feedback_attention_backend,
                        activation_checkpoint=a.activation_checkpoint,
                        connection_backend=a.connection_backend, fused_connection_grad=a.fused_connection_grad)
-    data=PackedData(a.data_dir, pair_rows=a.pair_packed_rows)
-    assert data.context_length==c.sequence_length
+    data=PackedData(a.data_dir)
+    assert data.manifest['sequence_length']==c.sequence_length
     assert a.steps*rows_per_step<=len(data.arrays['train'])
     # User preference: check geometry/file sizes without scanning file contents.
     for split, info in data.manifest['files'].items():
-        expected=info['rows']*(data.manifest['sequence_length']+1)*2
+        expected=info['rows']*(c.sequence_length+1)*2
         assert Path(a.data_dir,split+'.bin').stat().st_size==expected,split
     if Path('source.json').exists():
         source=json.loads(Path('source.json').read_text())
@@ -343,8 +342,6 @@ def main():
     project = state['source'].get('wandb_project', 'nanochat') if a.formal_training and a.resume else PROJECT
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
-    if a.formal_training and data.manifest.get('view') != source.get('packed_view'):
-        p.error('Packed data layout differs from the submission manifest')
     if a.formal_training and c.attention_window != source.get('attention_window', 0):
         p.error('Sliding attention window differs from the submission manifest')
     if a.formal_training and c.serial_fw != (source.get('model_variant') == 'serial_fw'):
@@ -472,8 +469,7 @@ def main():
                    'Arc matrix updates + native AdamW' if a.matrix_optimizer == 'arc' else
                    'native MuonAdamW; connector AdamW at native unembedding LR, no decay'),
         optimizer_groups=initial_groups,
-        loss=('full-vocabulary softcapped NTP' if c.attention_window else
-              'full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw else
+        loss=('full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw else
               'full-token full-vocabulary CCE; no gradient filtering'),
         references='research/connections/references.json')
     if a.chord_kernel != 'current':
@@ -513,7 +509,13 @@ def main():
         reference = json.loads(Path(source['baseline_curve']).read_text())
         assert (reference['project'], reference['run_id']) == (source['baseline_project'], source['baseline_run'])
         from nanochat.research_protocol import validate_attention_baseline
-        validate_attention_baseline(config['comparison_protocol'], reference['protocol'])
+        ref_protocol = reference['protocol']
+        if c.attention_window:
+            assert c.depth_fw_qo and reference['run_id'] == '12b7d6bd'
+            assert ref_protocol['windows'] == 'full' and ref_protocol['attention'] == 'fa2'
+            assert actual_attention_backend == 'fa3'
+            ref_protocol = dict(ref_protocol, windows=f'all-local-{c.attention_window}')
+        validate_attention_baseline(config['comparison_protocol'], ref_protocol)
         baseline_ce = {int(k):v for k,v in reference['ce_by_tokens'].items()}
     ce_gate = None
     vanilla_gate_curve = {}
@@ -665,7 +667,7 @@ def main():
             print('SWA_FW_DEV', json.dumps(dict(step=step, online=dev, frozen=frozen, gain=frozen-dev)), flush=True)
         if step*BATCH_TOKENS in baseline_ce:
             paired_ce = baseline_ce[step*BATCH_TOKENS]
-            label = 'chord' if c.chord_expiry else 'vanilla'
+            label = 'full_kv_depth_fw' if c.attention_window else 'chord' if c.chord_expiry else 'vanilla'
             metrics.update({f'dev/{label}_ce': paired_ce, f'dev/ce_minus_{label}': dev-paired_ce})
             print(f'PAIRED_DEV step={step} ce={dev:.8f} {label}={paired_ce:.8f} delta={dev-paired_ce:+.8f}', flush=True)
         if step*BATCH_TOKENS in vanilla_gate_curve:

@@ -82,7 +82,7 @@ def check_local_attention(window):
 def check(data, enabled, microbatch, *, qo=False, serial=False, window=0, steps=7):
     seed_all()
     c = ConnectionConfig(serial_fw=serial, depth_fw=enabled and not serial, depth_fw_qo=qo, streams=1,
-                         sequence_length=data.context_length, attention_window=window,
+                         sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
     model = build_connection_model(c).prepare(compile_blocks=True)
     opt, wd = optimizer_for(model)
@@ -144,11 +144,10 @@ def main():
     parser.add_argument('--compare-serial', action='store_true',
                         help='Probe initialization and compare serial FW with depth FW Q/O')
     parser.add_argument('--compare-swa', type=int, default=0, help='All layers use this many keys, including self')
-    parser.add_argument('--pair-packed-rows', action='store_true')
     a = parser.parse_args()
     configure_attention('fa3' if a.compare_swa else 'fa2')
     torch.backends.cuda.matmul.allow_tf32 = False
-    data = PackedData(a.data_dir, pair_rows=a.pair_packed_rows)
+    data = PackedData(a.data_dir)
     result = dict(gpu=torch.cuda.get_device_name(), torch=torch.__version__, microbatch=a.microbatch)
     variants = ('depth_fw_qo', 'depth_fw') if a.compare_qo else ('depth_fw', 'vanilla')
     if a.compare_serial:
@@ -157,8 +156,8 @@ def main():
         variants = ('serial_fw', 'depth_fw_qo')
     if a.compare_swa:
         check_local_attention(a.compare_swa)
-        variants = ('swa_vanilla', 'swa_depth_fw_qo', 'vanilla', 'depth_fw_qo')
-        result.update(window=a.compare_swa, context=data.context_length, steps=40)
+        variants = ('swa_depth_fw_qo', 'depth_fw_qo')
+        result.update(window=a.compare_swa, context=data.manifest['sequence_length'], steps=40)
     for variant in variants:
         local = variant.startswith('swa_')
         name = variant.removeprefix('swa_')
@@ -170,13 +169,12 @@ def main():
         gc.collect()
         torch.cuda.empty_cache()
     if a.compare_swa:
-        controls = {}
-        for prefix in ('swa_', ''):
-            base, fw = result[prefix+'vanilla'], result[prefix+'depth_fw_qo']
-            assert abs(base['losses'][0]-fw['losses'][0]) < 2e-5
-            controls[prefix or 'full'] = dict(vanilla=base['dev'], fw=fw['dev'],
-                    gain=base['dev']-fw['dev'], vanilla_tps=base['tokens_s'], fw_tps=fw['tokens_s'])
-        print('SWA_DIAGNOSTIC', json.dumps(controls), flush=True)
+        local, full = result['swa_depth_fw_qo'], result['depth_fw_qo']
+        assert local['params'] == full['params']
+        assert abs(local['losses'][0]-full['losses'][0]) < 2e-5
+        report = dict(local=local['dev'], full=full['dev'], gain=full['dev']-local['dev'],
+                      local_tps=local['tokens_s'], full_tps=full['tokens_s'])
+        print('SWA_DIAGNOSTIC', json.dumps(report), flush=True)
 
 
 if __name__ == '__main__':

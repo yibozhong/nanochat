@@ -29,7 +29,6 @@ def comparison_protocol(config):
     return dict(version='packed-ntp-v1', dataset=data['dataset_revision'],
         train=data['files']['train']['sha256'], dev=data['files']['dev']['sha256'],
         tokenizer=data['tokenizer']['files']['tokenizer.pkl']['sha256'],
-        **({'packed_view': data['view']} if 'view' in data else {}),
         seed=p['seed'], steps=p['steps'], schedule_steps=p['schedule_steps'],
         batch_tokens=p['batch_tokens'], microbatch=p['microbatch'], grad_accum=p['grad_accum'],
         schedule='warmup40-cooldown65pct-final5pct-v1', evaluation='full-dev-token-mean-ce-v1',

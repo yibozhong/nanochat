@@ -75,26 +75,6 @@ def test_causal_cache_across_windows(fw):
     torch.testing.assert_close(model(x[:, :7]), reference[:, :7])
 
 
-def test_row_pairing_keeps_inputs_and_observed_ntp(tmp_path):
-    import json
-    import numpy as np
-    from nanochat.packed_training import PackedData
-    rows = np.array([[7, 1, 2, 3, 4], [7, 5, 6, 8, 9],
-                     [7, 10, 11, 12, 13], [7, 14, 15, 16, 17]], dtype=np.uint16)
-    rows.tofile(tmp_path/'train.bin')
-    (tmp_path/'manifest.json').write_text(json.dumps(dict(sequence_length=4, files={'train': {'rows':4}})))
-    source = PackedData(tmp_path)
-    paired = PackedData(tmp_path, pair_rows=True)
-    assert paired.context_length == 8 and len(paired.arrays['train']) == 2
-    x, y = paired.batch('train', 0, 2, device='cpu')
-    original, targets = source.batch('train', 0, 4, device='cpu')
-    torch.testing.assert_close(x, original.view(2, 8))
-    torch.testing.assert_close(y[:, :-1], x[:, 1:])
-    torch.testing.assert_close(y[:, -1], targets[1::2, -1])
-    assert (y[:, 3] == paired.bos_token_id).all()
-    torch.testing.assert_close(paired.batch('train', 1, 1, device='cpu')[0], x[1:])
-
-
 def test_frozen_fw_only_disables_writes():
     model = model_with_window(True)
     x = torch.randint(31, (2, 10))
