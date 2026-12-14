@@ -59,7 +59,8 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
         updates = (t-1) // chunk
         adapted = updates*chunk
         one = 2*batch*h*k*f
-        projection = 2*batch*d*d
+        use_qo = not getattr(c, 'post_fw_no_qo', False)
+        projection = 2*batch*d*d if use_qo else 0
         parts = dict(backbone_projections=projections, vocab_head=head, attention=attention,
                      fw_init=4*h*rank*k*f, fw_controls=2*batch*t*d*controls,
                      fw_q=projection*t, fw_o=projection*t, fw_o_vjp=projection*adapted,
@@ -69,7 +70,8 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
                      fw_muon=3*5*batch*h*updates*(4*k*k*f + 2*k**3))
         forward = sum(parts.values())
         params = h*(2*rank*(k+f) + k*f) + 3*d + k + controls*(d+1)
-        params += 2*d*d
+        if use_qo:
+            params += 2*d*d
         return dict(estimated_forward_flops=forward, estimated_training_flops=3*forward,
                     components_forward=parts, fast_state_elements_per_sequence=3*h*k*f,
                     additional_parameters=params,

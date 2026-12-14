@@ -192,7 +192,9 @@ def main():
     p.add_argument('--matched-backbone-init', action='store_true')
     p.add_argument('--frame-write-expiry', action='store_true', help='Use a permanent frame with finite-lived reads')
     p.add_argument('--post-fw', action='store_true', default=None,
-                   help='Pure SWA LaCT-E2E read after the completed backbone, private Q/O initialized from the last attention')
+                   help='LaCT-E2E read after the completed backbone, private Q/O initialized from the last attention')
+    p.add_argument('--post-fw-no-qo', action='store_true', default=None,
+                   help='Remove both FW projections and zero-initialize its per-head read gates')
     p.add_argument('--serial-fw', action='store_true', default=None,
                    help='Four-head E2E memory between final attention and final MLP')
     p.add_argument('--depth-fw', action='store_true', default=None,
@@ -265,6 +267,8 @@ def main():
         a.expiry_horizon_read = bool(a.resume and state['config'].get('expiry_horizon_read'))
     if a.post_fw is None:
         a.post_fw = bool(a.resume and state['config'].get('post_fw'))
+    if a.post_fw_no_qo is None:
+        a.post_fw_no_qo = bool(a.resume and state['config'].get('post_fw_no_qo'))
     if a.serial_fw is None:
         a.serial_fw = bool(a.resume and state['config'].get('serial_fw'))
     if a.depth_fw_qo is None:
@@ -285,7 +289,8 @@ def main():
         a.chord_expiry = bool(a.resume and state['config'].get('chord_expiry'))
     if a.chord_expiry_bypass is None:
         a.chord_expiry_bypass = bool(a.resume and state['config'].get('chord_expiry_bypass'))
-    c=ConnectionConfig(**shape, post_fw=a.post_fw, serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
+    c=ConnectionConfig(**shape, post_fw=a.post_fw, post_fw_no_qo=a.post_fw_no_qo,
+                       serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
                        frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
@@ -350,8 +355,8 @@ def main():
         p.error('Sliding attention window differs from the submission manifest')
     if a.formal_training and c.post_fw != (source.get('model_variant') == 'post_fw'):
         p.error('Post-backbone FW differs from the submission manifest')
-    if a.formal_training and c.post_fw and source.get('post_fw_qo') != 'private':
-        p.error('Post-backbone FW requires private Q/O. Use the original revision for tied weights.')
+    if a.formal_training and c.post_fw and source.get('post_fw_qo') != ('none' if c.post_fw_no_qo else 'private'):
+        p.error('Post-backbone FW projection setting differs from the submission manifest')
     if a.formal_training and c.serial_fw != (source.get('model_variant') == 'serial_fw'):
         p.error('Serial FW differs from the submission manifest')
     if a.formal_training and c.depth_fw != (source.get('model_variant') == 'depth_fw'):
@@ -519,15 +524,17 @@ def main():
         assert (reference['project'], reference['run_id']) == (source['baseline_project'], source['baseline_run'])
         from nanochat.research_protocol import validate_attention_baseline
         ref_protocol = reference['protocol']
+        if c.post_fw:
+            # Both objectives use softcap 15 over the entire vocabulary.
+            # FW uses the differentiable chunk kernel instead of fused CCE.
+            assert reference['run_id'] == 'a2793a7e' and source['post_fw_softcap'] == 15.
+            assert config['loss'] == 'full-vocabulary softcapped NTP with differentiable chunk updates'
+            assert ref_protocol['loss'] == 'full-token full-vocabulary CCE; no gradient filtering'
+            if not c.attention_window:
+                assert actual_attention_backend == ref_protocol['attention'] == 'fa2'
+            ref_protocol = dict(ref_protocol, loss=config['loss'])
         if c.attention_window:
-            if c.post_fw:
-                # Both objectives use softcap 15 over the entire vocabulary.
-                # FW uses the differentiable chunk kernel instead of fused CCE.
-                assert reference['run_id'] == 'a2793a7e' and source['post_fw_softcap'] == 15.
-                assert config['loss'] == 'full-vocabulary softcapped NTP with differentiable chunk updates'
-                assert ref_protocol['loss'] == 'full-token full-vocabulary CCE; no gradient filtering'
-                ref_protocol = dict(ref_protocol, loss=config['loss'])
-            else:
+            if not c.post_fw:
                 assert c.depth_fw_qo and reference['run_id'] == '12b7d6bd'
             assert ref_protocol['windows'] == 'full' and ref_protocol['attention'] == 'fa2'
             assert actual_attention_backend == 'fa3'
@@ -676,12 +683,14 @@ def main():
 
     def dev_metrics(dev):
         metrics={'dev/ce':dev}
-        if (c.depth_fw or c.post_fw) and c.attention_window and (step in (0, 50, 250, 1000, a.steps) or step % 2500 == 0):
+        if (c.post_fw or (c.depth_fw and c.attention_window)) and (
+                step in (0, 50, 250, 500, 750, 1000, a.steps) or step % 2500 == 0):
             frozen, _ = evaluate(model, data, microbatch=a.microbatch, adapt=False)
             if not math.isfinite(frozen):
                 raise FloatingPointError('Non-finite frozen FW validation CE')
             metrics.update({'dev/frozen_fw_ce': frozen, 'dev/fw_update_gain': frozen-dev})
-            print('SWA_FW_DEV', json.dumps(dict(step=step, online=dev, frozen=frozen, gain=frozen-dev)), flush=True)
+            tag = 'SWA_FW_DEV' if c.attention_window else 'FULL_FW_DEV'
+            print(tag, json.dumps(dict(step=step, online=dev, frozen=frozen, gain=frozen-dev)), flush=True)
         if step*BATCH_TOKENS in baseline_ce:
             paired_ce = baseline_ce[step*BATCH_TOKENS]
             label = 'full_kv_depth_fw' if c.depth_fw_qo and c.attention_window else 'chord' if c.chord_expiry else 'vanilla'

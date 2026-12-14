@@ -14,8 +14,9 @@ from nanochat.gpt import norm
 
 def small_model(*, post=False, **kwargs):
     torch.manual_seed(42)
+    kwargs.setdefault('attention_window', 3 if post else 0)
     c = ConnectionConfig(width=16, depth=3, heads=2, vocab_size=31, sequence_length=8,
-                         post_fw=post, serial_fw=not post, depth_fw_chunk=2, attention_window=3 if post else 0, **kwargs)
+                         post_fw=post, serial_fw=not post, depth_fw_chunk=2, **kwargs)
     return build_connection_model(c).double()
 
 
@@ -34,7 +35,7 @@ def reference(model, ids, labels):
     controls = fw.controls(pre)
     rates = F.softplus(controls[..., :12].view(*ids.shape, 4, 3) + math.log(math.expm1(.001)))
     beta = controls[..., 12:16].sigmoid()
-    query = fw.q_proj(pre)
+    query = pre if model.config.post_fw_no_qo else fw.q_proj(pre)
     q = F.silu(query*fw.scale + fw.shift).view(*ids.shape, 4, 4)
     q = q / (q.norm(dim=-1, keepdim=True)+1e-5)
     if not post:
@@ -57,7 +58,8 @@ def reference(model, ids, labels):
             mem = F.rms_norm(torch.stack(raw, 1), (4,), fw.out_gain, 1e-5)
             if post:
                 gated = mem * F.silu(controls[row, s, 16:]).unsqueeze(-1)
-                z = x[row, s] + fw.o_proj(gated.flatten(1))
+                delta = gated.flatten(1)
+                z = x[row, s] + (delta if model.config.post_fw_no_qo else fw.o_proj(delta))
             else:
                 z = x[row, s] + fw.o_proj(mem.flatten(1))
                 z = z + final.mlp(norm(z))
@@ -89,13 +91,16 @@ def reference(model, ids, labels):
 
 
 @pytest.mark.parametrize('recompute', [False, True])
-@pytest.mark.parametrize('post', [False, True])
-def test_serial_meta_gradients(recompute, post):
-    model = small_model(post=post, activation_checkpoint=recompute, residual_projection_init='normal')
+@pytest.mark.parametrize('post,no_qo', [(False, False), (True, False), (True, True)])
+def test_serial_meta_gradients(recompute, post, no_qo):
+    model = small_model(post=post, post_fw_no_qo=no_qo, attention_window=3 if post and not no_qo else 0,
+                        activation_checkpoint=recompute, residual_projection_init='normal')
     with torch.no_grad():
         model.lm_head.weight.normal_(std=.2)
         model.blocks[-1].mlp.c_proj.weight.normal_(std=.1)
-        if post:
+        if no_qo:
+            model.fw.controls.weight[-4:].normal_(std=.1)
+        elif post:
             # Give the projections distinct values before checking the VJP.
             model.fw.q_proj.weight.normal_(std=.2)
             model.fw.o_proj.weight.normal_(std=.1)
@@ -139,10 +144,13 @@ def test_serial_initialization_and_cost():
         ConnectionConfig(serial_fw=True, depth_fw=True)
 
 
-@pytest.mark.parametrize('post', [False, True])
+@pytest.mark.parametrize('post,no_qo', [(False, False), (True, False), (True, True)])
 @torch.inference_mode()
-def test_serial_causal_boundaries_and_cache(post):
-    model = small_model(post=post, residual_projection_init='normal').eval()
+def test_serial_causal_boundaries_and_cache(post, no_qo):
+    model = small_model(post=post, post_fw_no_qo=no_qo, attention_window=3 if post and not no_qo else 0,
+                        residual_projection_init='normal').eval()
+    if no_qo:
+        model.fw.controls.weight[-4:].normal_(std=.1)
     x = torch.randint(31, (2, 7))
     x[1, :3] = x[0, :3]
     z = model(x)
@@ -181,6 +189,47 @@ def test_post_fw_matches_vanilla_at_initialization():
     assert raw.abs().max() > 30
     torch.testing.assert_close(model(ids), 15 * (raw / 15).tanh(), atol=1e-10, rtol=1e-10)
     torch.testing.assert_close(model(ids).float(), vanilla(ids), atol=2e-6, rtol=1e-5)
+
+
+def test_full_post_fw_no_qo_matches_vanilla_and_learns():
+    # Nonzero backbone outputs make a change to an attention mask observable.
+    opts = dict(width=16, depth=3, heads=2, vocab_size=31, sequence_length=8, streams=1,
+                window_pattern='L', attention_window=0, residual_projection_init='normal')
+    torch.manual_seed(42)
+    model = build_connection_model(ConnectionConfig(**opts, post_fw=True, post_fw_no_qo=True,
+                                                    depth_fw_chunk=2)).double().eval()
+    torch.manual_seed(42)
+    vanilla = build_connection_model(ConnectionConfig(**opts)).double().eval()
+    fw = model.fw
+    assert fw.q_proj is fw.o_proj is None
+    optimizer_for(model)
+    cost = model_cost(model.config, batch=2)
+    assert cost['additional_parameters'] == sum(p.numel() for p in fw.parameters())
+    assert all(cost['components_forward'][key] == 0 for key in ('fw_q', 'fw_o', 'fw_o_vjp'))
+    assert all(block.window_size == (-1, 0) for block in model.blocks)
+    ids = torch.randint(31, (2, 8))
+    labels = ids.roll(-1, 1)
+    with torch.no_grad():
+        for name, param in vanilla.named_parameters():
+            torch.testing.assert_close(param, model.get_parameter(name), atol=0, rtol=0)
+        def layers(m):
+            return m.backbone(norm(m.wte(ids)), return_layers=True, token_ids=ids)[1]
+        torch.testing.assert_close(layers(model), layers(vanilla), atol=0, rtol=0)
+        torch.testing.assert_close(model.hidden(ids), vanilla.hidden(ids), atol=1e-12, rtol=1e-12)
+        torch.testing.assert_close(model(ids).float(), vanilla(ids), atol=1e-6, rtol=1e-5)
+        torch.testing.assert_close(model(ids, labels).float(), vanilla(ids, labels, dense=True))
+    model.train()
+    model(ids, labels).backward()
+    grad = fw.controls.weight.grad
+    assert grad[-4:].norm() > 0 and grad[:-4].count_nonzero() == 0
+    with torch.no_grad():
+        fw.controls.weight[-4:].normal_(std=.1)
+        model.eval()
+        online, frozen = model(ids), model(ids, adapt=False)
+        torch.testing.assert_close(online[:, :2], frozen[:, :2], atol=0, rtol=0)
+        assert not torch.equal(online[:, 2:], frozen[:, 2:])
+    with pytest.raises(ValueError):
+        ConnectionConfig(post_fw_no_qo=True)
 
 
 def test_post_fw_private_projections():

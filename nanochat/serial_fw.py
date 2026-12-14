@@ -32,10 +32,14 @@ class SerialFW(nn.Module):
         if self.post:
             # Match the last attention's initial values without tying parameters
             # or advancing the RNG stream used for the controls and FW seed.
-            self.q_proj = deepcopy(projection_source.c_q)
-            self.o_proj = deepcopy(projection_source.c_proj)
+            self.q_proj = None if config.post_fw_no_qo else deepcopy(projection_source.c_q)
+            self.o_proj = None if config.post_fw_no_qo else deepcopy(projection_source.c_proj)
             self.controls = nn.Linear(width, 5*self.heads)
             nn.init.normal_(self.controls.weight, std=.02)
+            if config.post_fw_no_qo:
+                # With O removed, start at the vanilla function via the existing
+                # SiLU read gates. Their derivative at zero is 1/2.
+                nn.init.zeros_(self.controls.weight[-self.heads:])
         else:
             self.q_proj = Linear(width, width, bias=False)
             self.o_proj = Linear(width, width, bias=False)
@@ -75,7 +79,7 @@ class SerialFW(nn.Module):
         beta = ctrl[..., 3*self.heads:4*self.heads].sigmoid()
         if self.post:
             beta = torch.stack((beta, F.silu(ctrl[..., 4*self.heads:])), dim=-1)
-        query = self.q_proj(pre)
+        query = pre if self.q_proj is None else self.q_proj(pre)
         q = F.silu(query * self.scale + self.shift)
         q = q.view(*x.shape[:2], self.heads, self.dim)
         q = q / (q.norm(dim=-1, keepdim=True) + 1e-5)
@@ -98,10 +102,10 @@ class SerialFW(nn.Module):
             amplitude = amplitude.transpose(1, 2).reshape(b*heads, t, 1)
             mem = (unit * self.out_gain).to(last.dtype) * amplitude
             mem = mem.view(b, heads, t, d).transpose(1, 2).reshape_as(last)
-            proj = self.o_proj.weight.to(last.dtype)
+            proj = None if self.o_proj is None else self.o_proj.weight.to(last.dtype)
             # Vanilla's final RMSNorm has no affine parameters. Retain its
             # inverse RMS in the accumulation dtype for the exact inner VJP.
-            z = last + F.linear(mem, proj)
+            z = last + (mem if proj is None else F.linear(mem, proj))
             out, out_inv = _rms(z, torch.finfo(_wide(z).dtype).eps)
             trace = (rows, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv)
             return out.to(last.dtype), trace
@@ -120,7 +124,7 @@ class SerialFW(nn.Module):
         if self.post:
             q, gate, up, hidden, unit, inv, proj, amplitude, out, out_inv = trace
             dz = _rms_vjp(_wide(dh), out, out_inv).to(q.dtype)
-            dm = dz @ proj
+            dm = dz if proj is None else dz @ proj
         else:
             q, gate, up, hidden, unit, inv, pre, pre_inv, fc, proj, act, out, out_inv = trace
             dout = _rms_vjp(_wide(dh), out, out_inv).to(q.dtype)

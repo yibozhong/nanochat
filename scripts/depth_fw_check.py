@@ -79,9 +79,9 @@ def check_local_attention(window):
     print('SWA_MASK_OK', window, flush=True)
 
 
-def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, window=0, steps=7):
+def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, no_qo=False, window=0, steps=7):
     seed_all()
-    c = ConnectionConfig(post_fw=post, serial_fw=serial, depth_fw=enabled and not (serial or post),
+    c = ConnectionConfig(post_fw=post, post_fw_no_qo=no_qo, serial_fw=serial, depth_fw=enabled and not (serial or post),
                          depth_fw_qo=qo, streams=1,
                          sequence_length=data.manifest["sequence_length"], attention_window=window,
                          window_pattern='S' if window else 'L')
@@ -101,14 +101,20 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, wind
 
     if post:
         attn = model.blocks[-1].attn
-        pairs = ((model.fw.q_proj.weight, attn.c_q.weight), (model.fw.o_proj.weight, attn.c_proj.weight))
+        if no_qo:
+            assert model.fw.q_proj is model.fw.o_proj is None
+            assert model.fw.controls.weight[-4:].count_nonzero().item() == 0
+            pairs = ()
+        else:
+            pairs = ((model.fw.q_proj.weight, attn.c_q.weight), (model.fw.o_proj.weight, attn.c_proj.weight))
         for private, original in pairs:
             assert private.data_ptr() != original.data_ptr()
             assert torch.equal(private, original)
     warm = [run(0)[0]]
     if post:
         assert 0 < attn.c_proj.weight.grad.norm().item() < math.inf
-        assert 0 < model.fw.o_proj.weight.grad.norm().item() < math.inf
+        first_grad = model.fw.controls.weight.grad[-4:] if no_qo else model.fw.o_proj.weight.grad
+        assert 0 < first_grad.norm().item() < math.inf
     if serial:
         for param in (model.fw.q_proj.weight, model.fw.o_proj.weight, model.fw.controls.weight):
             assert 0 < param.grad.norm().item() < math.inf
@@ -119,7 +125,7 @@ def check(data, enabled, microbatch, *, qo=False, serial=False, post=False, wind
         for private, original in pairs:
             assert 0 < private.grad.norm().item() < math.inf
             assert not torch.equal(private, original)
-        print('POST_FW_PRIVATE_QO_OK', flush=True)
+        print('POST_FW_NO_QO_OK' if no_qo else 'POST_FW_PRIVATE_QO_OK', flush=True)
         for g in model.fw.controls.weight.grad.split((12, 4, 4)):
             assert 0 < g.norm().item() < math.inf
     if qo:
@@ -161,9 +167,13 @@ def main():
     parser.add_argument('--compare-serial', action='store_true',
                         help='Probe initialization and compare serial FW with depth FW Q/O')
     parser.add_argument('--compare-swa', type=int, default=0, help='All layers use this many keys, including self')
-    parser.add_argument('--compare-post', type=int, default=0, help='Compare private post-backbone SWA FW with full-attention vanilla')
+    parser.add_argument('--compare-post', type=int, help='Post-backbone FW vs full-attention vanilla, window 0 for full')
+    parser.add_argument('--post-fw-no-qo', action='store_true')
     a = parser.parse_args()
-    window = a.compare_swa or a.compare_post
+    if a.post_fw_no_qo and a.compare_post is None:
+        parser.error('--post-fw-no-qo requires --compare-post')
+    compare_post = a.compare_post is not None
+    window = a.compare_post if compare_post else a.compare_swa
     configure_attention('fa3' if window else 'fa2')
     torch.backends.cuda.matmul.allow_tf32 = False
     data = PackedData(a.data_dir)
@@ -175,20 +185,24 @@ def main():
         variants = ('serial_fw', 'depth_fw_qo')
     if window:
         check_local_attention(window)
-        variants = ('swa_post_fw', 'vanilla') if a.compare_post else ('swa_depth_fw_qo', 'depth_fw_qo')
-        result.update(window=window, context=data.manifest['sequence_length'], steps=40)
+        variants = ('swa_depth_fw_qo', 'depth_fw_qo')
+    if compare_post:
+        variants = ('swa_post_fw' if window else 'post_fw', 'vanilla')
+    steps = 40 if window or compare_post else 7
+    result.update(window=window, context=data.manifest['sequence_length'], steps=steps)
     for variant in variants:
         local = variant.startswith('swa_')
         name = variant.removeprefix('swa_')
         print('Checking', variant, flush=True)
         result[variant] = check(data, name != 'vanilla', a.microbatch, qo=name == 'depth_fw_qo',
                                 serial=name == 'serial_fw', post=name == 'post_fw',
-                                window=window if local else 0, steps=40 if window else 7)
+                                no_qo=a.post_fw_no_qo and name == 'post_fw',
+                                window=window if local else 0, steps=steps)
         json_write(a.out, result)
         gc.collect()
         torch.cuda.empty_cache()
-    if a.compare_post:
-        post, vanilla = result['swa_post_fw'], result['vanilla']
+    if compare_post:
+        post, vanilla = result[variants[0]], result['vanilla']
         assert post['params'] - vanilla['params'] == post['cost']['additional_parameters']
         assert abs(post['losses'][0]-vanilla['losses'][0]) < 2e-5
         report = {name: dict(dev=result[name]['dev'], tokens_s=result[name]['tokens_s']) for name in variants}
