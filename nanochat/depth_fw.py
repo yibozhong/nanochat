@@ -207,7 +207,9 @@ class DepthFWModel(ConnectionModel):
                 state = self.fw.write(state, trace, grad @ head, rates, beta)
         return result, state
 
-    def _scan(self, embeddings, idx, targets=None, dense=False, kv_cache=None, hidden_only=False):
+    def _scan(self, embeddings, idx, targets=None, dense=False, kv_cache=None, hidden_only=False, adapt=True):
+        if not adapt and (self.training or kv_cache is not None):
+            raise ValueError('Frozen FW is for stateless evaluation only')
         if kv_cache is not None and (targets is not None or torch.is_grad_enabled()):
             raise ValueError('Cached FW decoding requires inference without targets')
         start = kv_cache.get_pos() if kv_cache is not None else 0
@@ -241,7 +243,7 @@ class DepthFWModel(ConnectionModel):
         for i in range(0, length, chunk):
             end = min(length, i+chunk)
             # Only visible NTP labels can drive adaptation. No write after the last chunk.
-            observed = idx[:, i+1:end+1] if end < length else None
+            observed = idx[:, i+1:end+1] if adapt and end < length else None
             labels = targets[:, i:end] if targets is not None else None
             args = (state, layers[:, i:end, -1], q[:, i:end], rates[:, i:end], beta[:, i:end],
                     head, labels, observed, dense, hidden_only)
@@ -258,11 +260,11 @@ class DepthFWModel(ConnectionModel):
     def hidden_from_embeddings(self, embeddings, idx, kv_cache=None):
         return self._scan(embeddings, idx, kv_cache=kv_cache, hidden_only=True)
 
-    def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction='mean', *, input_embeddings=None):
+    def forward(self, idx, targets=None, dense=False, kv_cache=None, loss_reduction='mean', *, input_embeddings=None, adapt=True):
         if targets is not None and (targets.shape != idx.shape or loss_reduction not in ('none', 'sum', 'mean')):
             raise ValueError('Expected pre-shifted [batch, time] targets and none/sum/mean reduction')
         embeddings = self.wte(idx) if input_embeddings is None else input_embeddings
-        result = self._scan(embeddings, idx, targets, dense, kv_cache)
+        result = self._scan(embeddings, idx, targets, dense, kv_cache, adapt=adapt)
         if targets is None or loss_reduction == 'none':
             return result
         if loss_reduction == 'sum':

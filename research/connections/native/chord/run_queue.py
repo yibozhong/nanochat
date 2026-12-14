@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, CHORD_EXPIRY_RECIPES, MAX_PAIRED_STEP_TIME_RATIO, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
+from .submit import ABLATION_ARGS, BATCH_TOKENS, CHORD_ARGS, CHORD_EXPIRY_RECIPES, MAX_PAIRED_STEP_TIME_RATIO, SWA_RECIPES, VANILLA_TRIALS, RECIPES, STEPS, SUITE, SUITES, TOKEN_COMPONENTS, chord_args, make_source, save
 from nanochat.experiment_logging import PROJECT, passes_quarter_gate
 
 ROOT = Path('..')
@@ -44,6 +44,12 @@ def manifest_runs(manifest, run_id, recipe):
         args = dict(option[2:].split('=', 1) for option in s['model_args'] if '=' in option)
         assert args['residual-projection-init'] == 'zero' and args['variant'] == s['connection_variant']
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
+        if s['recipe'] in SWA_RECIPES:
+            assert s['attention_backend'] == 'fa3' and s['window_pattern'] == 'S'
+            assert int(args['attention-window']) == s['attention_window'] == 256
+            assert int(args['sequence-length']) == s['sequence_length'] == 4096
+            assert s['microbatch'] == 8 and '--pair-packed-rows' in s['model_args']
+            assert ('--depth-fw-qo' in s['model_args']) == (s['recipe'] == 'swa_depth_fw_qo')
         if s['recipe'] in ABLATION_ARGS or s['recipe'] in TOKEN_COMPONENTS:
             assert s['model_args'] == chord_args(s['recipe'])
         if s['recipe'] in CHORD_EXPIRY_RECIPES:
@@ -111,6 +117,21 @@ def preflight(s, directory):
     channel_normalized = bool(s.get('channel_normalized_attention'))
     chord_expiry = s['recipe'] in CHORD_EXPIRY_RECIPES
     bypass = s['recipe'] == 'chord_expiry_bypass'
+    if s['recipe'] in SWA_RECIPES:
+        # CPU float64 reference tests must not dispatch to the GPU-only FA3 kernel.
+        subprocess.run([sys.executable, '-m', 'pytest', '-q', 'tests/test_depth_fw.py',
+                        'tests/test_depth_fw_swa.py'], env=dict(env, NANOCHAT_DISABLE_FA3='1'),
+                       check=True, timeout=900)
+        if s['recipe'] == 'swa_depth_fw_qo':
+            subprocess.run([sys.executable, '-m', 'scripts.depth_fw_check',
+                            '--compare-swa', str(s['attention_window']), '--pair-packed-rows',
+                            '--microbatch', str(s['microbatch']), '--out', str(directory/'swa-comparison.json')],
+                           env=env, check=True, timeout=1800)
+        else:
+            subprocess.run([sys.executable, '-c',
+                            'from scripts.depth_fw_check import configure_attention, check_local_attention; '
+                            f'configure_attention("fa3"); check_local_attention({s["attention_window"]})'],
+                           env=env, check=True, timeout=600)
     if chord_expiry or s['recipe'] in ('depth_fw', 'depth_fw_qo'):
         test = s['recipe'] if chord_expiry else 'depth_fw'
         subprocess.run([sys.executable, '-m', 'pytest', '-q', f'tests/test_{test}.py'],
@@ -285,6 +306,12 @@ def preflight(s, directory):
                     raise ValueError(f'Invalid paired timing for {label}')
                 if ratio > s['max_paired_step_time_ratio'] and not report_only:
                     raise RuntimeError(f'{label} paired step time exceeds budget: {ratio:.3f}x')
+        if s['recipe'] in SWA_RECIPES:
+            assert config['model']['attention_window'] == s['attention_window']
+            assert config['model']['sequence_length'] == s['sequence_length']
+            assert config['data_manifest']['view'] == s['packed_view']
+            assert config['protocol']['microbatch'] == 8 and config['protocol']['grad_accum'] == 1
+            assert config['model']['depth_fw_qo'] == (s['recipe'] == 'swa_depth_fw_qo')
         if s.get('vanilla_value_embeddings'):
             m = config['model']
             assert m['vanilla_value_embeddings'] and m['architecture'] == 'vanilla'

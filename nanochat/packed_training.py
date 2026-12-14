@@ -38,23 +38,37 @@ def json_write(path,value):
 
 
 class PackedData:
-    def __init__(self,root='data'):
+    def __init__(self,root='data', *, pair_rows=False):
         self.root=Path(root)
         self.manifest=json.loads((self.root/'manifest.json').read_text())
+        # Keep physical source metadata intact. Pair only adjacent rows within a split.
+        self.pair_rows = pair_rows
+        self.context_length = self.manifest['sequence_length'] * (2 if pair_rows else 1)
+        if pair_rows:
+            self.manifest['view'] = 'pair-adjacent-rows-keep-bos-v1'
         self.arrays={}
         for split,info in self.manifest['files'].items():
             self.arrays[split]=np.memmap(self.root/(split+'.bin'),mode='r',dtype=np.uint16,
                 shape=(info['rows'],self.manifest['sequence_length']+1))
+            if pair_rows:
+                if info['rows'] % 2:
+                    raise ValueError(f'Cannot pair odd row count in {split}')
+                self.arrays[split] = self.arrays[split].reshape(info['rows']//2, 2, -1)
 
     @property
     def bos_token_id(self):
         # The packed loader starts every row with the tokenizer's document BOS.
-        return int(self.arrays['train'][0, 0])
+        return int(self.arrays['train'].flat[0])
 
     def batch(self,split,start,n,device='cuda'):
         a=self.arrays[split]
         assert start+n <= len(a), (split,start,n,len(a))
-        rows=torch.from_numpy(np.array(a[start:start+n],dtype=np.int64,copy=True)).to(device)
+        view = a[start:start+n]
+        if self.pair_rows:
+            # Retain every input token, including the second BOS. Its predecessor
+            # must predict that BOS for the FW inner loss and outer NTP to agree.
+            view = np.concatenate((view[:, 0, :-1], view[:, 1]), axis=1)
+        rows=torch.from_numpy(np.array(view,dtype=np.int64,copy=True)).to(device)
         return rows[:,:-1].contiguous(),rows[:,1:].contiguous()
 
 

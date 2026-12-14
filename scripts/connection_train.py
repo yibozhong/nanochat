@@ -89,6 +89,7 @@ def main():
     p.add_argument('--residual-grad-every', type=int, default=0,
                    help='Sample block-output NTP gradients on the first microbatch at this interval')
     p.add_argument('--sequence-length', type=int, default=2048)
+    p.add_argument('--pair-packed-rows', action='store_true', help='Join adjacent packed rows with a BOS at the seam')
     p.add_argument('--attention-kernel', choices=('original','fla_triton','channel_normalized'), default=None)
     p.add_argument('--architecture', choices=('vanilla', 'native'), default='vanilla')
     p.add_argument('--vanilla-value-embeddings', action='store_true', default=None)
@@ -166,7 +167,9 @@ def main():
     p.add_argument('--feedback-eval-passes', type=int, default=4)
     p.add_argument('--feedback-source', choices=('top','layers'), default='top')
     p.add_argument('--feedback-attention-backend', choices=('torch','triton'), default='triton')
-    p.add_argument('--window-pattern', default='SSSL', help='Native backbone only; vanilla always uses full attention')
+    p.add_argument('--window-pattern', default='SSSL', help='Native backbone window pattern')
+    p.add_argument('--attention-window', type=int, default=None,
+                   help='Vanilla all-layer causal window including self (0 means full)')
     p.add_argument('--formal-training', action='store_true', help='Explicitly enable W&B for a formal training run')
     p.add_argument('--wandb-group', help='Research question (lowercase directory slug)')
     p.add_argument('--run-name', help='Short descriptive configuration name')
@@ -231,6 +234,8 @@ def main():
         state=torch.load(a.resume,map_location='cpu',weights_only=False)
         if a.chord_state_dtype is None:
             a.chord_state_dtype = state['config'].get('chord_state_dtype', 'float32')
+    if a.attention_window is None:
+        a.attention_window = state['config'].get('attention_window', 0) if a.resume else 0
     if a.attention_kernel is None:
         a.attention_kernel = state['config'].get('attention_kernel', 'original') if a.resume else 'original'
     if a.resume and state['protocol'].get('merge_family_credit'):
@@ -284,7 +289,7 @@ def main():
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
                        sequence_length=a.sequence_length, compact_routing=a.compact_routing,
                        attnres_block_size=a.attnres_block_size,
-                       attention_kernel=a.attention_kernel,
+                       attention_kernel=a.attention_kernel, attention_window=a.attention_window,
                        architecture=a.architecture, window_pattern=a.window_pattern, native_chord_write=a.native_chord_write,
                        native_chord_control_lr=a.native_chord_control_lr,
                        latent_feedback=a.latent_feedback, feedback_eval_passes=a.feedback_eval_passes,
@@ -309,12 +314,12 @@ def main():
                        feedback_source=a.feedback_source, feedback_attention_backend=a.feedback_attention_backend,
                        activation_checkpoint=a.activation_checkpoint,
                        connection_backend=a.connection_backend, fused_connection_grad=a.fused_connection_grad)
-    data=PackedData(a.data_dir)
-    assert data.manifest['sequence_length']==c.sequence_length
+    data=PackedData(a.data_dir, pair_rows=a.pair_packed_rows)
+    assert data.context_length==c.sequence_length
     assert a.steps*rows_per_step<=len(data.arrays['train'])
     # User preference: check geometry/file sizes without scanning file contents.
     for split, info in data.manifest['files'].items():
-        expected=info['rows']*(c.sequence_length+1)*2
+        expected=info['rows']*(data.manifest['sequence_length']+1)*2
         assert Path(a.data_dir,split+'.bin').stat().st_size==expected,split
     if Path('source.json').exists():
         source=json.loads(Path('source.json').read_text())
@@ -338,6 +343,10 @@ def main():
     project = state['source'].get('wandb_project', 'nanochat') if a.formal_training and a.resume else PROJECT
     if a.formal_training and (source.get('channel_normalized_attention', False) != (a.attention_kernel == 'channel_normalized')):
         p.error('Channel-normalized attention setting differs from the submission manifest')
+    if a.formal_training and data.manifest.get('view') != source.get('packed_view'):
+        p.error('Packed data layout differs from the submission manifest')
+    if a.formal_training and c.attention_window != source.get('attention_window', 0):
+        p.error('Sliding attention window differs from the submission manifest')
     if a.formal_training and c.serial_fw != (source.get('model_variant') == 'serial_fw'):
         p.error('Serial FW differs from the submission manifest')
     if a.formal_training and c.depth_fw != (source.get('model_variant') == 'depth_fw'):
@@ -442,7 +451,7 @@ def main():
         actual_attention_backend='channel_normalized_triton' if a.attention_kernel=='channel_normalized' else actual_attention_backend,
         explicit_portability_gate=os.environ.get('NANOCHAT_MHC_TEST_PORTABILITY')=='1',
         parameters=sum(p.numel() for p in model.parameters()),
-        attention_rule='original' if c.source_channel else c.attention_kernel,
+        attention_rule='sliding_window' if c.attention_window else 'original' if c.source_channel else c.attention_kernel,
         ffn_rule='original',
         residual_mixing=('serial_fw' if c.serial_fw else
                          'depth_fw_qo' if c.depth_fw_qo else
@@ -463,7 +472,8 @@ def main():
                    'Arc matrix updates + native AdamW' if a.matrix_optimizer == 'arc' else
                    'native MuonAdamW; connector AdamW at native unembedding LR, no decay'),
         optimizer_groups=initial_groups,
-        loss=('full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw else
+        loss=('full-vocabulary softcapped NTP' if c.attention_window else
+              'full-vocabulary softcapped NTP with differentiable chunk updates' if c.depth_fw or c.serial_fw else
               'full-token full-vocabulary CCE; no gradient filtering'),
         references='research/connections/references.json')
     if a.chord_kernel != 'current':
@@ -647,6 +657,12 @@ def main():
 
     def dev_metrics(dev):
         metrics={'dev/ce':dev}
+        if c.depth_fw and c.attention_window and (step in (0, 50, 250, 1000, a.steps) or step % 2500 == 0):
+            frozen, _ = evaluate(model, data, microbatch=a.microbatch, adapt=False)
+            if not math.isfinite(frozen):
+                raise FloatingPointError('Non-finite frozen FW validation CE')
+            metrics.update({'dev/frozen_fw_ce': frozen, 'dev/fw_update_gain': frozen-dev})
+            print('SWA_FW_DEV', json.dumps(dict(step=step, online=dev, frozen=frozen, gain=frozen-dev)), flush=True)
         if step*BATCH_TOKENS in baseline_ce:
             paired_ce = baseline_ce[step*BATCH_TOKENS]
             label = 'chord' if c.chord_expiry else 'vanilla'

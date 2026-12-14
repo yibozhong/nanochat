@@ -43,7 +43,8 @@ VANILLA_TRIALS = {**VE_TRIALS,
 MAX_PAIRED_STEP_TIME_RATIO = 2.0
 VANILLA_CURVE = 'research/baselines/vanilla-1b.json'
 CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
-RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', 'serial_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
+SWA_RECIPES = ('swa_vanilla', 'swa_depth_fw_qo')
+RECIPES = (*RESIDUAL_STUDY, *CHORD_EXPIRY_RECIPES, *SWA_RECIPES, 'vanilla_baseline_zero', 'mhc', 'depth_fw', 'depth_fw_qo', 'serial_fw', *VANILLA_TRIALS, *TOKEN_COMPONENTS)
 SUITE = 'residual_suite'
 ABLATION_SUITE = 'scalar_ablation_suite'
 VELOCITY_INITS = ('token', 'projected_h0', 'zero')
@@ -163,6 +164,11 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
     variant = {'vanilla_attnres': 'attnres', 'vanilla_mhc': 'mhc', 'mhc': 'mhc'}.get(recipe, 'baseline')
     streams = 4 if variant == 'mhc' else 1
     arch, backend, window = ('native', 'fa3', 'SSSL') if native else ('vanilla', 'fa2', 'L')
+    if recipe in SWA_RECIPES:
+        # The SDPA flash-only backend cannot dispatch a local attention mask.
+        backend, window = 'fa3', 'S'
+        source.update(attention_window=256, sequence_length=4096, microbatch=8,
+                      packed_view='pair-adjacent-rows-keep-bos-v1')
     source.update(architecture=arch, attention_backend=backend, window_pattern=window,
                   connection_variant=variant, streams=streams, matched_backbone_init=True,
                   residual_projection_init='zero', output_projection_actual_std=0.)
@@ -211,12 +217,15 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
                           serial_fw_muon_steps=5, serial_fw_meta_gradient='full',
                           serial_fw_private_qo_std=.02, serial_fw_query_reference_dim=192,
                           serial_fw_rope_dim=64, serial_fw_rope_theta=1000000)
-        if recipe in ('depth_fw', 'depth_fw_qo'):
+        if recipe in SWA_RECIPES:
+            flags.extend([f"--sequence-length={source['sequence_length']}",
+                          f"--attention-window={source['attention_window']}", '--pair-packed-rows'])
+        if recipe in ('depth_fw', 'depth_fw_qo', 'swa_depth_fw_qo'):
             flags.append('--depth-fw')
             source.update(model_variant='depth_fw', depth_fw_chunk=256, depth_fw_hidden=1344,
                           depth_fw_heads=1, depth_fw_init_rank=64, depth_fw_inner_lr=.001,
                           depth_fw_muon_steps=5, depth_fw_meta_gradient='full')
-            if recipe == 'depth_fw_qo':
+            if recipe in ('depth_fw_qo', 'swa_depth_fw_qo'):
                 flags.append('--depth-fw-qo')
                 source.update(depth_fw_qo=True, depth_fw_qo_init='copy_final_attention',
                               depth_fw_o_position='after_depth_mix')
@@ -293,7 +302,7 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
     save(bundles/'source.json', source)
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
-    large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe in ('vanilla_source_channel', 'depth_fw_qo', 'serial_fw')
+    large_checkpoints = bool(recipe in SWA_RECIPES or recipe in CHORD_EXPIRY_RECIPES or recipe in ('vanilla_source_channel', 'depth_fw_qo', 'serial_fw')
                              or depth_study_layers or vanilla_value_embeddings)
     collection = 'nanochat-checkpoints'
     if vanilla_value_embeddings:

@@ -1,4 +1,4 @@
-"""Full-attention vanilla and NVIDIA mHC on nanochat attention and MLP.
+"""Full or windowed vanilla and NVIDIA mHC on nanochat attention and MLP.
 
 This research model keeps native GPT and its SSSL/extras path unchanged.
 The residual option matches the audited 58.72M full-attention vanilla baseline.
@@ -41,7 +41,8 @@ class ConnectionConfig:
     connection_backend: str = 'nvidia'
     fused_connection_grad: bool = False
     architecture: str = 'vanilla'
-    window_pattern: str = 'SSSL'  # native only; vanilla is always full attention
+    window_pattern: str = 'SSSL'  # native only
+    attention_window: int = 0  # vanilla, total visible keys including self, zero means full
     attention_kernel: str = 'original'
     compact_routing: bool = False
     attnres_block_size: int = 2  # Moonshot paper's S: Attention and MLP each count once
@@ -102,6 +103,12 @@ class ConnectionConfig:
     depth_fw_hidden: int = 1344
 
     def __post_init__(self):
+        if self.attention_window and (not 1 <= self.attention_window <= self.sequence_length
+                or self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.writer_expiry or self.frame_transport or self.source_channel
+                or self.vanilla_value_embeddings or self.latent_feedback or self.chord_attnres):
+            raise ValueError('All-layer sliding windows require a plain vanilla backbone and valid width')
         if self.depth_fw_qo:
             self.depth_fw = True
         if self.serial_fw and (self.depth_fw or self.width % 4):
@@ -496,6 +503,8 @@ class ConnectionConfig:
 class ConnectionBlock(Block):
     def __init__(self, native, index, config):
         super().__init__(native, index)
+        # Both FlashAttention and the explicit SDPA mask use inclusive left offsets.
+        self.window_size = (config.attention_window - 1, 0)
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
@@ -533,7 +542,7 @@ class ConnectionBlock(Block):
             self.mlp_connection = connection(config.width, config.streams, 2*index+1, config.sinkhorn_iterations, **kwargs)
 
     def attention_branch(self, h, cos, sin, kv_cache=None):
-        return self.attn(norm(h), None, (cos, sin), (-1, 0), kv_cache)
+        return self.attn(norm(h), None, (cos, sin), self.window_size, kv_cache)
 
     def mlp_branch(self, h):
         return self.mlp(norm(h))
@@ -604,7 +613,7 @@ class ConnectionBlock(Block):
             x = self.attn_residual(x, force)
             return self.mlp_residual(x, self.mlp_branch(x.to(cos.dtype)))
         if self.variant == 'baseline':
-            return super().forward(x, ve, (cos, sin), (-1, 0), kv_cache)
+            return super().forward(x, ve, (cos, sin), self.window_size, kv_cache)
         if self.variant == 'skip_scale':
             from nanochat.skip_scale import scaled_skip
             x = scaled_skip(x, self.attention_branch(x, cos, sin, kv_cache), self.attn_skip_scale)

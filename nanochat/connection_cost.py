@@ -1,4 +1,4 @@
-"""Analytic matrix FLOPs for the retained full-attention vanilla model."""
+"""Analytic matrix FLOPs for the vanilla model, including local attention."""
 
 
 def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
@@ -8,7 +8,9 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
     t,d,depth=c.sequence_length,c.width,c.depth
     projections=2*batch*t*depth*(4*d*d + 2*d*c.ffn_width)
     head=2*batch*t*d*c.vocab_size
-    attention=4*batch*d*depth*(t*(t+1)//2)
+    w = getattr(c, 'attention_window', 0) or t
+    pairs = w*(w+1)//2 + (t-w)*w
+    attention=4*batch*d*depth*pairs
     # Native VE uses one 12-input gate per head, scales it by 3, then multiplies and adds the table to V.
     ve_layers = (depth + 1)//2 if c.vanilla_value_embeddings else 0
     ve_flops = batch*t*ve_layers*(2*12*c.heads + c.heads + 2*d)
