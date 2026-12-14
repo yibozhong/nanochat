@@ -293,10 +293,12 @@ def test_post_fw_runs_full_backbone_once():
 
 
 @pytest.mark.parametrize('reduction', ['mean', 'sum', 'none'])
-def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(reduction):
+@pytest.mark.parametrize('window,identity_qo', [(0, False), (2, True)])
+def test_auxiliary_backbone_loss_shares_single_pass_and_keeps_online_writes(reduction, window, identity_qo):
     weight = .5
-    model = small_model(post=True, post_fw_no_qo=True, post_fw_aux_weight=weight,
-                        attention_window=0, residual_projection_init='normal')
+    model = small_model(post=True, post_fw_no_qo=not identity_qo, post_fw_identity_qo=identity_qo,
+                        post_fw_aux_weight=weight, attention_window=window,
+                        window_pattern='S' if window else 'L', residual_projection_init='normal')
     with torch.no_grad():
         model.fw.controls.weight[-4:].normal_(std=.2)
     ids = torch.randint(31, (2, 8))

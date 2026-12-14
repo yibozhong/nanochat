@@ -46,6 +46,7 @@ CHORD_EXPIRY_RECIPES = ('chord_expiry', 'chord_expiry_bypass')
 # Window, chunk, normalized write multiplier, outer backbone loss fraction, Q/O initialization.
 POST_FW_SPECS = {
     'swa_post_fw': (256, 256, 1., 0., 'copy_final_attention'),
+    'swa_post_fw_identity_aux': (256, 256, 1., .5, 'identity'),
     'full_post_fw': (0, 256, 1., 0., None),
     'full_post_fw_c64': (0, 64, .5, 0., None),
     'full_post_fw_aux': (0, 256, 1., .5, None),
@@ -240,9 +241,10 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
                           post_fw_qo='private' if qo_init else 'none', post_fw_qo_init=qo_init,
                           post_fw_read_scale='per_head_silu',
                           post_fw_query_norm='unit_l2', post_fw_rope_dim=64, post_fw_rope_theta=1000000)
-            if not attention_window:
+            # Read gate and projection initialization are independent of the attention window.
+            if qo_init in (None, 'identity'):
                 if baseline != 'a2793a7e':
-                    raise ValueError('Full attention post-FW compares against vanilla a2793a7e')
+                    raise ValueError('Zero-gated post-FW compares against vanilla a2793a7e')
                 flags.append('--post-fw-identity-qo' if qo_init == 'identity' else '--post-fw-no-qo')
                 source.update(post_fw_read_gate_init='zero')
         if recipe == 'serial_fw':

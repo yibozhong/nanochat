@@ -60,7 +60,7 @@ def manifest_runs(manifest, run_id, recipe):
                 assert ('--post-fw-no-qo' in s['model_args']) == (qo_init is None)
                 assert ('--post-fw-identity-qo' in s['model_args']) == (qo_init == 'identity')
                 assert s['post_fw_qo_init'] == qo_init and s['post_fw_qo'] == ('private' if qo_init else 'none')
-                if full:
+                if qo_init in (None, 'identity'):
                     assert s['post_fw_read_gate_init'] == 'zero' and s['baseline_run'] == 'a2793a7e'
                 assert s['post_fw_loss'] == 'softcapped_ntp' and s['post_fw_softcap'] == 15.
                 assert s['post_fw_final_norm'] == 'vanilla_rmsnorm'
