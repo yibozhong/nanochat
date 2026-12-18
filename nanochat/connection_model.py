@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from nanochat.gpt import Block, GPTConfig, Linear, norm
+from nanochat.path_trapezoid import path_ffn
 from nanochat.nvidia_connections import NvidiaHyperConnection, NvidiaHyperHead, expand_streams, check_nvidia_device
 from nanochat.optim import MuonAdamW
 
@@ -101,6 +102,7 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
+    path_trapezoid: bool = False
     source_channel: bool = False
     post_fw: bool = False
     post_fw_adapter: bool = False
@@ -162,6 +164,12 @@ class ConnectionConfig:
                 or self.source_channel or self.writer_expiry or self.frame_transport
                 or self.vanilla_value_embeddings or self.latent_feedback or self.chord_attnres):
             raise ValueError('FW needs plain vanilla, a positive chunk and valid hidden size')
+        if self.path_trapezoid and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.attention_window or self.vanilla_value_embeddings or self.latent_feedback
+                or self.chord_attnres or self.source_channel or self.writer_expiry or self.frame_transport
+                or self.post_fw or self.serial_fw or self.depth_fw):
+            raise ValueError('Trapezoidal FFN requires plain full-attention vanilla')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -550,6 +558,7 @@ class ConnectionBlock(Block):
         if not config.vanilla_value_embeddings:
             self.attn.ve_gate = None
         self.variant = config.variant
+        self.path_trapezoid = config.path_trapezoid
         self.residual_mode = config.residual_mode
         self.fuse_chord_read_norm = config.fuse_chord_read_norm
         self.recompute_chord_force = config.recompute_chord_force
@@ -620,6 +629,10 @@ class ConnectionBlock(Block):
                 channel=None, attention_only=False):
         if attention_only:
             return x + self.attention_branch(x, cos, sin, kv_cache)
+        if self.path_trapezoid:
+            q0 = norm(x)
+            x = x + self.attn(q0, None, (cos, sin), self.window_size, kv_cache)
+            return x + path_ffn(self.mlp, q0, norm(x))
         if channel is not None:
             from nanochat.source_channel import encode, read
             h, values, codes = x
