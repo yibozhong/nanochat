@@ -35,7 +35,6 @@ TOKEN_COMPONENTS = {'chord_token_sphere_only': HERE.parents[1] / 'ngpt/token_sph
                     'chord_token_lookahead_only': HERE.parents[1] / 'ngpt/token_lookahead_only.args'}
 VE_TRIALS = {'vanilla_writer_expiry': 'writer_expiry'}
 VANILLA_TRIALS = {**VE_TRIALS,
-                  'vanilla_mean_flow': 'mean_flow',
                   'vanilla_source_channel': 'source_channel',
                   'vanilla_frame_write_expiry': 'frame_write_expiry',
                   'vanilla_frame_transport': 'frame_transport',
@@ -144,17 +143,7 @@ def make_source(recipe, key, steps, group, name, baseline, commit, data, velocit
         if baseline != paired_baseline:
             raise ValueError(f'This recipe pairs with {paired_baseline}')
         source.update(baseline_project=PROJECT, baseline_curve=VANILLA_CURVE,
-                      max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO)
-        if recipe == 'vanilla_mean_flow':
-            if vanilla_value_embeddings or channel_normalized:
-                raise ValueError('MeanFlow is paired with plain vanilla')
-            # Full 1B experiment with paired timing and CE reporting throughout.
-            source.update(vanilla_value_embeddings=False,
-                          mean_flow=dict(gate='token_sigmoid', gate_input='pre_norm_h', gates=15,
-                                         weight_init=0., bias_init=0., initial_velocity='zero',
-                                         state_dtype='bfloat16', terminal='h_plus_u_plus_f'))
-        else:
-            source['ce_gate'] = dict(step=QUARTER_STEP, min_improvement=QUARTER_MIN_IMPROVEMENT)
+                      ce_gate=dict(step=QUARTER_STEP, min_improvement=QUARTER_MIN_IMPROVEMENT), max_paired_step_time_ratio=MAX_PAIRED_STEP_TIME_RATIO)
     if recipe == 'vanilla_source_channel':
         if vanilla_value_embeddings or channel_normalized:
             raise ValueError('The source channel model is paired with plain vanilla')
@@ -389,7 +378,7 @@ def submit(recipe, root, steps, group, name, baseline, velocity_init=None, *, ge
     # Use the current site's container, transfer plugins, encrypted auth and pool settings.
     # Keep final checkpoints in staging. Condor separately handles exit-85 restarts.
     large_checkpoints = bool(recipe in CHORD_EXPIRY_RECIPES or recipe in
-                             ('vanilla_mean_flow', 'vanilla_source_channel', 'depth_fw_qo', 'serial_fw', 'swa_depth_fw_qo', *POST_FW_SPECS)
+                             ('vanilla_source_channel', 'depth_fw_qo', 'serial_fw', 'swa_depth_fw_qo', *POST_FW_SPECS)
                              or depth_study_layers or vanilla_value_embeddings)
     if recipe in ADAPTER_MODES:
         assert ADAPTER_PARENT.is_file() and ADAPTER_PARENT.stat().st_size > 500_000_000
