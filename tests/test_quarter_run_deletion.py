@@ -56,6 +56,30 @@ class QuarterRunDeletion(unittest.TestCase):
         self.assertFalse(passes_quarter_gate(math.nextafter(cutoff, math.inf), baseline))
         self.assertFalse(passes_quarter_gate(cutoff, baseline, 0.06))
 
+    def test_strict_gain_requires_explicit_matched_manifest(self):
+        baseline = self.fact['baseline_ce']
+        self.assertTrue(passes_quarter_gate(math.nextafter(baseline, -math.inf), baseline, 0.))
+        self.assertFalse(passes_quarter_gate(baseline, baseline, 0.))
+        self.assertFalse(passes_quarter_gate(math.nextafter(baseline, math.inf), baseline, 0.))
+        source = self.run.config['source']
+        source.update(baseline_run='a2793a7e', ce_gate=dict(step=7750, min_improvement=0.))
+        self.fact.update(baseline_run='a2793a7e', min_improvement=0., validation_ce=baseline, improvement=0.)
+        self.stop.write_text(json.dumps(dict(self.fact, passed=False)))
+        self.curve.write_text(f'run_id,tokens,validation_ce\ntrial1,253952000,{baseline}\n')
+        with (self.root/'quarter-stops.csv').open('w') as f:
+            writer = csv.DictWriter(f, fieldnames=self.fact)
+            writer.writeheader()
+            writer.writerow(self.fact)
+        config_path = self.root/'candidate/configs/trial1.json'
+        config_path.write_text(json.dumps({'source': source}))
+        with self.assertRaises(ValueError):
+            remove_quarter_stops([self.run], self.root, self.jobs)
+        self.run.delete.assert_not_called()
+        source['ce_gate']['strict'] = True
+        config_path.write_text(json.dumps({'source': source}))
+        self.assertEqual(remove_quarter_stops([self.run], self.root, self.jobs), {'trial1'})
+        self.run.delete.assert_called_once_with()
+
     def test_earlier_receipt_when_group_has_a_new_report(self):
         (self.root/'archive').mkdir()
         (self.root/'candidate').rename(self.root/'archive/candidate')

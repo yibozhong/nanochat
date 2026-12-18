@@ -625,7 +625,10 @@ def main():
         # The submission freezes the threshold, including the 0.03 used by older runs.
         assert gate_step == QUARTER_STEP and gate_step < a.steps
         # Resumed runs keep their original manifest.
-        assert ce_gate['min_improvement'] in (0.03, QUARTER_MIN_IMPROVEMENT, 0.06)
+        if ce_gate['min_improvement'] == 0:
+            assert ce_gate.get('strict') is True and source['baseline_run'] == 'a2793a7e'
+        else:
+            assert ce_gate['min_improvement'] in (0.03, QUARTER_MIN_IMPROVEMENT, 0.06)
         gate_reference = baseline_ce[gate_step * BATCH_TOKENS]
         gate_baseline = source['baseline_run']
         if c.vanilla_value_embeddings:

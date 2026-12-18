@@ -15,8 +15,8 @@ STEPS = (10**9 + BATCH_TOKENS - 1) // BATCH_TOKENS
 
 
 def passes_quarter_gate(ce, baseline, minimum=QUARTER_MIN_IMPROVEMENT):
-    """Use the same inclusive cutoff for training, stop receipts and cleanup."""
-    return ce <= baseline - minimum
+    """Zero requests a strict gain. Positive margins include their exact cutoff."""
+    return ce < baseline if minimum == 0 else ce <= baseline - minimum
 
 
 class LocalRun:

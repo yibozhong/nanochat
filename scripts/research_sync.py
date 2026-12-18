@@ -179,7 +179,9 @@ def remove_quarter_stops(runs, root, jobs):
                 or stop['validation_ce'] != ce or stop['baseline_ce'] != baseline
                 or stop['min_improvement'] != threshold or gate['min_improvement'] != threshold
                 or not all(map(math.isfinite, (ce, baseline, threshold)))
-                or threshold <= 0 or passes_quarter_gate(ce, baseline, threshold)
+                or threshold < 0 or passes_quarter_gate(ce, baseline, threshold)
+                or (threshold == 0 and (gate.get('strict') is not True
+                    or source.get('ce_gate') != gate or fact['baseline_run'] != 'a2793a7e'))
                 or not math.isclose(baseline - ce, float(fact['improvement']), abs_tol=1e-12)):
             raise ValueError(f'{run.id}: local receipt does not confirm the archived gate failure')
         with (folder/'curves.csv').open() as handle:
