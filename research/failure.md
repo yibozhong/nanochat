@@ -111,6 +111,7 @@
 
 | idea | 判定 | 核心做法与结果 | 最近对照与差别 |
 |---|---|---|---|
+| <a id="idea-uniform-flow"></a>uniform-flow c3bc7959 | 25% 早停 | 将每个分支的写入均摊到含当前步的全部剩余步，两个状态，速度从零开始。第 7,750 步验证 CE 3.795728，vanilla 3.727936，高 0.067793，未达到严格降低的要求。同卡步时比 1.019。[曲线](archive/uniform-flow/curves.csv) | 与方向拆分的选择性延期相比，这里将整个写入按剩余步数均分，等价于单位动量配合变步长。 |
 | <a id="idea-direction-split"></a>direction-split 5c39afd0 | 25% 早停 | 按新写入与剩余位移的对齐程度分摊写入，保留最终位移和。第 7,750 步验证 CE 3.740130，vanilla 3.727936，高 0.012195，未达到严格降低的要求。同卡步时比 1.031。[曲线](archive/direction-split/curves.csv) | Token MeanFlow 根据 h 预测标量门，这里用写入结果决定延期方向。 |
 | <a id="idea-mean-flow"></a>mean-flow 9d8279b9 | 用户提前停止 | 15 个 token 门把 f 分成即时写入和均摊到剩余子层的速度。第 7,250 步验证 CE 3.735011，vanilla 3.730597，高 0.004414。最后记录 7,280 步，未到 25% 判定点。[曲线](archive/mean-flow/curves.csv) | Endpoint Flow 学逐层推进比例，这里根据归一化 h 选取每个词的即时写入量。 |
 | <a id="idea-endpoint-flow"></a>endpoint-flow 9606fbf2 | 用户主动停止 | 每个子层更新归一化终点，当前位置按剩余深度推进。第 6,000 步验证 CE 3.784164，对照 3.762243，高 0.021921。末次日志为第 6,060 步。[曲线](archive/endpoint-flow/curves.csv) | Chord 记录切向速度，Endpoint Flow 记录终点并学习每层推进比例。 |

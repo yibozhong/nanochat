@@ -229,7 +229,6 @@ def main():
                    help='Enable depth FW with independent input Q and post-mixing O projections')
     p.add_argument('--source-channel', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
-    p.add_argument('--uniform-flow', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
@@ -320,8 +319,6 @@ def main():
         a.source_channel = bool(a.resume and state['config'].get('source_channel'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
-    if a.uniform_flow is None:
-        a.uniform_flow = bool(a.resume and state['config'].get('uniform_flow'))
     if a.writer_expiry is None:
         a.writer_expiry = a.expiry_horizon_read or bool(a.resume and state['config'].get('writer_expiry'))
     if a.vanilla_value_embeddings is None:
@@ -340,8 +337,7 @@ def main():
                        post_fw_online_weight=a.post_fw_online_weight,
                        post_fw_aux_weight=a.post_fw_aux_weight, post_fw_identity_qo=a.post_fw_identity_qo,
                        serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
-                       frame_transport=a.frame_transport, uniform_flow=a.uniform_flow,
-                       chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
+                       frame_transport=a.frame_transport, chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
                        vanilla_value_embeddings=a.vanilla_value_embeddings, variant=a.variant,streams=a.streams,sinkhorn_iterations=a.sinkhorn_iterations,
@@ -433,8 +429,6 @@ def main():
         p.error('Invalid source channel specification')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
         p.error('Frame transport differs from submission manifest')
-    if a.formal_training and c.uniform_flow != (source.get('model_variant') == 'uniform_flow'):
-        p.error('Uniform flow differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry')):
         p.error('Expiry horizon read differs from submission manifest')
     if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry')):
@@ -542,7 +536,6 @@ def main():
                          'depth_fw_qo' if c.depth_fw_qo else
                          'depth_fw' if c.depth_fw else
                          'source_channel' if c.source_channel else
-                         'uniform_flow' if c.uniform_flow else
                          c.residual_mode if c.residual_mode != 'vanilla' else
                          'sinkhorn' if a.variant=='mhc' else
                          'unconstrained_raw' if a.variant=='mhc_no_sinkhorn' else
