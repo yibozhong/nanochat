@@ -322,6 +322,7 @@
 
 | idea | 判定 | 核心做法与结果 | 最近对照与差别 |
 |---|---|---|---|
+| <a id="idea-path-midpoint"></a>path-midpoint d2f9a1ad | 25% 早停 | 取 Attention 写入前后两个归一化读点的中点，只计算一次 FFN。第 7,750 步验证 CE 3.737574，vanilla 3.727936，高 0.009639，未达到严格降低的要求。同卡步时比 1.006。[曲线](archive/path-midpoint/curves.csv) | 直接在输入侧取均值，省去 path-average 的第二次上投影，也去掉了沿途变化对激活的贡献。 |
 | <a id="idea-path-excess"></a>path-excess 2ca34c89 | 25% 早停 | 保留 FFN 末点输出，再加路径积分与中点响应之差。第 7,750 步验证 CE 3.729884，vanilla 3.727936，高 0.001948，未达到严格降低的要求。同卡步时比 1.056。[曲线](archive/path-excess/curves.csv) | path-average 直接用路径平均替换末点，这里保留了写入方向和末点响应。 |
 | <a id="idea-path-average"></a>path-average b477366a | 25% 早停 | 沿 Attention 归一化输入到写入后归一化读点的线段精确平均 FFN 响应。第 7,750 步验证 CE 3.738834，vanilla 3.727936，高 0.010898，未达到严格降低的要求。同卡步时比 1.052。[曲线](archive/path-average/curves.csv) | attention-induced-ffn 用两端的差值更新寻址，这里单路写入整段的平均值。 |
 | <a id="idea-attention-induced-ffn"></a>attention-induced-ffn 4ad2fe75 | 早停失败 | 只有本层注意力引起的 FFN 变化直接改变寻址，完整输出另供内容和词表头使用。25% 改善 0.01110，未达当次 0.05 门槛，早停。 [前作1](https://arxiv.org/pdf/2204.02311#page=5) [前作2](https://arxiv.org/html/2603.07461v1#S2.SS1) 7750 步，CE 3.716832，对照 3.727936。 | routing-content-separation　同层注意力开关后两次计算的 FFN 差决定寻址写入，寻址与内容分开本身不能算出反事实差值。 |

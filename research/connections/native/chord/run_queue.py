@@ -63,10 +63,6 @@ def manifest_runs(manifest, run_id, recipe):
             assert s['adapter_input_layers'] == 8 and s['adapter_depth_queries'] == 1
         assert args['residual-projection-init'] == 'zero' and args['variant'] == s['connection_variant']
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
-        if s['recipe'] == 'vanilla_path_midpoint':
-            assert s['model_variant'] == 'path_midpoint' and s['baseline_run'] == 'a2793a7e'
-            assert s['path_rule'] == 'normalized_segment_midpoint'
-            assert s['ce_gate'] == dict(step=7750, min_improvement=0., strict=True)
         if s['recipe'] in ('swa_depth_fw_qo', *POST_FW_SPECS):
             full = s['recipe'] in POST_FW_SPECS and POST_FW_SPECS[s['recipe']][0] == 0
             assert s['attention_backend'] == ('fa2' if full else 'fa3')
@@ -253,7 +249,6 @@ def preflight(s, directory):
                 control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
                 control_source.pop('ce_gate', None)
                 control_source.pop('channel', None)
-                control_source.pop('path_rule', None)
                 save(Path('source.json'), control_source)
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
@@ -302,11 +297,6 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
-                elif vanilla_trial == 'path_midpoint':
-                    extra = 0
-                    assert config['residual_mixing'] == 'path_midpoint'
-                    assert not shape['vanilla_value_embeddings']
-                    assert config['compute_estimate']['components_forward']['path_midpoint'] > 0
                 elif vanilla_trial == 'source_channel':
                     extra = 2*d*shape['depth']
                     assert shape['source_channel'] and shape['architecture'] == 'vanilla'
