@@ -63,6 +63,12 @@ def manifest_runs(manifest, run_id, recipe):
             assert s['adapter_input_layers'] == 8 and s['adapter_depth_queries'] == 1
         assert args['residual-projection-init'] == 'zero' and args['variant'] == s['connection_variant']
         assert (args['architecture'], args['attention-backend']) == (s['architecture'], s['attention_backend'])
+        if s['recipe'] == 'vanilla_endpoint_flow':
+            assert s['model_variant'] == 'endpoint_flow' and s['baseline_run'] == 'a2793a7e'
+            assert (args['architecture'], args['variant'], args['attention-backend']) == ('vanilla', 'baseline', 'fa2')
+            assert not s['vanilla_value_embeddings'] and 'ce_gate' not in s
+            assert s['endpoint'] == dict(alpha_init=1., k_init=1., k_transform='softplus',
+                                         state_dtype='bfloat16', initial_endpoint='normalized_input')
         if s['recipe'] in ('swa_depth_fw_qo', *POST_FW_SPECS):
             full = s['recipe'] in POST_FW_SPECS and POST_FW_SPECS[s['recipe']][0] == 0
             assert s['attention_backend'] == ('fa2' if full else 'fa3')
@@ -249,6 +255,7 @@ def preflight(s, directory):
                 control_source.update(recipe='vanilla_baseline', model_variant='baseline', vanilla_value_embeddings=False)
                 control_source.pop('ce_gate', None)
                 control_source.pop('channel', None)
+                control_source.pop('endpoint', None)
                 save(Path('source.json'), control_source)
             subprocess.run([*train_args(control_source, smoke=True), '--steps', str(nsteps),
                             '--output-dir', str(control), '--run-id', 'control-'+s['run_id']],
@@ -297,6 +304,18 @@ def preflight(s, directory):
                     if vanilla_trial == 'expiry_horizon_read':
                         assert not shape['vanilla_value_embeddings']
                         extra += (sites-1)*2*d
+                elif vanilla_trial == 'endpoint_flow':
+                    extra = 2*sites - 1
+                    assert config['residual_mixing'] == 'endpoint_flow' and not shape['vanilla_value_embeddings']
+                    assert config['compute_estimate']['additional_parameters'] == extra
+                    values = read(out/'endpoint-controls.json')
+                    assert values['step'] == nsteps
+                    assert len(values['alpha']) == len(values['fraction']) == sites and len(values['k']) == sites-1
+                    assert all(0 < x <= 1 for x in values['fraction']) and values['fraction'][-1] == 1
+                    assert all(k > 0 for k in values['k'])
+                    for key in ('alpha', 'k'):
+                        assert all(map(math.isfinite, values[key])) and any(abs(x-1.) > 1e-6 for x in values[key])
+                    report['endpoint_controls'] = values
                 elif vanilla_trial == 'source_channel':
                     extra = 2*d*shape['depth']
                     assert shape['source_channel'] and shape['architecture'] == 'vanilla'

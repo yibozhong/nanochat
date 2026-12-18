@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from nanochat.experiment_logging import STEPS, BATCH_TOKENS, PROJECT
 from nanochat.research_protocol import validate_attention_baseline
@@ -337,6 +337,8 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
+            *launcher.POST_FW_SPECS, 'depth_fw', 'depth_fw_qo', 'swa_depth_fw_qo', 'serial_fw',
+            'vanilla_endpoint_flow',
             'vanilla_source_channel', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_expiry_bypass', 'chord_token_sphere_only', 'chord_token_lookahead_only',
@@ -509,6 +511,9 @@ class ReportsTest(unittest.TestCase):
             assets=d/'assets'
             (assets/'bundles').mkdir(parents=True)
             (assets/'bundles/transformer_engine_torch-test.whl').touch()
+            parent = Mock(spec=Path)
+            parent.is_file.return_value = True
+            parent.stat.return_value.st_size = 500_000_001
             (assets/'gate.sub').write_text('queue 1\n')
             (d/'datasets/fineweb-edu-10bt').mkdir(parents=True)
             (d/'datasets/fineweb-edu-10bt/current-packed-cache.json').write_text(json.dumps(
@@ -517,13 +522,15 @@ class ReportsTest(unittest.TestCase):
                 if args[:2]==('condor_submit','-dry-run'): raise StopBeforeSubmit
                 if args[0]=='condor_submit': self.fail('Real submission attempted')
                 return 'commit' if args[:2]==('git','rev-parse') else ''
-            with patch.object(launcher,'run',fake), patch.object(launcher,'HOME',d), patch.object(launcher,'ASSETS',assets), patch.object(launcher,'STAGING',d/'staging'):
+            with patch.multiple(launcher, run=fake, HOME=d, ASSETS=assets, STAGING=d/'staging', ADAPTER_PARENT=parent):
                 for recipe in (*launcher.RECIPES, *launcher.SUITES):
                     root=d/recipe
                     root.mkdir()
                     with self.assertRaises(StopBeforeSubmit):
                         launcher.submit(recipe,root,STEPS,'velocity',recipe,
                                             '7337b20d' if recipe in launcher.CHORD_EXPIRY_RECIPES else
+                                            '12b7d6bd' if recipe == 'swa_depth_fw_qo' else
+                                            'a2793a7e' if recipe in launcher.POST_FW_SPECS else
                                             'ff02097b' if recipe in launcher.VE_TRIALS else
                                             'a2793a7e' if recipe in (launcher.ABLATION_SUITE, *launcher.VANILLA_TRIALS) else 'self')
                     manifest=(root/'bundles/source.json').read_text()
@@ -542,7 +549,13 @@ class ReportsTest(unittest.TestCase):
                                 self.assertEqual(reference['run_id'], rid)
                                 self.assertIn(str(7750*BATCH_TOKENS), reference['ce_by_tokens'])
                     if recipe in launcher.VANILLA_TRIALS:
-                        self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.05))
+                        if recipe == 'vanilla_endpoint_flow':
+                            self.assertNotIn('ce_gate', s)
+                            self.assertEqual(s['model_variant'], 'endpoint_flow')
+                            self.assertEqual(s['training_tokens'], 1_000_013_824)
+                            self.assertFalse(s['vanilla_value_embeddings'])
+                        else:
+                            self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.05))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
                     if recipe in ('vanilla_writer_expiry_no_ve', 'vanilla_expiry_horizon_read', 'vanilla_frame_write_expiry'):
