@@ -41,6 +41,11 @@ def model_cost(config, batch=1, activation_bytes=2, feedback_passes=None):
             frame_cost += batch*t*(sites*(4*d+2*groups)-4*d)
         ve_component['frame_transport'] = frame_cost
         ve_flops += frame_cost
+    if getattr(c, 'direction_split', False):
+        # Gap, two reductions, signed projection, remaining displacement and h.
+        extra = batch*t*2*depth*(12*d+4)
+        ve_component['direction_split'] = extra
+        ve_flops += extra
     if getattr(c, 'source_channel', False):
         # One code per input, temporary attention output and completed block.
         # Two reads per block, four iterations of marginal and KL reductions.

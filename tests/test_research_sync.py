@@ -337,6 +337,7 @@ class ReportsTest(unittest.TestCase):
 
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
+            'vanilla_direction_split',
             *launcher.POST_FW_SPECS, 'depth_fw', 'depth_fw_qo', 'swa_depth_fw_qo', 'serial_fw',
             'vanilla_source_channel', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
@@ -548,7 +549,11 @@ class ReportsTest(unittest.TestCase):
                                 self.assertEqual(reference['run_id'], rid)
                                 self.assertIn(str(7750*BATCH_TOKENS), reference['ce_by_tokens'])
                     if recipe in launcher.VANILLA_TRIALS:
-                        self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.05))
+                        if recipe == 'vanilla_direction_split':
+                            self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=0., strict=True))
+                            self.assertEqual(s['split_tau'], .05)
+                        else:
+                            self.assertEqual(s['ce_gate'], dict(step=7750, min_improvement=.05))
                         for smoke in (True, False):
                             self.assertIn('--'+launcher.VANILLA_TRIALS[recipe].replace('_','-'), run_queue.train_args(s, smoke=smoke))
                     if recipe in ('vanilla_writer_expiry_no_ve', 'vanilla_expiry_horizon_read', 'vanilla_frame_write_expiry'):
