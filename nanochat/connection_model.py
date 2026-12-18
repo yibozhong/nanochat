@@ -12,13 +12,14 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from nanochat.gpt import Block, GPTConfig, Linear, norm
-from nanochat.endpoint_flow import EndpointFlow, write as endpoint_write
+from nanochat.mean_flow import MeanFlow, write as mean_flow_write
 from nanochat.nvidia_connections import NvidiaHyperConnection, NvidiaHyperHead, expand_streams, check_nvidia_device
 from nanochat.optim import MuonAdamW
 
 CONNECTION_VARIANTS = ('baseline', 'mhc', 'mhc_no_sinkhorn', 'mhc_channel_no_sinkhorn', 'attnres', 'scaled_hc', 'scaled_hc_all', 'skip_scale', 'attnres_scale')
 # Older successful checkpoints serialized inactive experiment flags as False.
 ARCHIVED_VANILLA_TRIALS = (
+    'endpoint_flow',
     'depth_regression', 'depth_slope_values', 'lexical_depth_observation', 'lexical_signature_values',
     'expiry_private_kv', 'nested_feature_bounds', 'surface_form_depth', 'readout_inverse_feedback',
     'prefix_frame_ffn', 'mention_origin', 'secant_bracket', 'residual_admission', 'arc_interval',
@@ -96,7 +97,7 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
-    endpoint_flow: bool = False
+    mean_flow: bool = False
     source_channel: bool = False
     post_fw: bool = False
     post_fw_adapter: bool = False
@@ -158,12 +159,12 @@ class ConnectionConfig:
                 or self.source_channel or self.writer_expiry or self.frame_transport
                 or self.vanilla_value_embeddings or self.latent_feedback or self.chord_attnres):
             raise ValueError('FW needs plain vanilla, a positive chunk and valid hidden size')
-        if self.endpoint_flow and (self.architecture != 'vanilla' or self.variant != 'baseline'
+        if self.mean_flow and (self.architecture != 'vanilla' or self.variant != 'baseline'
                 or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
                 or self.attention_window or self.vanilla_value_embeddings or self.latent_feedback
                 or self.chord_attnres or self.source_channel or self.writer_expiry or self.frame_transport
                 or self.post_fw or self.serial_fw or self.depth_fw):
-            raise ValueError('Endpoint flow requires the plain full-attention vanilla backbone')
+            raise ValueError('MeanFlow requires the plain full-attention vanilla backbone')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -619,14 +620,16 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None,
                 expiry_controls=None, horizon_gains=None, frame_controls=None,
-                channel=None, attention_only=False, endpoint_controls=None):
+                channel=None, attention_only=False, flow_controls=None):
         if attention_only:
             return x + self.attention_branch(x, cos, sin, kv_cache)
-        if endpoint_controls is not None:
-            h, p = x
-            attn = self.attention_branch(h, cos, sin, kv_cache)
-            h, p = endpoint_write(h, p, attn, endpoint_controls[0])
-            return endpoint_write(h, p, self.mlp_branch(h), endpoint_controls[1])
+        if flow_controls is not None:
+            h, u = x
+            q = norm(h)
+            attn = self.attn(q, None, (cos, sin), self.window_size, kv_cache)
+            h, u = mean_flow_write(h, u, q, attn, flow_controls[0])
+            q = norm(h)
+            return mean_flow_write(h, u, q, self.mlp(q), flow_controls[1])
         if channel is not None:
             from nanochat.source_channel import encode, read
             h, values, codes = x
@@ -712,8 +715,8 @@ class ConnectionModel(nn.Module):
             raise ValueError('Use build_connection_model for native nanochat')
         self.config = config
         self.residual_grad_hooks = {}
-        if config.endpoint_flow:
-            self.endpoint = EndpointFlow(config.depth)
+        if config.mean_flow:
+            self.mean_flow = MeanFlow(config.depth, config.width)
         if config.source_channel:
             self.channel_mode = 'full'
             self.channel_controls = nn.Parameter(torch.zeros(2*config.depth, config.width))
@@ -848,11 +851,11 @@ class ConnectionModel(nn.Module):
         channel = self.config.source_channel and self.channel_mode != 'plain'
         if channel and self.channel_mode not in ('full', 'flat', 'direct', 'past', 'entropy', 'eight'):
             raise ValueError(f'Unknown source channel mode {self.channel_mode}')
-        has_auxiliary_state = self.config.writer_expiry or self.config.frame_transport or channel or self.config.endpoint_flow
+        has_auxiliary_state = self.config.writer_expiry or self.config.frame_transport or channel or self.config.mean_flow
         states = [] if return_layers else None
-        if self.config.endpoint_flow:
-            x = (x, x)
-            controls = self.endpoint().unbind()
+        if self.config.mean_flow:
+            x = (x, torch.zeros_like(x))
+            controls = self.mean_flow()
         elif channel:
             from nanochat.source_channel import encode
             x = (x, (x,), (encode(x, self.channel_controls),))
@@ -872,8 +875,8 @@ class ConnectionModel(nn.Module):
                 ve_args['attention_only'] = True
             if channel:
                 ve_args['channel'] = (self.channel_mode, 2*i, self.channel_controls, self.channel_sums)
-            if self.config.endpoint_flow:
-                ve_args['endpoint_controls'] = controls[i]
+            if self.config.mean_flow:
+                ve_args['flow_controls'] = controls[2*i:2*i+2]
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -897,7 +900,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if channel or self.config.frame_transport or self.config.endpoint_flow:
+        if channel or self.config.frame_transport or self.config.mean_flow:
             x = x[0]
         elif self.config.writer_expiry:
             x = self.expiry_readout(x)
@@ -977,8 +980,8 @@ def optimizer_for(model, batch_tokens=32768, *, matrix_optimizer='muon', arc_mu=
                 or name in ('attn_skip_scale', 'mlp_skip_scale') else matrices).append(p)
     if c.source_channel:
         routing.append(model.channel_controls)
-    if c.endpoint_flow:
-        routing.extend(model.endpoint.parameters())
+    if c.mean_flow:
+        routing.extend(model.mean_flow.parameters())
     if c.frame_transport:
         routing.append(model.frame_controls)
     if c.writer_expiry or c.chord_expiry:

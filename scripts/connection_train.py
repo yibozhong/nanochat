@@ -229,7 +229,7 @@ def main():
                    help='Enable depth FW with independent input Q and post-mixing O projections')
     p.add_argument('--source-channel', action='store_true', default=None)
     p.add_argument('--frame-transport', action='store_true', default=None)
-    p.add_argument('--endpoint-flow', action='store_true', default=None)
+    p.add_argument('--mean-flow', action='store_true', default=None)
     p.add_argument('--writer-expiry', action='store_true', default=None)
     p.add_argument('--expiry-horizon-read', action='store_true', default=None)
     p.add_argument('--evaluate-test', action='store_true')
@@ -320,8 +320,8 @@ def main():
         a.source_channel = bool(a.resume and state['config'].get('source_channel'))
     if a.frame_transport is None:
         a.frame_transport = bool(a.resume and state['config'].get('frame_transport'))
-    if a.endpoint_flow is None:
-        a.endpoint_flow = bool(a.resume and state['config'].get('endpoint_flow'))
+    if a.mean_flow is None:
+        a.mean_flow = bool(a.resume and state['config'].get('mean_flow'))
     if a.writer_expiry is None:
         a.writer_expiry = a.expiry_horizon_read or bool(a.resume and state['config'].get('writer_expiry'))
     if a.vanilla_value_embeddings is None:
@@ -340,7 +340,7 @@ def main():
                        post_fw_online_weight=a.post_fw_online_weight,
                        post_fw_aux_weight=a.post_fw_aux_weight, post_fw_identity_qo=a.post_fw_identity_qo,
                        serial_fw=a.serial_fw, depth_fw=a.depth_fw, depth_fw_qo=a.depth_fw_qo, source_channel=a.source_channel,
-                       frame_transport=a.frame_transport, endpoint_flow=a.endpoint_flow,
+                       frame_transport=a.frame_transport, mean_flow=a.mean_flow,
                        chord_expiry=a.chord_expiry or a.chord_expiry_bypass,
                        chord_expiry_bypass=a.chord_expiry_bypass,
                        expiry_horizon_read=a.expiry_horizon_read, writer_expiry=a.writer_expiry,
@@ -433,8 +433,8 @@ def main():
         p.error('Invalid source channel specification')
     if a.formal_training and c.frame_transport != (source.get('model_variant') in ('frame_transport', 'frame_write_expiry')):
         p.error('Frame transport differs from submission manifest')
-    if a.formal_training and c.endpoint_flow != (source.get('model_variant') == 'endpoint_flow'):
-        p.error('Endpoint flow differs from submission manifest')
+    if a.formal_training and c.mean_flow != (source.get('model_variant') == 'mean_flow'):
+        p.error('MeanFlow differs from submission manifest')
     if a.formal_training and c.expiry_horizon_read != (source.get('model_variant') in ('expiry_horizon_read', 'frame_write_expiry')):
         p.error('Expiry horizon read differs from submission manifest')
     if a.formal_training and c.writer_expiry != (source.get('model_variant') in ('writer_expiry', 'expiry_horizon_read', 'frame_write_expiry')):
@@ -542,7 +542,7 @@ def main():
                          'depth_fw_qo' if c.depth_fw_qo else
                          'depth_fw' if c.depth_fw else
                          'source_channel' if c.source_channel else
-                         'endpoint_flow' if c.endpoint_flow else
+                         'mean_flow' if c.mean_flow else
                          c.residual_mode if c.residual_mode != 'vanilla' else
                          'sinkhorn' if a.variant=='mhc' else
                          'unconstrained_raw' if a.variant=='mhc_no_sinkhorn' else
@@ -765,13 +765,14 @@ def main():
 
     def dev_metrics(dev):
         metrics={'dev/ce':dev}
-        if c.endpoint_flow:
-            controls = model.endpoint.coefficients()
+        if c.mean_flow:
+            controls = dict(weight_norm=model.mean_flow.weight.detach().norm(dim=-1).tolist(),
+                            bias=model.mean_flow.bias.detach().tolist())
             for key, values in controls.items():
                 if not all(map(math.isfinite, values)):
-                    raise FloatingPointError(f'Non-finite endpoint {key}')
-                metrics.update({f'endpoint/{key}_{i:02d}': value for i, value in enumerate(values)})
-            json_write(out/'endpoint-controls.json', dict(step=step, **controls))
+                    raise FloatingPointError(f'Non-finite MeanFlow {key}')
+                metrics.update({f'mean_flow/{key}_{i:02d}': value for i, value in enumerate(values)})
+            json_write(out/'mean-flow-controls.json', dict(step=step, **controls))
         if c.post_fw_adapter:
             gain = source['base_dev_ce'] - dev
             metrics.update({'dev/frozen_base_ce': source['base_dev_ce'], 'dev/adapter_gain': gain})

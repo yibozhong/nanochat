@@ -338,7 +338,7 @@ class ReportsTest(unittest.TestCase):
     def test_active_chord_recipes_and_legacy_next(self):
         self.assertEqual(set(launcher.RECIPES), {
             *launcher.POST_FW_SPECS, 'depth_fw', 'depth_fw_qo', 'swa_depth_fw_qo', 'serial_fw',
-            'vanilla_endpoint_flow',
+            'vanilla_mean_flow',
             'vanilla_source_channel', 'vanilla_writer_expiry', 'vanilla_writer_expiry_no_ve',
             'vanilla_expiry_horizon_read', 'vanilla_frame_transport', 'vanilla_frame_write_expiry',
             'chord_scalar_bf16', 'chord_next_bf16', 'chord_expiry', 'chord_expiry_bypass', 'chord_token_sphere_only', 'chord_token_lookahead_only',
@@ -549,9 +549,9 @@ class ReportsTest(unittest.TestCase):
                                 self.assertEqual(reference['run_id'], rid)
                                 self.assertIn(str(7750*BATCH_TOKENS), reference['ce_by_tokens'])
                     if recipe in launcher.VANILLA_TRIALS:
-                        if recipe == 'vanilla_endpoint_flow':
+                        if recipe == 'vanilla_mean_flow':
                             self.assertNotIn('ce_gate', s)
-                            self.assertEqual(s['model_variant'], 'endpoint_flow')
+                            self.assertEqual(s['model_variant'], 'mean_flow')
                             self.assertEqual(s['training_tokens'], 1_000_013_824)
                             self.assertFalse(s['vanilla_value_embeddings'])
                         else:
