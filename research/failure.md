@@ -111,6 +111,7 @@
 
 | idea | 判定 | 核心做法与结果 | 最近对照与差别 |
 |---|---|---|---|
+| <a id="idea-direction-split"></a>direction-split 5c39afd0 | 25% 早停 | 按新写入与剩余位移的对齐程度分摊写入，保留最终位移和。第 7,750 步验证 CE 3.740130，vanilla 3.727936，高 0.012195，未达到严格降低的要求。同卡步时比 1.031。[曲线](archive/direction-split/curves.csv) | Token MeanFlow 根据 h 预测标量门，这里用写入结果决定延期方向。 |
 | <a id="idea-mean-flow"></a>mean-flow 9d8279b9 | 用户提前停止 | 15 个 token 门把 f 分成即时写入和均摊到剩余子层的速度。第 7,250 步验证 CE 3.735011，vanilla 3.730597，高 0.004414。最后记录 7,280 步，未到 25% 判定点。[曲线](archive/mean-flow/curves.csv) | Endpoint Flow 学逐层推进比例，这里根据归一化 h 选取每个词的即时写入量。 |
 | <a id="idea-endpoint-flow"></a>endpoint-flow 9606fbf2 | 用户主动停止 | 每个子层更新归一化终点，当前位置按剩余深度推进。第 6,000 步验证 CE 3.784164，对照 3.762243，高 0.021921。末次日志为第 6,060 步。[曲线](archive/endpoint-flow/curves.csv) | Chord 记录切向速度，Endpoint Flow 记录终点并学习每层推进比例。 |
 | <a id="idea-frame-expiry-promotion"></a>frame-expiry-promotion 0f434e96 | 只做过预检 | 让后来的证据决定哪些临时消息应转为长期状态。H100 同卡步时增加 23.1%，超过当时 15% 上限，只做了预检。 [前作1](https://arxiv.org/abs/2601.00417) | writer-expiry　先给临时份额留队，再决定是否转入双轴永久状态。改变的是两部分的交接规则。 |
