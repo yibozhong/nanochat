@@ -111,6 +111,7 @@
 
 | idea | 判定 | 核心做法与结果 | 最近对照与差别 |
 |---|---|---|---|
+| <a id="idea-endpoint-flow"></a>endpoint-flow 9606fbf2 | 用户主动停止 | 每个子层更新归一化终点，当前位置按剩余深度推进。第 6,000 步验证 CE 3.784164，对照 3.762243，高 0.021921。末次日志为第 6,060 步。[曲线](archive/endpoint-flow/curves.csv) | Chord 记录切向速度，Endpoint Flow 记录终点并学习每层推进比例。 |
 | <a id="idea-frame-expiry-promotion"></a>frame-expiry-promotion 0f434e96 | 只做过预检 | 让后来的证据决定哪些临时消息应转为长期状态。H100 同卡步时增加 23.1%，超过当时 15% 上限，只做了预检。 [前作1](https://arxiv.org/abs/2601.00417) | writer-expiry　先给临时份额留队，再决定是否转入双轴永久状态。改变的是两部分的交接规则。 |
 | <a id="idea-residual-double-bracket"></a>residual-double-bracket 4d7bb903 | 已撤回 | 用双交换子抑制旧状态与当前写入不相容的分量。已按用户要求在排队时撤回，未做 GPU 预检，正式 0 步。 [前作1](https://arxiv.org/abs/2601.20925) [前作2](https://aclanthology.org/2024.naacl-long.116/) | relation-products　只看旧状态与一笔新输出，通过双交换子改变不相容分量。与跨层关系乘积在可见历史和交换对称性上不同。 |
 | <a id="idea-cotangent-shear"></a>cotangent-shear 714191e6 | 早停失败 | 特征按线性变换更新，判别方向同步做逆转置变换，保持内积。第 2,750 步落后 0.24531，提前终止。 [前作1](https://arxiv.org/pdf/2512.02056#page=5) [前作2](https://arxiv.org/abs/2304.14802) 90112000 tokens，CE 4.139953，对照 3.894640，改善 -0.245313。 | frame-transport　伴随向量用逆转置随状态更新，保留对偶配对。两根正交轴共同旋转只涵盖等距特例，几何动机重叠。 |
