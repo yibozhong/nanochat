@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from nanochat.gpt import Block, GPTConfig, Linear, norm
+from nanochat.uniform_flow import schedule as uniform_schedule, write as uniform_write
 from nanochat.nvidia_connections import NvidiaHyperConnection, NvidiaHyperHead, expand_streams, check_nvidia_device
 from nanochat.optim import MuonAdamW
 
@@ -98,6 +99,7 @@ class ConnectionConfig:
     writer_expiry: bool = False
     expiry_horizon_read: bool = False
     frame_transport: bool = False
+    uniform_flow: bool = False
     source_channel: bool = False
     post_fw: bool = False
     post_fw_adapter: bool = False
@@ -159,6 +161,12 @@ class ConnectionConfig:
                 or self.source_channel or self.writer_expiry or self.frame_transport
                 or self.vanilla_value_embeddings or self.latent_feedback or self.chord_attnres):
             raise ValueError('FW needs plain vanilla, a positive chunk and valid hidden size')
+        if self.uniform_flow and (self.architecture != 'vanilla' or self.variant != 'baseline'
+                or self.residual_mode != 'vanilla' or self.attention_kernel != 'original'
+                or self.attention_window or self.vanilla_value_embeddings or self.latent_feedback
+                or self.chord_attnres or self.source_channel or self.writer_expiry or self.frame_transport
+                or self.post_fw or self.serial_fw or self.depth_fw):
+            raise ValueError('Uniform flow requires plain full-attention vanilla')
         if self.expiry_horizon_read and (not self.writer_expiry or self.vanilla_value_embeddings):
             raise ValueError('Expiry horizon reads require writer expiry on plain vanilla')
         if self.frame_transport and (self.architecture != 'vanilla' or self.variant != 'baseline'
@@ -614,9 +622,13 @@ class ConnectionBlock(Block):
 
     def forward(self, x, cos, sin, kv_cache=None, *, ve=None,
                 expiry_controls=None, horizon_gains=None, frame_controls=None,
-                channel=None, attention_only=False):
+                channel=None, attention_only=False, inverse_steps=None):
         if attention_only:
             return x + self.attention_branch(x, cos, sin, kv_cache)
+        if inverse_steps is not None:
+            h, u = x
+            h, u = uniform_write(h, u, self.attention_branch(h, cos, sin, kv_cache), inverse_steps[0])
+            return uniform_write(h, u, self.mlp_branch(h), inverse_steps[1])
         if channel is not None:
             from nanochat.source_channel import encode, read
             h, values, codes = x
@@ -702,6 +714,8 @@ class ConnectionModel(nn.Module):
             raise ValueError('Use build_connection_model for native nanochat')
         self.config = config
         self.residual_grad_hooks = {}
+        if config.uniform_flow:
+            self.register_buffer('inverse_steps', uniform_schedule(config.depth), persistent=False)
         if config.source_channel:
             self.channel_mode = 'full'
             self.channel_controls = nn.Parameter(torch.zeros(2*config.depth, config.width))
@@ -836,9 +850,11 @@ class ConnectionModel(nn.Module):
         channel = self.config.source_channel and self.channel_mode != 'plain'
         if channel and self.channel_mode not in ('full', 'flat', 'direct', 'past', 'entropy', 'eight'):
             raise ValueError(f'Unknown source channel mode {self.channel_mode}')
-        has_auxiliary_state = self.config.writer_expiry or self.config.frame_transport or channel
+        has_auxiliary_state = self.config.writer_expiry or self.config.frame_transport or channel or self.config.uniform_flow
         states = [] if return_layers else None
-        if channel:
+        if self.config.uniform_flow:
+            x = (x, torch.zeros_like(x))
+        elif channel:
             from nanochat.source_channel import encode
             x = (x, (x,), (encode(x, self.channel_controls),))
         elif self.config.frame_transport:
@@ -857,6 +873,8 @@ class ConnectionModel(nn.Module):
                 ve_args['attention_only'] = True
             if channel:
                 ve_args['channel'] = (self.channel_mode, 2*i, self.channel_controls, self.channel_sums)
+            if self.config.uniform_flow:
+                ve_args['inverse_steps'] = self.inverse_steps[i]
             if self.config.frame_transport:
                 ve_args['frame_controls'] = self.frame_controls[2*i:2*i+2]
             if self.config.writer_expiry:
@@ -880,7 +898,7 @@ class ConnectionModel(nn.Module):
                 block_total.register_hook(self.residual_grad_hooks[i])
             if return_layers:
                 states.append(x[0] if has_auxiliary_state else x)
-        if channel or self.config.frame_transport:
+        if channel or self.config.frame_transport or self.config.uniform_flow:
             x = x[0]
         elif self.config.writer_expiry:
             x = self.expiry_readout(x)
